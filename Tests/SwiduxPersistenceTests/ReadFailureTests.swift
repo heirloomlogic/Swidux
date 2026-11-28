@@ -346,4 +346,96 @@ struct ReadFailureTests {
         #expect(store.notes[id]?.title == "mine", "a read that threw cannot authorise a removal")
         #expect(failures.failures(.fetch).count == 1)
     }
+
+    @Test("partial failure clears settled debt for succeeded entities and preserves unread deletion evidence")
+    func partialFailureClearsSucceededDebtAndPreservesUnreadEvidence() async throws {
+        let container = try ContainerFactory.makeInMemoryContainer(models: [
+            TagModel.self, ScalarOwnedModel.self,
+        ])
+        let source = PersistenceCoordinator<ScalarAssociationState, Int>(
+            entities: [.entity(\.children), .entity(\.parents)],
+            container: container,
+            historyRetention: nil
+        )
+        let peer = PersistenceCoordinator<ScalarAssociationState, Int>(
+            entities: [.entity(\.children), .entity(\.parents)],
+            container: container,
+            historyRetention: nil
+        )
+        let parent = Tag(id: UUID(), label: "Parent")
+        let otherParent = Tag(id: UUID(), label: "Other")
+        let child = ScalarOwned(id: UUID(), ownerID: parent.id)
+        try await source.database.upsert(parent, as: TagModel.self)
+        try await source.database.upsert(otherParent, as: TagModel.self)
+        try await source.database.upsert(child, as: ScalarOwnedModel.self)
+
+        let sourceStore = Store<ScalarAssociationState, Int>(
+            initialState: ScalarAssociationState(),
+            reducer: { _, _ in nil }
+        )
+        let peerStore = Store<ScalarAssociationState, Int>(
+            initialState: ScalarAssociationState(),
+            reducer: { _, _ in nil }
+        )
+        await source.hydrate(into: sourceStore)
+        await peer.hydrate(into: peerStore)
+
+        // Seed carry-over debt on `parents` (second entity) via an editing hold.
+        peer.editing.hold(otherParent.id)
+        var editedParent = otherParent
+        editedParent.label = "Edited elsewhere"
+        try await source.database.upsert(editedParent, as: TagModel.self)
+        await peer.mergeRemote(into: peerStore, ids: [otherParent.id])
+        #expect(peer.handle.anchor.carryOver.reading(for: "TagModel") == [otherParent.id])
+
+        // Commit a grouped deletion on `children` (first entity) with `child.id` held on `peer`,
+        // stamping `DeletionEvidence` into `peer`'s carry-over debt.
+        let edge = try EntityAssociation(
+            name: "children",
+            parents: \ScalarAssociationState.parents,
+            children: \ScalarAssociationState.children,
+            owner: \ScalarOwned.ownerID,
+            requiredness: .optional,
+            removal: .delete,
+            parentDeletion: .delete
+        )
+        var catalog = EntityAssociationCatalog<ScalarAssociationState>()
+        try catalog.register(edge)
+        let deletion = EntityEditSession(
+            state: ScalarAssociationState(observer: sourceStore.observer),
+            associations: catalog
+        )
+        try deletion.remove(child.id, from: parent.id, through: edge)
+        let writer = try EntityEditPersistence<ScalarAssociationState>(
+            container: container,
+            entities: [.entity(\.parents), .entity(\.children)]
+        )
+        sourceStore.mutate { state in
+            do { #expect(try writer.commit(deletion, to: &state).wasApplied) } catch { Issue.record(error) }
+        }
+        let deletionTx = try #require(sourceStore.children.acknowledgedDeletionTransactions[child.id])
+
+        peer.editing.hold(child.id)
+        await peer.mergeChanges(into: peerStore)
+        #expect(peer.handle.anchor.carryOver.deletions(for: "ScalarOwnedModel") == [child.id])
+        #expect(
+            peer.handle.anchor.carryOver.deletionEvidence["ScalarOwnedModel"]?[child.id]?.transaction == deletionTx
+        )
+
+        // Release `Tag`'s hold, keep `child` held, and fail `ScalarOwned`'s read only.
+        peer.editing.release(otherParent.id)
+        await peer.database.failNextFetch(with: unreadable)
+        await peer.mergeRemote(into: peerStore, ids: [])
+
+        #expect(peerStore.parents[otherParent.id]?.label == "Edited elsewhere")
+        #expect(
+            peer.handle.anchor.carryOver.reading(for: "TagModel").isEmpty,
+            "settled debt for succeeded entity must be cleared even when a sibling entity failed"
+        )
+        #expect(peer.handle.anchor.carryOver.deletions(for: "ScalarOwnedModel") == [child.id])
+        #expect(
+            peer.handle.anchor.carryOver.deletionEvidence["ScalarOwnedModel"]?[child.id]?.transaction == deletionTx,
+            "DeletionEvidence on unread entities must survive a partial-failure mergeRemote"
+        )
+    }
 }

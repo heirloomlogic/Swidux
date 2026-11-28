@@ -240,4 +240,55 @@ struct CoordinatorCollapseTests {
         #expect(state.notes[kept.id] != nil)
         #expect(state.ui.searchText == "typed")
     }
+
+    @Test("EntityEditPersistence allows hydrate, rehydrate, and mergeChanges with a collapse resolver")
+    func entityEditPersistenceAllowsCollapseReads() async throws {
+        let container = try makeNotesContainer()
+        let keptID = UUID()
+        let doomedID = UUID()
+        try seedNotes(
+            container,
+            [
+                Note(id: keptID, title: "b", pinned: false),
+                Note(id: keptID, title: "a", pinned: true),
+                Note(id: doomedID, title: "doomed", pinned: false),
+            ]
+        )
+
+        let (failures, onFailure) = failureLog()
+        let (log, onDiagnostic) = diagnosticLog()
+        let coordinator = try makeNotesCoordinator(
+            container: container,
+            collapse: { rows in
+                preferPinned(rows.filter { $0.id != doomedID })
+            },
+            onFailure: onFailure,
+            onDiagnostic: onDiagnostic
+        )
+        _ = try EntityEditPersistence<NotesState>(container: container, entities: [.entity(\.notes)])
+
+        var initial = NotesState()
+        await coordinator.hydrate(into: &initial)
+
+        #expect(failures.value.isEmpty)
+        #expect(initial.notes[keptID] == Note(id: keptID, title: "a", pinned: true))
+        #expect(initial.notes[doomedID] == nil)
+        #expect(log.value.contains(.duplicateRowsCollapsed(entityType: "Note", count: 1)))
+        #expect(try rawNoteRows(container).count == 3, "read-only collapse must not mutate disk when grouped")
+
+        let store = makeNotesStore(coordinator, initialState: initial)
+        await coordinator.rehydrate(into: store)
+        #expect(failures.value.isEmpty)
+        #expect(store.notes[keptID] == Note(id: keptID, title: "a", pinned: true))
+        #expect(store.notes.changes.isEmpty)
+
+        coordinator.failNextHistoryScan = HistoryScanFailure.fetchFailed("exercise fallback")
+        await coordinator.mergeChanges(into: store)
+        #expect(failures.value.isEmpty)
+        #expect(store.notes[keptID] == Note(id: keptID, title: "a", pinned: true))
+
+        await #expect(throws: EntityPersistenceGroupError.groupedWritesRequired) {
+            try await coordinator.database.collapseDuplicates(as: NoteModel.self, using: preferPinned)
+        }
+    }
 }

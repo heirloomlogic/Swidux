@@ -292,6 +292,55 @@ struct EntityDBTests {
         await coordinator.rehydrate(into: store)
         #expect(store.notes[id]?.title == "live edit")
     }
+
+    @MainActor
+    @Test("apply with empty writes and deletions short-circuits without recording history")
+    func applyEmptyBatchShortCircuits() async throws {
+        let container = try makeNotesContainer()
+        let db = EntityDB(modelContainer: container)
+        try await db.upsert(Note(id: UUID(), title: "seed", pinned: false), as: NoteModel.self)
+        let before = try await db.transactions(since: nil).count
+
+        try await db.apply(writes: [], deletions: [], as: NoteModel.self)
+
+        let after = try await db.transactions(since: nil).count
+        #expect(after == before)
+    }
+}
+
+@Suite("DatabaseHandle")
+struct DatabaseHandleTests {
+    @MainActor
+    @Test("in-memory containers report no on-disk storeURLs")
+    func inMemoryStoreURLsAreEmpty() throws {
+        let handle = DatabaseHandle(EntityDB(modelContainer: try makeNotesContainer()))
+        #expect(handle.storeURLs.isEmpty)
+    }
+
+    @MainActor
+    @Test("on-disk storeURLs normalize symlinks and update when db is replaced")
+    func onDiskStoreURLsNormalizeAndUpdate() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swidux-dbhandle-\(UUID().uuidString)")
+        let realDir = base.appendingPathComponent("real")
+        let linkDir = base.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+
+        let firstLinkURL = linkDir.appendingPathComponent("first.store")
+        let firstCanonicalURL = realDir.appendingPathComponent("first.store")
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        let firstContainer = try ContainerFactory.makeLocalContainer(models: [NoteModel.self], url: firstLinkURL)
+        let handle = DatabaseHandle(EntityDB(modelContainer: firstContainer))
+        #expect(handle.storeURLs == [firstCanonicalURL])
+
+        let secondURL = realDir.appendingPathComponent("second.store")
+        let secondContainer = try ContainerFactory.makeLocalContainer(models: [NoteModel.self], url: secondURL)
+        handle.db = EntityDB(modelContainer: secondContainer)
+        #expect(handle.storeURLs == [secondURL.resolvingSymlinksInPath().standardizedFileURL])
+    }
 }
 
 // MARK: - The by-identifier read

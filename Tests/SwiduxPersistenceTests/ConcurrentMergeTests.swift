@@ -169,6 +169,128 @@ struct ConcurrentMergeTests {
         #expect(store.notes[held]?.title == "held remote")
         #expect(coordinator.handle.anchor.carryOver.isEmpty)
     }
+
+    @Test("hydrate discards stale reads if the database is replaced mid-phase")
+    func hydrateDiscardsReplacedDatabaseReads() async throws {
+        let oldContainer = try makeNotesContainer()
+        let coordinator = try makeNotesCoordinator(container: oldContainer, historyRetention: nil)
+        let oldNote = Note(id: UUID(), title: "old db", pinned: false)
+        try await coordinator.database.upsert(oldNote, as: NoteModel.self)
+
+        let newContainer = try makeNotesContainer()
+        let newNote = Note(id: UUID(), title: "new db", pinned: false)
+        try await EntityDB(modelContainer: newContainer).upsert(newNote, as: NoteModel.self)
+
+        var initialState = NotesState()
+        initialState.notes[newNote.id] = newNote
+        initialState.notes.resetChanges()
+        let store = makeNotesStore(coordinator, initialState: initialState)
+
+        let gate = MergeReadGate()
+        coordinator.duringReadPhase = { await gate.pauseFirstCall() }
+        let hydrating = Task { await coordinator.hydrate(into: store) }
+        await gate.waitUntilPaused()
+
+        coordinator.handle.db = EntityDB(modelContainer: newContainer)
+        await gate.release()
+        await hydrating.value
+
+        #expect(store.notes[oldNote.id] == nil)
+        #expect(store.notes[newNote.id] == newNote)
+
+        // Same guard on the `inout State` overload.
+        let gateValue = MergeReadGate()
+        let thirdContainer = try makeNotesContainer()
+        try await EntityDB(modelContainer: thirdContainer).upsert(
+            Note(id: UUID(), title: "third db", pinned: false), as: NoteModel.self
+        )
+        coordinator.duringReadPhase = { await gateValue.pauseFirstCall() }
+        var plainState = NotesState()
+        plainState.notes[oldNote.id] = oldNote
+        let hydratingValue = Task { @MainActor in
+            var copy = plainState
+            await coordinator.hydrate(into: &copy)
+            return copy
+        }
+        await gateValue.waitUntilPaused()
+        coordinator.handle.db = EntityDB(modelContainer: oldContainer)
+        await gateValue.release()
+        let resultingState = await hydratingValue.value
+        #expect(resultingState.notes[oldNote.id] == oldNote)
+    }
+
+    @Test("collapseDuplicates discards stale removals if the database is replaced mid-phase")
+    func collapseDuplicatesDiscardsReplacedDatabaseReads() async throws {
+        let oldContainer = try makeNotesContainer()
+        let (keeper, loser) = (UUID(), UUID())
+        try seedNotes(
+            oldContainer,
+            [
+                Note(id: keeper, title: "a", pinned: false),
+                Note(id: loser, title: "b", pinned: false),
+            ]
+        )
+        let coordinator = try makeNotesCoordinator(
+            container: oldContainer,
+            historyRetention: nil,
+            collapse: { rows in Array(rows.sorted { $0.title < $1.title }.prefix(1)) }
+        )
+        let store = makeNotesStore(coordinator)
+        store.send(.add(Note(id: loser, title: "kept in new db", pinned: false)))
+        await coordinator.corePlugin.flush()
+
+        let gate = MergeReadGate()
+        coordinator.duringReadPhase = { await gate.pauseFirstCall() }
+        let collapsing = Task { await coordinator.collapseDuplicates(into: store) }
+        await gate.waitUntilPaused()
+
+        coordinator.handle.db = EntityDB(modelContainer: try makeNotesContainer())
+        await gate.release()
+        await collapsing.value
+
+        #expect(store.notes[loser] != nil, "stale collapse from old database must not mutate store after swap")
+
+        // Same guard on the `inout State` overload.
+        let secondContainer = try makeNotesContainer()
+        try seedNotes(
+            secondContainer,
+            [
+                Note(id: keeper, title: "a", pinned: false),
+                Note(id: loser, title: "b", pinned: false),
+            ]
+        )
+        coordinator.handle.db = EntityDB(modelContainer: secondContainer)
+        let gateValue = MergeReadGate()
+        coordinator.duringReadPhase = { await gateValue.pauseFirstCall() }
+        var plainState = NotesState()
+        plainState.notes[loser] = Note(id: loser, title: "kept", pinned: false)
+        let collapsingValue = Task { @MainActor in
+            var copy = plainState
+            await coordinator.collapseDuplicates(into: &copy)
+            return copy
+        }
+        await gateValue.waitUntilPaused()
+        coordinator.handle.db = EntityDB(modelContainer: try makeNotesContainer())
+        await gateValue.release()
+        let collapsedState = await collapsingValue.value
+        #expect(collapsedState.notes[loser] != nil)
+    }
+
+    @Test("retryingMerge stops after bounded attempts under continuous concurrent commits")
+    func retryingMergeBoundsInfiniteConflicts() async throws {
+        let container = try makeNotesContainer()
+        let coordinator = try makeNotesCoordinator(container: container, historyRetention: nil)
+        let store = makeNotesStore(coordinator)
+        var readAttempts = 0
+        coordinator.duringReadPhase = {
+            readAttempts += 1
+            EntityPersistenceGate.forContainer(container).recordGroupCommit()
+        }
+
+        await coordinator.rehydrate(into: store)
+
+        #expect(readAttempts == 8)
+    }
 }
 
 private actor MergeReadGate {

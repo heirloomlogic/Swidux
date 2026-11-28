@@ -298,4 +298,94 @@ struct AssociationRegressionTests {
         #expect(current.acknowledgedDeletionTransactions.isEmpty)
         #expect(snapshot.acknowledgedDeletionTransactions == [child.id: transaction])
     }
+
+    @Test("EntityDB writes and duplicate collapse converge when duplicate association rows exist")
+    func entityDBConvergesDuplicateAssociations() async throws {
+        let container = try ContainerFactory.makeInMemoryContainer(models: [
+            AssociationParentModel.self, AssociationChildModel.self,
+        ])
+        let parentID = UUID()
+        let childID = UUID()
+        let context = ModelContext(container)
+        context.insert(try AssociationParentModel(from: AssociationParent(id: parentID, title: "p1")))
+        context.insert(try AssociationParentModel(from: AssociationParent(id: parentID, title: "p2")))
+        context.insert(
+            try AssociationChildModel(
+                from: AssociationChild(id: childID, title: "c1", ownerID: parentID, reviewerID: nil))
+        )
+        context.insert(
+            try AssociationChildModel(
+                from: AssociationChild(id: childID, title: "c2", ownerID: parentID, reviewerID: nil))
+        )
+        try context.save()
+
+        let db = EntityDB(modelContainer: container)
+        try await db.upsert(
+            AssociationChild(id: childID, title: "updated", ownerID: parentID, reviewerID: nil),
+            as: AssociationChildModel.self
+        )
+
+        let childRows = try ModelContext(container).fetch(FetchDescriptor<AssociationChildModel>())
+        #expect(childRows.count == 2)
+        #expect(childRows.allSatisfy { $0.title == "updated" })
+        #expect(childRows.allSatisfy { $0._swidux_ownerIDReference?.id == parentID })
+        #expect(Set(childRows.compactMap { $0._swidux_ownerIDReference?.persistentModelID }).count == 1)
+
+        let collapsed = try await db.collapseDuplicates(
+            as: AssociationParentModel.self,
+            using: EntityCollapse.byID { first, _ in first }
+        )
+        #expect(collapsed.survivors.count == 1)
+        #expect(collapsed.duplicateRowCount == 1)
+    }
+
+    @Test("EntityPersistenceGroup still rejects duplicate association rows")
+    func entityPersistenceGroupRejectsDuplicateAssociations() async throws {
+        let container = try ContainerFactory.makeInMemoryContainer(models: [
+            AssociationParentModel.self, AssociationChildModel.self,
+        ])
+        let parentID = UUID()
+        let context = ModelContext(container)
+        context.insert(try AssociationParentModel(from: AssociationParent(id: parentID, title: "p1")))
+        context.insert(try AssociationParentModel(from: AssociationParent(id: parentID, title: "p2")))
+        try context.save()
+
+        var group = EntityPersistenceGroup()
+        try group.change(
+            from: nil,
+            to: AssociationChild(id: UUID(), title: "c", ownerID: parentID, reviewerID: nil)
+        )
+        let db = EntityDB(modelContainer: container)
+        await #expect(
+            throws: SwiduxAssociationError.duplicateIdentity(
+                entity: String(reflecting: AssociationParentModel.self), id: parentID)
+        ) {
+            try await db.apply(group)
+        }
+    }
+
+    @Test("reconciling unchanged associations does not mark models dirty")
+    func reconcilingUnchangedAssociationsSkipsDirtyWrites() throws {
+        let container = try ContainerFactory.makeInMemoryContainer(models: [
+            AssociationParentModel.self, AssociationChildModel.self,
+        ])
+        let parent = AssociationParent(id: UUID(), title: "Parent")
+        let child = AssociationChild(id: UUID(), title: "Child", ownerID: parent.id, reviewerID: nil)
+        var seed = EntityPersistenceGroup()
+        try seed.change(from: Optional<AssociationParent>.none, to: parent)
+        try seed.change(from: Optional<AssociationChild>.none, to: child)
+        try seed.apply(in: ModelContext(container))
+
+        let checkContext = ModelContext(container)
+        _ = try checkContext.fetch(FetchDescriptor<AssociationParentModel>())
+        _ = try checkContext.fetch(FetchDescriptor<AssociationChildModel>())
+        #expect(!checkContext.hasChanges)
+
+        try SwiduxAssociationGraph.reconcile(
+            models: [AssociationChildModel.self],
+            in: checkContext,
+            strictDuplicates: true
+        )
+        #expect(!checkContext.hasChanges)
+    }
 }

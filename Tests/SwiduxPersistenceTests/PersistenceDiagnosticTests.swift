@@ -311,4 +311,11 @@ struct PersistenceDiagnosticTests {
         #expect(!ledger.markPersisted([]))
         #expect(ledger.ids == [id])
     }
+
+    @Test("PersistenceFailure.Operation conforms to Equatable and Hashable")
+    func failureOperationIsHashable() {
+        let operations: Set<PersistenceFailure.Operation> = [.save, .fetch, .save]
+        #expect(operations == [.save, .fetch])
+        #expect(PersistenceFailure.Operation.save != .fetch)
+    }
 }

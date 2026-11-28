@@ -21,7 +21,7 @@ public struct SwiduxAssociationDescriptor<Model: PersistableModel> {
     let toMany: Bool
     let destination: any PersistableModel.Type
     let validate: () throws -> Void
-    let reconcile: (ModelContext) throws -> Void
+    let reconcile: (ModelContext, Bool) throws -> Void
 
     /// Describes an owner UUID and its generated optional model reference.
     public static func belongsTo<Parent: PersistableEntity>(
@@ -41,17 +41,20 @@ public struct SwiduxAssociationDescriptor<Model: PersistableModel> {
                         entity: String(reflecting: Model.self), property: property)
                 }
             },
-            reconcile: { context in
-                let children = try uniqueRows(Model.self, in: context)
-                let parents = try uniqueRows(Parent.Model.self, in: context)
+            reconcile: { context, strictDuplicates in
+                let children = try groupedRows(Model.self, in: context, strictDuplicates: strictDuplicates)
+                let parents = try groupedRows(Parent.Model.self, in: context, strictDuplicates: strictDuplicates)
                 let deleted = Set(context.deletedModelsArray.compactMap { ($0 as? Parent.Model)?.id })
-                for child in children.values {
+                for child in children.values.joined() {
                     let owner = child[keyPath: id]
-                    if let owner, deleted.contains(owner) {
+                    if let owner, parents[owner] == nil, deleted.contains(owner) {
                         throw SwiduxAssociationError.referencedParentDeleted(
                             entity: String(reflecting: Model.self), property: property, id: owner)
                     }
-                    child[keyPath: reference] = owner.flatMap { parents[$0] }
+                    let target = owner.flatMap { parents[$0]?.first }
+                    if child[keyPath: reference]?.persistentModelID != target?.persistentModelID {
+                        child[keyPath: reference] = target
+                    }
                 }
             })
     }
@@ -73,16 +76,19 @@ public struct SwiduxAssociationDescriptor<Model: PersistableModel> {
                     throw SwiduxAssociationError.invalidInverse(
                         entity: String(reflecting: Model.self), property: property)
                 }
-            }, reconcile: { _ in })
+            }, reconcile: { _, _ in })
     }
 }
 
-private func uniqueRows<M: PersistableModel>(_ model: M.Type, in context: ModelContext) throws -> [UUID: M] {
-    var result: [UUID: M] = [:]
+private func groupedRows<M: PersistableModel>(
+    _ model: M.Type, in context: ModelContext, strictDuplicates: Bool
+) throws -> [UUID: [M]] {
+    var result: [UUID: [M]] = [:]
     for row in try context.fetch(FetchDescriptor<M>()) where !row.isDeleted {
-        guard result.updateValue(row, forKey: row.id) == nil else {
+        if strictDuplicates, result[row.id] != nil {
             throw SwiduxAssociationError.duplicateIdentity(entity: String(reflecting: M.self), id: row.id)
         }
+        result[row.id, default: []].append(row)
     }
     return result
 }
@@ -112,14 +118,18 @@ enum SwiduxAssociationGraph {
         for association in M.swiduxAssociations { try association.validate() }
     }
 
-    static func reconcile(models: [any PersistableModel.Type], in context: ModelContext) throws {
-        try walk(models: models) { try reconcileModel($0, in: context) }
+    static func reconcile(
+        models: [any PersistableModel.Type], in context: ModelContext, strictDuplicates: Bool = true
+    ) throws {
+        try walk(models: models) { try reconcileModel($0, in: context, strictDuplicates: strictDuplicates) }
     }
 
-    private static func reconcileModel<M: PersistableModel>(_ model: M.Type, in context: ModelContext) throws {
+    private static func reconcileModel<M: PersistableModel>(
+        _ model: M.Type, in context: ModelContext, strictDuplicates: Bool
+    ) throws {
         for association in M.swiduxAssociations {
             try association.validate()
-            try association.reconcile(context)
+            try association.reconcile(context, strictDuplicates)
         }
     }
 

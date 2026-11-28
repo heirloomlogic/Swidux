@@ -32,6 +32,47 @@ struct EntityPersistenceGroupTests {
         #expect(try await db.fetchAll(NoteModel.self) == [note])
         #expect(try await db.fetchAll(TagModel.self) == [remote])
     }
+
+    @Test("multi-entity groups spanning the batch-fetch chunk boundary commit and validate atomically")
+    func multiEntityGroupAcrossChunks() async throws {
+        let container = try makeTaggedContainer()
+        let db = EntityDB(modelContainer: container)
+        let notes = (0..<(EntityDB.batchFetchChunkSize + 25)).map {
+            Note(id: UUID(), title: "n\($0)", pinned: false)
+        }
+        let tags = (0..<5).map { Tag(id: UUID(), label: "t\($0)") }
+
+        var seed = EntityPersistenceGroup()
+        for note in notes { try seed.change(from: nil, to: note) }
+        for tag in tags { try seed.change(from: nil, to: tag) }
+        try await db.apply(seed)
+
+        var batch = EntityPersistenceGroup()
+        for note in notes.dropLast(5) {
+            var updated = note
+            updated.pinned = true
+            try batch.change(from: note, to: updated)
+        }
+        for note in notes.suffix(5) {
+            try batch.change(from: note, to: nil)
+        }
+        for tag in tags {
+            batch.expect(tag)
+        }
+        try await db.apply(batch)
+
+        let storedNotes = try await db.fetchAll(NoteModel.self)
+        #expect(storedNotes.count == notes.count - 5)
+        #expect(storedNotes.allSatisfy { $0.pinned })
+
+        // Verify `expect` across chunked batches still rejects stale expectations.
+        var stale = EntityPersistenceGroup()
+        let extra = Note(id: UUID(), title: "extra", pinned: false)
+        try stale.change(from: nil, to: extra)
+        stale.expect(Tag(id: tags[0].id, label: "stale"))
+        await #expect(throws: EntityPersistenceConflict.self) { try await db.apply(stale) }
+        #expect(try await db.fetchAll(NoteModel.self).count == notes.count - 5)
+    }
 }
 
 @MainActor

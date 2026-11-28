@@ -93,6 +93,18 @@ struct AttributedIDs: Sendable {
         }
     }
 
+    /// Returns a copy containing only the entries belonging to `entityNames`.
+    func filtered(to entityNames: Set<String>) -> AttributedIDs {
+        guard !entityNames.isEmpty else { return AttributedIDs() }
+        var result = AttributedIDs()
+        for entityName in entityNames {
+            if let ids = changed[entityName] { result.changed[entityName] = ids }
+            if let ids = deleted[entityName] { result.deleted[entityName] = ids }
+            if let evidence = deletionEvidence[entityName] { result.deletionEvidence[entityName] = evidence }
+        }
+        return result
+    }
+
     /// Folds `other` in, entity by entity.
     mutating func formUnion(_ other: AttributedIDs) {
         for (entityName, ids) in other.changed { insert(changed: ids, for: entityName) }

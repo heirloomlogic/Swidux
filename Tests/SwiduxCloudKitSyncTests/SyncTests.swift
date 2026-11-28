@@ -383,7 +383,7 @@ struct SyncCoordinatorTests {
 
         // Not SwiftData's `default.store`: that would be a second, empty store,
         // and everything written after the toggle would be missing next launch.
-        #expect(persistence.handle.storeURLs == [url.standardizedFileURL])
+        #expect(persistence.handle.storeURLs == [url.resolvingSymlinksInPath().standardizedFileURL])
         #expect(try await persistence.fetchAll(of: Item.self).map(\.id) == [id])
     }
 
@@ -492,6 +492,182 @@ struct SyncCoordinatorTests {
         #expect(store.value(.syncMode) == nil)
         // Rebuild threw, was caught; the original database and its data are intact.
         #expect(appStore.items[id]?.label == "local")
+    }
+
+    @MainActor
+    @Test("misconfiguredNoEntitlement does not persist .iCloud or rebuild when already localOnly")
+    func misconfiguredFromLocalOnlyDoesNotRebuildOrPersist() async throws {
+        let container = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let persistence = PersistenceCoordinator<ItemsState, ItemsAction>(
+            entities: [.entity(\.items)],
+            container: container
+        )
+        let store = InMemoryKeyValueStore()
+        var builtModes: [SyncMode] = []
+        let sync = SyncCoordinator<ItemsState, ItemsAction>(
+            persistence: persistence,
+            models: [ItemModel.self],
+            mode: .localOnly,
+            preflight: .mock(entitled: false, account: .available),
+            keyValue: store,
+            makeContainer: { mode in
+                builtModes.append(mode)
+                return container
+            }
+        )
+
+        let status = await sync.setSyncEnabled(true, into: makeItemsStore(persistence))
+
+        #expect(status == .misconfiguredNoEntitlement)
+        #expect(sync.mode == .localOnly)
+        #expect(store.value(.syncMode) == nil)
+        #expect(builtModes.isEmpty)
+    }
+
+    @MainActor
+    @Test("misconfiguredNoEntitlement from iCloud rebuilds localOnly without persisting .iCloud")
+    func misconfiguredFromICloudRebuildsLocalOnly() async throws {
+        let container = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let persistence = PersistenceCoordinator<ItemsState, ItemsAction>(
+            entities: [.entity(\.items)],
+            container: container
+        )
+        let store = InMemoryKeyValueStore()
+        var builtModes: [SyncMode] = []
+        let sync = SyncCoordinator<ItemsState, ItemsAction>(
+            persistence: persistence,
+            models: [ItemModel.self],
+            mode: .iCloud,
+            preflight: .mock(entitled: false, account: .available),
+            keyValue: store,
+            makeContainer: { mode in
+                builtModes.append(mode)
+                return container
+            }
+        )
+
+        let status = await sync.setSyncEnabled(true, into: makeItemsStore(persistence))
+
+        #expect(status == .misconfiguredNoEntitlement)
+        #expect(sync.mode == .localOnly)
+        #expect(store.value(.syncMode) == nil)
+        #expect(builtModes == [.localOnly])
+    }
+
+    @MainActor
+    @Test("writes dispatched during slow preflight are flushed before rebuilding the container")
+    func writesDuringPreflightFlushBeforeRebuild() async throws {
+        let local = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let rebuilt = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let persistence = PersistenceCoordinator<ItemsState, ItemsAction>(
+            entities: [.entity(\.items)],
+            container: local,
+            debounce: .seconds(30)
+        )
+        let appStore = makeItemsStore(persistence)
+        let gate = SyncToggleGate()
+        let midPreflight = Item(id: UUID(), label: "written during preflight")
+        var localCountAtRebuild = 0
+
+        let sync = SyncCoordinator<ItemsState, ItemsAction>(
+            persistence: persistence,
+            models: [ItemModel.self],
+            mode: .localOnly,
+            preflight: SyncPreflightService(
+                isEntitled: { true },
+                accountState: {
+                    await gate.pauseFirstCall()
+                    return .available
+                }
+            ),
+            keyValue: InMemoryKeyValueStore(),
+            makeContainer: { _ in
+                localCountAtRebuild = (try? ModelContext(local).fetch(FetchDescriptor<ItemModel>()).count) ?? -1
+                return rebuilt
+            }
+        )
+
+        let toggle = Task { await sync.setSyncEnabled(true, into: appStore) }
+        await gate.waitUntilPaused()
+        appStore.send(.add(midPreflight))
+        await gate.release()
+        let status = await toggle.value
+
+        #expect(status == .syncing)
+        #expect(localCountAtRebuild == 1)
+    }
+
+    @MainActor
+    @Test("a KeyValueStore that rejects writes does not fail the toggle")
+    func failingKeyValueStoreStillCompletesToggle() async throws {
+        struct RejectingKeyValueStore: KeyValueStore {
+            func value<Value>(_ key: KVKey<Value>) -> Value? { nil }
+            func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool { false }
+            func removeValue<Value>(for key: KVKey<Value>) -> Bool { false }
+            func contains<Value>(_ key: KVKey<Value>) -> Bool { false }
+        }
+
+        let container = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let persistence = PersistenceCoordinator<ItemsState, ItemsAction>(
+            entities: [.entity(\.items)],
+            container: container
+        )
+        let sync = SyncCoordinator<ItemsState, ItemsAction>(
+            persistence: persistence,
+            models: [ItemModel.self],
+            mode: .localOnly,
+            preflight: .mock(entitled: true, account: .available),
+            keyValue: RejectingKeyValueStore(),
+            makeContainer: { _ in container }
+        )
+
+        let status = await sync.setSyncEnabled(true, into: makeItemsStore(persistence))
+
+        #expect(status == .syncing)
+        #expect(sync.mode == .iCloud)
+    }
+
+    @MainActor
+    @Test("a racing mergeChanges during toggle rehydrate stays additive and preserves live entities")
+    func racingMergeChangesDuringRebuildStaysAdditive() async throws {
+        let local = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let rebuilt = try ContainerFactory.makeInMemoryContainer(models: [ItemModel.self])
+        let localItem = Item(id: UUID(), label: "local only before sync")
+        let cloudItem = Item(id: UUID(), label: "already in cloud")
+        try await EntityDB(modelContainer: local).upsert(localItem, as: ItemModel.self)
+        try await EntityDB(modelContainer: rebuilt).upsert(cloudItem, as: ItemModel.self)
+
+        let persistence = PersistenceCoordinator<ItemsState, ItemsAction>(
+            entities: [.entity(\.items)],
+            container: local
+        )
+        let appStore = makeItemsStore(persistence)
+        await persistence.hydrate(into: appStore)
+        #expect(appStore.items[localItem.id] == localItem)
+
+        var triggeredRace = false
+        persistence.duringReadPhase = {
+            guard !triggeredRace else { return }
+            triggeredRace = true
+            await persistence.mergeChanges(into: appStore)
+        }
+
+        let sync = SyncCoordinator<ItemsState, ItemsAction>(
+            persistence: persistence,
+            models: [ItemModel.self],
+            mode: .localOnly,
+            preflight: .mock(entitled: true, account: .available),
+            keyValue: InMemoryKeyValueStore(),
+            makeContainer: { $0 == .iCloud ? rebuilt : local }
+        )
+
+        let status = await sync.setSyncEnabled(true, into: appStore)
+
+        #expect(status == .syncing)
+        #expect(triggeredRace)
+        #expect(persistence.pendingRebuildAdditiveGeneration == nil)
+        #expect(appStore.items[localItem.id] == localItem)
+        #expect(appStore.items[cloudItem.id] == cloudItem)
     }
 }
 

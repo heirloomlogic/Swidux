@@ -133,4 +133,18 @@ struct EditingHoldsTests {
 
         #expect(holds.isHolding(id), "the hand-held one outlives the helper's")
     }
+
+    @Test("pre-cancelled maintainHold releases immediately without sleeping")
+    func preCancelledHoldReleasesImmediately() async {
+        let holds = EditingHolds()
+        let id = UUID()
+
+        let task = Task { @MainActor in
+            await maintainHold(on: id, in: holds)
+        }
+        task.cancel()
+        await task.value
+
+        #expect(!holds.isHolding(id))
+    }
 }

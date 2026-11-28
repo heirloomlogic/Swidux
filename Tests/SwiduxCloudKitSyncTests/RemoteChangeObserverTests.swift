@@ -16,6 +16,7 @@
 
 import CoreData
 import Foundation
+import SwiduxPersistence
 import Testing
 
 @testable import SwiduxCloudKitSync
@@ -333,5 +334,113 @@ struct RemoteChangeObserverTests {
         let change = try #require(recorder.changes.first)
         #expect(change.storeURLs == [Self.ours])
         #expect(change.notificationCount == 1)
+    }
+
+    @MainActor
+    @Test("a notification arriving during an active handler does not cancel it and serializes execution")
+    func inFlightHandlerNotCancelledAndSerialized() async throws {
+        let center = NotificationCenter()
+        let firstEntered = AsyncStream<Void>.makeStream()
+        let releaseFirst = AsyncStream<Void>.makeStream()
+        var recorded: [(change: RemoteChange, cancelled: Bool)] = []
+        var activeCount = 0
+        var maxConcurrent = 0
+        var callIndex = 0
+
+        let observer = RemoteChangeObserver(
+            debounce: .milliseconds(30),
+            maxWait: .milliseconds(50),
+            notificationCenter: center
+        ) { change in
+            callIndex += 1
+            let current = callIndex
+            activeCount += 1
+            maxConcurrent = max(maxConcurrent, activeCount)
+            defer { activeCount -= 1 }
+
+            if current == 1 {
+                firstEntered.continuation.yield()
+                var iterator = releaseFirst.stream.makeAsyncIterator()
+                _ = await iterator.next()
+            }
+            recorded.append((change, Task.isCancelled))
+        }
+        observer.start()
+        defer { observer.stop() }
+
+        let firstURL = Self.store("first")
+        let secondURL = Self.store("second")
+        post(to: center, storeURL: firstURL)
+
+        var enteredIterator = firstEntered.stream.makeAsyncIterator()
+        _ = await enteredIterator.next()
+
+        // Arrive during active handler, and let its debounce elapse while first is still blocked.
+        post(to: center, storeURL: secondURL)
+        try await poll(until: { observer.armedMergeCount >= 2 })
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(recorded.isEmpty, "second burst must wait for first handler to finish")
+        releaseFirst.continuation.finish()
+
+        try await poll(until: { recorded.count == 2 })
+        #expect(maxConcurrent == 1)
+        #expect(recorded.count == 2)
+        #expect(recorded[0].cancelled == false)
+        #expect(recorded[0].change.storeURLs == [firstURL])
+        #expect(recorded[1].cancelled == false)
+        #expect(recorded[1].change.storeURLs == [secondURL])
+    }
+
+    @MainActor
+    @Test("notifications already queued before stop() are ignored across stop() and restart")
+    func queuedNotificationsIgnoredAfterStop() async throws {
+        let (observer, center, recorder) = makeObserver(debounce: .milliseconds(20))
+        observer.start()
+
+        // Post onto queue: .main, then stop() synchronously before the queued block executes.
+        post(to: center, storeURL: Self.theirs)
+        observer.stop()
+
+        // Even an immediate restart must discard the prior generation's queued post.
+        observer.start()
+        defer { observer.stop() }
+        post(to: center, storeURL: Self.ours)
+
+        try await poll(until: { !recorder.changes.isEmpty })
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(recorder.changes.count == 1)
+        let change = try #require(recorder.changes.first)
+        #expect(change.storeURLs == [Self.ours])
+        #expect(change.notificationCount == 1)
+    }
+
+    @MainActor
+    @Test("symlinked store URLs normalize to match canonical store notifications")
+    func symlinkedStoreURLMatchesCanonical() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swidux-symlink-\(UUID().uuidString)")
+        let realDir = base.appendingPathComponent("real")
+        let linkDir = base.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+
+        let canonicalURL = DatabaseHandle.canonicalFileURL(realDir.appendingPathComponent("app.store"))
+        let symlinkURL = linkDir.appendingPathComponent("app.store")
+
+        let (observer, center, recorder) = makeObserver(
+            debounce: .milliseconds(20),
+            owning: [canonicalURL]
+        )
+        observer.start()
+        defer { observer.stop() }
+
+        post(to: center, storeURL: symlinkURL)
+
+        try await poll(until: { !recorder.changes.isEmpty })
+        let change = try #require(recorder.changes.first)
+        #expect(change.storeURLs == [canonicalURL])
     }
 }

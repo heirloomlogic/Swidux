@@ -46,6 +46,8 @@ public final class RemoteChangeObserver {
     /// whole reason an isolated stored property can't be read from there.
     nonisolated(unsafe) private var observerToken: (any NSObjectProtocol)?
     private var pending: Task<Void, Never>?
+    private var inFlight: Task<Void, Never>?
+    private var runGeneration: UInt64 = 0
 
     /// The accepted notifications seen since the last callback fired, or `nil`
     /// when none are owed. Accumulated in the payload's own type: a separate
@@ -120,6 +122,8 @@ public final class RemoteChangeObserver {
     /// Begins observing `.NSPersistentStoreRemoteChange`. Safe to call once.
     public func start() {
         guard observerToken == nil else { return }
+        runGeneration &+= 1
+        let generation = runGeneration
         observerToken = notificationCenter.addObserver(
             forName: .NSPersistentStoreRemoteChange,
             object: nil,
@@ -128,10 +132,11 @@ public final class RemoteChangeObserver {
             // Read out here, where the `Notification` is: only the two Sendable
             // values it yields need to reach the main actor.
             let userInfo = notification.userInfo
-            let storeURL = (userInfo?[NSPersistentStoreURLKey] as? URL)?.standardizedFileURL
+            let storeURL = (userInfo?[NSPersistentStoreURLKey] as? URL)
+                .map(DatabaseHandle.canonicalFileURL)
             let storeUUID = userInfo?[NSStoreUUIDKey] as? String
             MainActor.assumeIsolated {
-                self?.record(storeURL: storeURL, storeUUID: storeUUID)
+                self?.record(storeURL: storeURL, storeUUID: storeUUID, generation: generation)
             }
         }
     }
@@ -143,6 +148,7 @@ public final class RemoteChangeObserver {
             notificationCenter.removeObserver(token)
             observerToken = nil
         }
+        runGeneration &+= 1
         pending?.cancel()
         pending = nil
         // The burst goes with the merge that would have reported it. Keeping it
@@ -171,8 +177,9 @@ public final class RemoteChangeObserver {
     }
 
     /// Folds one notification into the current burst, unless it belongs to a
-    /// store this observer doesn't own.
-    private func record(storeURL: URL?, storeUUID: String?) {
+    /// store this observer doesn't own or arrived from a prior run.
+    private func record(storeURL: URL?, storeUUID: String?, generation: UInt64) {
+        guard observerToken != nil, generation == runGeneration else { return }
         guard accepts(storeURL) else {
             // Dropped, and so not re-armed either: a notification that
             // contributes nothing to the burst must not extend the window the
@@ -223,16 +230,29 @@ public final class RemoteChangeObserver {
         pending = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
-            await self.fire()
+            self.fire()
         }
     }
 
-    /// Hands the accumulated burst to the handler and starts a fresh one.
-    private func fire() async {
+    /// Hands the accumulated burst to the handler and starts a fresh one,
+    /// serializing against any already-running handler execution.
+    private func fire() {
+        pending = nil
+        guard inFlight == nil else { return }
         guard let burst else { return }
         self.burst = nil
         burstDeadline = nil
-        await onRemoteChange(burst)
+        let handler = onRemoteChange
+        inFlight = Task { [weak self] in
+            await handler(burst)
+            self?.inFlightDidFinish()
+        }
+    }
+
+    private func inFlightDidFinish() {
+        inFlight = nil
+        guard observerToken != nil, burst != nil, pending == nil else { return }
+        fire()
     }
 
     /// Test seam: `true` once a remote-change notification has armed a debounced

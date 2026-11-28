@@ -39,4 +39,25 @@ struct SwiduxInlineCodecTests {
                 model: "TestModel", property: "payload")
         }
     }
+
+    @Test("payloads exceeding maxBytes are rejected before decoding")
+    func oversizedBlobThrows() throws {
+        let data = try JSONEncoder().encode(Payload(value: 7))
+        #expect(
+            try SwiduxInlineCodec.decode(
+                Payload.self, from: data, decoder: JSONDecoder(),
+                model: "TestModel", property: "payload", maxBytes: data.count) == Payload(value: 7)
+        )
+        #expect(throws: DecodingError.self) {
+            try SwiduxInlineCodec.decode(
+                Payload.self, from: data, decoder: JSONDecoder(),
+                model: "TestModel", property: "payload", maxBytes: data.count - 1)
+        }
+        let overDefaultLimit = Data(repeating: 0x20, count: 10_000_001)
+        #expect(throws: DecodingError.self) {
+            try SwiduxInlineCodec.decode(
+                Payload.self, from: overDefaultLimit, decoder: JSONDecoder(),
+                model: "TestModel", property: "payload")
+        }
+    }
 }

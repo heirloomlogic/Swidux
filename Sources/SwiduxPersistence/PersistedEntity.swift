@@ -107,20 +107,20 @@ public struct PersistedEntity<State> {
     let unpersisted: UnpersistedIDs
 
     /// Phase 1 of first-load hydration: reads the database, touches no state.
-    let readForHydrate: @MainActor (DatabaseHandle, PersistenceObservers) async -> HydrateRead
+    let readForHydrate: @MainActor (EntityDB, PersistenceObservers) async -> HydrateRead
 
     /// Phase 1 of re-hydration: reads the database, touches no state.
-    let readForMerge: @MainActor (DatabaseHandle, PersistenceObservers) async -> MergeRead
+    let readForMerge: @MainActor (EntityDB, PersistenceObservers) async -> MergeRead
 
     /// Phase 1 of a *partial* re-hydration: reads only the named rows, touches
     /// no state. The IDs are everything the caller wants looked at — the ones it
     /// believes changed plus the ones it believes were deleted, since a row
     /// still on disk is what refutes a stale tombstone.
-    let readForPartialMerge: @MainActor (DatabaseHandle, PersistenceObservers, Set<UUID>) async -> MergeRead
+    let readForPartialMerge: @MainActor (EntityDB, PersistenceObservers, Set<UUID>) async -> MergeRead
 
     /// Runs the registered collapse against disk, if any, and returns the fold
     /// that removes the losers from live state.
-    let collapseOnDisk: @MainActor (DatabaseHandle, PersistenceObservers) async -> Apply
+    let collapseOnDisk: @MainActor (EntityDB, PersistenceObservers) async -> Apply
 
     /// `Schema.entityName(for:)` for this registration's model — how a merge
     /// tells which of the identities it was handed are this entity's.
@@ -175,22 +175,23 @@ public struct PersistedEntity<State> {
         /// row a newer app version wrote must not hide every row of the entity.
         @MainActor
         func loadRows(
-            _ handle: DatabaseHandle,
-            _ observers: PersistenceObservers
+            _ db: EntityDB,
+            _ observers: PersistenceObservers,
+            readOnlyWhenGrouped: Bool = true
         ) async throws -> (rows: [E], removedIDs: Set<UUID>, undecodable: Set<UUID>) {
             let rows: [E]
             let removedIDs: Set<UUID>
             let duplicates: Int
             let undecodable: UndecodableRows
             if let collapse {
-                let collapsed = try await handle.db.collapsingDuplicates(
-                    as: E.Model.self, using: collapse)
+                let collapsed = try await db.collapsingDuplicates(
+                    as: E.Model.self, using: collapse, readOnlyWhenGrouped: readOnlyWhenGrouped)
                 (rows, removedIDs, duplicates, undecodable) = (
                     collapsed.outcome.survivors, collapsed.outcome.removedIDs,
                     collapsed.outcome.duplicateRowCount, collapsed.undecodable
                 )
             } else {
-                let fetched = try await handle.db.fetchAllCollapsing(E.Model.self)
+                let fetched = try await db.fetchAllCollapsing(E.Model.self)
                 (rows, removedIDs, duplicates, undecodable) = (
                     fetched.domains, [], fetched.duplicatesCollapsed, fetched.undecodable
                 )
@@ -353,14 +354,14 @@ public struct PersistedEntity<State> {
             },
             policy: policy,
             unpersisted: unpersisted,
-            readForHydrate: { handle, observers in
+            readForHydrate: { db, observers in
                 do {
                     // Removals are implicit here: the whole store is replaced
                     // by the survivors.
                     // A row that would not decode is left out, and was
                     // reported: hiding it beats hiding the whole entity, and the
                     // stored payload is untouched for a build that can read it.
-                    let loaded = try await loadRows(handle, observers)
+                    let loaded = try await loadRows(db, observers)
                     return HydrateRead(succeeded: true) { state in
                         // Recorded as arrivals from storage: a live store may
                         // hold undo snapshots from before this read, and
@@ -376,9 +377,9 @@ public struct PersistedEntity<State> {
                     return HydrateRead(succeeded: false) { _ in }
                 }
             },
-            readForMerge: { handle, observers in
+            readForMerge: { db, observers in
                 do {
-                    let loaded = try await loadRows(handle, observers)
+                    let loaded = try await loadRows(db, observers)
                     let incoming = EntityStore(loaded.rows)
                     var collapsedAway: Apply?
                     if !loaded.removedIDs.isEmpty {
@@ -433,7 +434,7 @@ public struct PersistedEntity<State> {
                                 if context.policy.removesMissingEntities, context.heldIDs.contains(row.id) {
                                     return true
                                 }
-                                return !resolved.preserved.contains(row.id)
+                                return !context.locallyOwnedIDs.contains(row.id) && !loaded.undecodable.contains(row.id)
                             }
                         state[keyPath: keyPath] = current
                         return MergeOutcome(withheld: resolved.withheld, leftAbsenceUndecided: undecided)
@@ -444,14 +445,14 @@ public struct PersistedEntity<State> {
                     return MergeRead(succeeded: false) { _, _ in MergeOutcome() }
                 }
             },
-            readForPartialMerge: { handle, observers, ids in
+            readForPartialMerge: { db, observers, ids in
                 do {
                     // The registered collapse resolver deliberately does not run
                     // here: it is handed every row of the table and asked which
                     // survive, so running it against a subset would have it
                     // judge a world it cannot see. Duplicates are still
                     // collapsed on read, and still reported.
-                    let fetched = try await handle.db.fetchCollapsing(ids: ids, as: E.Model.self)
+                    let fetched = try await db.fetchCollapsing(ids: ids, as: E.Model.self)
                     reportDuplicates(fetched.duplicatesCollapsed, to: observers)
                     reportUndecodable(fetched.undecodable, to: observers)
                     let unreadable = fetched.undecodable.ids
@@ -483,10 +484,10 @@ public struct PersistedEntity<State> {
                     return MergeRead(succeeded: false) { _, _ in MergeOutcome() }
                 }
             },
-            collapseOnDisk: { handle, observers in
+            collapseOnDisk: { db, observers in
                 guard collapse != nil else { return { _ in } }
                 do {
-                    let loaded = try await loadRows(handle, observers)
+                    let loaded = try await loadRows(db, observers, readOnlyWhenGrouped: false)
                     guard !loaded.removedIDs.isEmpty else { return { _ in } }
                     return { state in state[keyPath: keyPath].remove(ids: loaded.removedIDs) }
                 } catch {
