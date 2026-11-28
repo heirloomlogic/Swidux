@@ -128,7 +128,8 @@ func reduce(
     switch action {
     case .parentalGate(.answerAccepted(let reason)) where reason == "purchase":
         return Effect { send in await send(.shop(.buyGems)) }
-    // …
+    default:
+        return nil
     }
 }
 ```

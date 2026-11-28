@@ -1,6 +1,6 @@
 # Design Principles
 
-The 10 rules that shape every Swidux app, and the reasoning behind them.
+The 11 rules that shape every Swidux app, and the reasoning behind them.
 
 ## Overview
 
@@ -45,7 +45,7 @@ Everything that hangs off the dispatch cycle is a ``SwiduxPlugin``. Persistence,
 Two structural patterns:
 
 - **Core plugins** (``PersistencePlugin``, ``UndoPlugin``) — action-agnostic. Doesn't know your action type. Couples only to state shape (`Equatable` for undo; ``EntityStore`` keypaths for persistence).
-- **Domain plugins** (`KillswitchPlugin`, `ParentalGatePlugin`, `PaywallPlugin`, your own) — owns a state slice and an action enum. Wires into your root types via keypath + action lifter + extractor.
+- **Domain plugins** (`AnalyticsPlugin`, `FeatureFlagsPlugin`, `KillswitchPlugin`, `ParentalGatePlugin`, `PaywallPlugin`, your own) — owns a state slice and an action enum. Wires into your root types via keypath + action lifter + extractor.
 
 The decision rule: *does this need to know your action type?* If no, write a core plugin and use `willReduce` or `afterReduce`. If yes, write a domain plugin and use `reduce`.
 
@@ -79,7 +79,7 @@ This is friction at first — you'll get warnings about `Sendable` types. Honour
 
 ## 10. The store is opinionated; your app is not
 
-Swidux gives you a `Store`, a reducer protocol, a plugin protocol, and three optional plugins. It does not give you:
+Swidux gives you a `Store`, a reducer protocol, a plugin protocol, and optional plugin modules (`SwiduxAnalytics`, `SwiduxFeatureFlags`, `SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`, `SwiduxPersistence`, `SwiduxCloudKitSync`). It does not give you:
 
 - A dependency-injection container (write your own `AppEnvironment`).
 - A navigation library (use SwiftUI navigation).

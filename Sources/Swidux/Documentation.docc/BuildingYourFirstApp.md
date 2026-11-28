@@ -166,7 +166,7 @@ struct CounterReducer: SwiduxReducer {
 
         case .incrementAsync(let id):
             return Effect { send in
-                try? await Task.sleep(for: .seconds(1))
+                try await Task.sleep(for: .seconds(1))
                 await send(.counter(.increment(id)))
             }
 

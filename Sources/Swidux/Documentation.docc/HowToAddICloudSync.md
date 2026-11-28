@@ -237,9 +237,10 @@ Two situations are worth an explicit resolver:
 
 ```swift
 .entity(\.settings, collapse: { rows in
-    guard rows.count > 1 else { return rows }
     // `id` is replicated, so min-by-UUID is the same choice on every device.
-    let winner = rows.min { $0.id.uuidString < $1.id.uuidString }!
+    guard rows.count > 1,
+        let winner = rows.min(by: { $0.id.uuidString < $1.id.uuidString })
+    else { return rows }
     return [rows.dropFirst().reduce(winner) { $0.merging($1) }]
 })
 ```

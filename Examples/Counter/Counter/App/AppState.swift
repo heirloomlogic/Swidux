@@ -8,9 +8,10 @@ nonisolated struct AppState: Equatable, Sendable {
     @Slice var ui: UIState = .init()
     @Slice var featureFlags: FeatureFlagsState = .init()
 
-    /// Stable, anonymous per-install identity. Minted once at launch from the
-    /// Keychain and shared as the feature-flag bucketing identity (and, in an
-    /// app with analytics, `AnalyticsIdentity(userID: \.deviceID, …)`).
+    /// Stable, anonymous per-install identity. Minted once at launch via
+    /// `deviceIdentity()` (persisted in `UserDefaults` in this demo, or in the
+    /// Keychain in a shipping app) and shared as the feature-flag bucketing
+    /// identity (and, in an app with analytics, `AnalyticsIdentity(userID: \.deviceID, …)`).
     var deviceID: String = ""
 
     init(

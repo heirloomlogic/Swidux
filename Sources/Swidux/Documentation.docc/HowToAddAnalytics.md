@@ -277,12 +277,17 @@ Keep the consent choice in app storage and use it for both the plugin and the ve
 Seed the initial state from the stored choice when you configure the store:
 
 ```swift
+let reducer = AppReducer()
+let environment = AppEnvironment.live()
+
 var initialState = AppState()
 initialState.analytics = AnalyticsState(isOptedOut: ConsentStore.isOptedOut)
 
 return Store(
     initialState: initialState,
-    reducer: AppReducer().reduce,
+    reducer: { state, action in
+        reducer.reduce(state: &state, action: action, environment: environment)
+    },
     plugins: plugins
 )
 ```

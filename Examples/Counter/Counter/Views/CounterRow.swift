@@ -61,7 +61,7 @@ struct CounterRow: View {
                 } label: {
                     Image(systemName: "clock.arrow.circlepath")
                 }
-                .help("Increment after 1 second delay")
+                .help("Increment after \(store.ui.asyncDelay, format: .number.precision(.fractionLength(1)))s delay")
             }
             .counterButtonStyle(buttonVariant)
         }

@@ -106,6 +106,7 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 - ``KeyValueStore``
 - ``KVKey``
 - ``UserDefaultsKeyValueStore``
+- ``KeychainKeyValueStore``
 - ``InMemoryKeyValueStore``
 
 ### Plugin Protocol
