@@ -267,14 +267,23 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
     /// wide state that must agree across such instances (see the session
     /// identity cache in `keychainDeviceIdentity`) keys on this instead of
     /// `self`.
-    var storeIdentity: String { "\(service)|\(accessGroup ?? "")" }
+    struct StoreIdentity: Hashable, Sendable {
+        let service: String
+        let accessGroup: String?
+    }
+
+    var storeIdentity: StoreIdentity {
+        StoreIdentity(service: service, accessGroup: accessGroup)
+    }
 
     /// Stores `value`. Passing `nil` removes the key.
     ///
     /// Tries `SecItemAdd` first; on `errSecDuplicateItem` falls back to
-    /// `SecItemUpdate`. This favors the first-write path (1 syscall) over
-    /// the rewrite path (2 syscalls), which matches the device-ID use case
-    /// where the value is minted once and rarely changes.
+    /// `SecItemUpdate`. If a concurrent `removeValue` deletes the item between
+    /// those calls (`errSecItemNotFound`), retries in a small bounded loop so
+    /// the write isn't lost or misreported. This favors the first-write path
+    /// (1 syscall) over the rewrite path (2 syscalls), which matches the
+    /// device-ID use case where the value is minted once and rarely changes.
     ///
     /// Failures are always logged. Encode failures and malformed-query statuses
     /// also trigger `assertionFailure` in DEBUG; environment-determined statuses
@@ -297,22 +306,49 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
             kSecValueData as String: data,
             kSecAttrAccessible as String: accessibility.rawValue,
         ]
+        let addQuery = query.merging(valueAttributes) { $1 } as CFDictionary
+        let updateQuery = query as CFDictionary
+        let updateAttributes = valueAttributes as CFDictionary
 
-        let addStatus = SecItemAdd(query.merging(valueAttributes) { $1 } as CFDictionary, nil)
-        switch addStatus {
-        case errSecSuccess:
-            return true
-        case errSecDuplicateItem:
-            let updateStatus = SecItemUpdate(query as CFDictionary, valueAttributes as CFDictionary)
-            guard updateStatus == errSecSuccess else {
-                report("Keychain update failed", key: key.name, status: updateStatus)
-                return false
-            }
-            return true
-        default:
-            report("Keychain add failed", key: key.name, status: addStatus)
+        let (failureMessage, status) = Self.writeWithRetry {
+            SecItemAdd(addQuery, nil)
+        } update: {
+            SecItemUpdate(updateQuery, updateAttributes)
+        }
+        guard status == errSecSuccess else {
+            report(failureMessage, key: key.name, status: status)
             return false
         }
+        return true
+    }
+
+    /// Executes the Keychain add/update write path, retrying when a concurrent
+    /// delete removes an item between `errSecDuplicateItem` and `SecItemUpdate`.
+    static func writeWithRetry(
+        maxAttempts: Int = 3,
+        add: () -> OSStatus,
+        update: () -> OSStatus
+    ) -> (operation: String, status: OSStatus) {
+        let attempts = max(1, maxAttempts)
+        for attempt in 0..<attempts {
+            let addStatus = add()
+            switch addStatus {
+            case errSecSuccess:
+                return ("", errSecSuccess)
+            case errSecDuplicateItem:
+                let updateStatus = update()
+                if updateStatus == errSecSuccess {
+                    return ("", errSecSuccess)
+                }
+                if updateStatus == errSecItemNotFound, attempt + 1 < attempts {
+                    continue
+                }
+                return ("Keychain update failed", updateStatus)
+            default:
+                return ("Keychain add failed", addStatus)
+            }
+        }
+        return ("Keychain add failed", errSecParam)
     }
 
     /// Removes the value for `key`. `errSecItemNotFound` is a no-op; other

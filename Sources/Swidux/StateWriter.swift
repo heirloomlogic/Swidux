@@ -30,6 +30,7 @@ public final class StateWriter<State> {
     private let drainBody: (inout State) -> Bool
     private let flushBody: () -> (@MainActor () async -> FlushOutcome)?
     private let pendingIDsBody: () -> Set<UUID>
+    private let hasPendingBody: () -> Bool
     private let exhaustedBody: () -> Void
     private let recordFlushesBody: () -> FlushRecord
 
@@ -100,6 +101,7 @@ public final class StateWriter<State> {
             return {
                 do {
                     try await persist(writes, deletions)
+                    lastError = nil
                     return .persisted
                 } catch {
                     lastError = error
@@ -131,6 +133,7 @@ public final class StateWriter<State> {
         }
 
         pendingIDsBody = { Set(pendingWrites.keys).union(pendingDeletions) }
+        hasPendingBody = { !pendingWrites.isEmpty || !pendingDeletions.isEmpty }
 
         recordFlushesBody = {
             let record = FlushRecord()
@@ -158,6 +161,9 @@ public final class StateWriter<State> {
     /// save failed is in neither place, and a batch a flush has already handed
     /// to `persist` is no longer here at all — see ``recordFlushes()``.
     public var pendingIDs: Set<UUID> { pendingIDsBody() }
+
+    /// Whether this writer holds any drained-but-unflushed writes or deletions.
+    package var hasPending: Bool { hasPendingBody() }
 
     /// Starts recording every ID this writer hands to its `persist` closure,
     /// from now until the returned record is released.

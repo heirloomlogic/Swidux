@@ -182,4 +182,59 @@ extension EntityEditUndoTests {
         #expect(state.children[parent.id] == parent)
         #expect(state.grandchildren[child.id] == child)
     }
+
+    @Test("undo preview sorts conflicts deterministically across entities and fields")
+    func previewSortsConflictsDeterministically() throws {
+        let parent = UndoParent(id: UUID(), title: "Parent")
+        let childA = UndoChild(id: UUID(), parentID: parent.id, title: "A")
+        let childB = UndoChild(id: UUID(), parentID: parent.id, title: "B")
+        var state = UndoState(
+            parents: EntityStore([parent]), children: EntityStore([childA, childB]))
+        let session = EntityEditSession(state: state)
+        try session.edit(
+            UndoParent.self, id: parent.id, in: \UndoState.parents, field: \UndoParent.title, named: "title",
+            to: "Parent2")
+        try session.edit(
+            UndoChild.self, id: childA.id, in: \UndoState.children, field: \UndoChild.title, named: "title",
+            to: "A2")
+        try session.edit(
+            UndoChild.self, id: childB.id, in: \UndoState.children, field: \UndoChild.title, named: "title",
+            to: "B2")
+        #expect(session.apply(to: &state).wasApplied)
+
+        state.parents.modify(parent.id) { $0.title = "Parent3" }
+        state.children.modify(childA.id) { $0.title = "A3" }
+        state.children.modify(childB.id) { $0.title = "B3" }
+        let receipt = try #require(session.undoReceipt)
+        let conflicts = receipt.preview(in: state).result.conflicts
+        let keys = conflicts.map {
+            ($0.entity.typeName, $0.entity.id.uuidString, $0.field, String(describing: $0.kind))
+        }
+        let sortedKeys = keys.sorted { $0 < $1 }
+        #expect(conflicts.count == 3)
+        #expect(keys.elementsEqual(sortedKeys, by: { $0 == $1 }))
+    }
+
+    @Test("undo-parent missing guard is emitted once per parent even when multiple children were removed")
+    func undoParentGuardDeduplicated() throws {
+        let parent = UndoParent(id: UUID(), title: "Parent")
+        let children = (0..<3).map { UndoChild(id: UUID(), parentID: parent.id, title: "C\($0)") }
+        var state = UndoState(parents: EntityStore([parent]), children: EntityStore(children))
+        let edge = try association()
+        var catalog = EntityAssociationCatalog<UndoState>()
+        try catalog.register(edge)
+        let session = EntityEditSession(state: state, associations: catalog)
+        for child in children {
+            try session.remove(child.id, from: parent.id, through: edge)
+        }
+        #expect(session.apply(to: &state).wasApplied)
+
+        state.parents[parent.id] = nil
+        let receipt = try #require(session.undoReceipt)
+        let conflicts = receipt.preview(in: state).result.conflicts
+        let parentConflicts = conflicts.filter {
+            $0.entity == EntityEditEntityIdentity(UndoParent.self, id: parent.id) && $0.kind == .missingEntity
+        }
+        #expect(parentConflicts.count == 1)
+    }
 }

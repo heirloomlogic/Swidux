@@ -179,6 +179,8 @@ public enum BoundedResponse {
 /// HTTPS requests cannot acquire an insecure hop through a redirect, even when
 /// the host app permits insecure loads. Local HTTP stays local for development.
 final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
+    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -186,12 +188,16 @@ final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        guard let url = request.url else { return completionHandler(nil) }
+        guard let url = request.url, let host = url.host()?.lowercased(), !host.isEmpty else {
+            return completionHandler(nil)
+        }
         let isHTTPS = url.scheme?.lowercased() == "https"
+        let sourceHost = response.url?.host()?.lowercased() ?? ""
         let isLocalHTTP =
             response.url?.scheme?.lowercased() == "http"
+            && Self.loopbackHosts.contains(sourceHost)
             && url.scheme?.lowercased() == "http"
-            && ["localhost", "127.0.0.1"].contains(url.host()?.lowercased())
+            && Self.loopbackHosts.contains(host)
         completionHandler(isHTTPS || isLocalHTTP ? request : nil)
     }
 }

@@ -368,4 +368,26 @@ struct UndoPluginTests {
         let restored = undo.undo(current: s0)
         #expect(restored == s0)
     }
+
+    @MainActor
+    @Test("maxDepth <= 0 neither retains snapshots nor advances snapshotCount or UndoManager")
+    func nonPositiveMaxDepthDisablesSnapshots() {
+        for depth in [0, -3] {
+            let undo = UndoPlugin<TestState, TestAction>(maxDepth: depth)
+            let plugins = PluginHost<TestState, TestAction>()
+            plugins.register(undo)
+            let store = Store<TestState, TestAction>(
+                initialState: TestState(), reducer: testReducer, plugins: plugins)
+            let undoManager = UndoManager()
+            store.undoManager = undoManager
+
+            store.send(.insert(TestEntity(name: "first")))
+            store.send(.insert(TestEntity(name: "second")))
+
+            #expect(!undo.canUndo)
+            #expect(undo.snapshotCount == 0)
+            #expect(!store.canUndo)
+            #expect(!undoManager.canUndo)
+        }
+    }
 }

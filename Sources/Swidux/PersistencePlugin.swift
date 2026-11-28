@@ -145,9 +145,12 @@ public final class PersistencePlugin<State, Action>: SwiduxPlugin {
         logger: Logger = Logger(subsystem: "persistence", category: "plugin"),
         onLoopSuspected: (@MainActor (Int) -> Void)? = nil
     ) {
+        let clampedDebounce = max(.zero, debounce)
+        let maxDuration = Duration(secondsComponent: .max, attosecondsComponent: 999_999_999_999_999_999)
+        let defaultMaxWait = clampedDebounce > maxDuration / 4 ? maxDuration : clampedDebounce * 4
         self.writers = writers
-        self.debounceInterval = debounce
-        self.maxWait = maxWait ?? max(debounce * 4, .seconds(1))
+        self.debounceInterval = clampedDebounce
+        self.maxWait = maxWait.map { max(.zero, $0) } ?? max(defaultMaxWait, .seconds(1))
         self.retryPolicy = retry
         self.retryStates = Array(repeating: RetryState(), count: writers.count)
         self.loopWarningThreshold = loopThreshold
@@ -167,6 +170,11 @@ public final class PersistencePlugin<State, Action>: SwiduxPlugin {
         self.init(writers: writers, debounce: debounce, maxWait: maxWait)
         self.debounceNow = debounceNow
         self.sleepUntilDebounce = sleepUntilDebounce
+    }
+
+    deinit {
+        debounceTask?.cancel()
+        retryTask?.cancel()
     }
 
     /// Immediately flushes all pending writes, cancelling any active debounce timer.
@@ -284,7 +292,7 @@ public final class PersistencePlugin<State, Action>: SwiduxPlugin {
     @discardableResult
     private func runFlushWork() -> Task<Void, Never>? {
         let previous = flushTail
-        guard writers.contains(where: { !$0.pendingIDs.isEmpty }) || previous != nil else { return nil }
+        guard writers.contains(where: \.hasPending) || previous != nil else { return nil }
         let id = UUID()
         let task = Task {
             await previous?.value
@@ -343,7 +351,12 @@ public final class PersistencePlugin<State, Action>: SwiduxPlugin {
             nextDelay = nextDelay.map { min($0, delay) } ?? delay
         }
 
-        guard let nextDelay else { return }
+        guard let nextDelay else {
+            retryTask?.cancel()
+            retryTask = nil
+            retryDeadline = nil
+            return
+        }
         scheduleRetry(after: nextDelay)
     }
 

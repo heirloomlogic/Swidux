@@ -107,4 +107,63 @@ struct FetchFailureLogTests {
         #expect(line.contains("flags.a"))
         #expect(!line.contains("\"x\""))
     }
+
+    @Test("NSError logs domain and code without dumping userInfo secrets")
+    func nsErrorRedactsUserInfo() throws {
+        let secretURL = URL(static: "https://user:s3cret@config.example.test/app/flags?token=tok#frag")
+        let error = NSError(
+            domain: "com.example.network",
+            code: 503,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: secretURL,
+                NSLocalizedDescriptionKey: "secret detail\ninjected",
+            ]
+        )
+        let log = FetchFailureLog(channel: "Feature flags", category: "test")
+
+        let line = try #require(log.failed(error, endpoint: endpoint))
+
+        #expect(line.contains("com.example.network error 503"))
+        for leaked in ["user", "s3cret", "token", "tok", "frag", "secret detail", "injected", "\n", "\r"] {
+            #expect(!line.contains(leaked), "leaked \(leaked) into \(line)")
+        }
+    }
+
+    @Test("custom Swift errors do not expose associated payloads")
+    func customErrorOmitsAssociatedValues() throws {
+        enum SecretError: Error {
+            case bad(token: String)
+        }
+        let log = FetchFailureLog(channel: "Killswitch", category: "test")
+
+        let line = try #require(log.failed(SecretError.bad(token: "hunter2"), endpoint: endpoint))
+
+        #expect(!line.contains("hunter2"))
+        #expect(line.contains("error"))
+    }
+
+    @Test("newlines and control characters in summaries are sanitized to keep logs single-line")
+    func controlCharactersAreSanitized() throws {
+        struct InjectedKey: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+        let key = try #require(InjectedKey(stringValue: "flag\r\n[FAKE] line"))
+        let error = DecodingError.keyNotFound(
+            key,
+            DecodingError.Context(
+                codingPath: [key],
+                debugDescription: "missing\nline\r\t\u{001B}[31m\u{0000}end"
+            )
+        )
+        let summary = FetchFailureLog.summary(of: error)
+
+        for forbidden in ["\r", "\n", "\t", "\u{001B}", "\u{0000}"] {
+            #expect(!summary.contains(forbidden))
+        }
+        #expect(summary.contains("flag"))
+        #expect(summary.contains("missing"))
+    }
 }

@@ -157,13 +157,14 @@ struct PersistencePluginTests {
     @Test("flush() awaits a debounce flush already in flight")
     func flushAwaitsInflightDebounceFlush() async throws {
         let completedWrites = SendableBox(0)
+        let persistStarted = AsyncStream<Void>.makeStream()
+        let releasePersist = AsyncStream<Void>.makeStream()
 
         let writer = StateWriter<TestState>(
             keyPath: \.items,
             persist: { _, _ in
-                // Simulate a slow database write: flush() must not return
-                // while this is still running.
-                try? await Task.sleep(for: .milliseconds(200))
+                persistStarted.continuation.yield()
+                for await _ in releasePersist.stream { break }
                 completedWrites.value += 1
             }
         )
@@ -177,13 +178,24 @@ struct PersistencePluginTests {
         state.items[entity.id] = entity
         plugin.afterReduce(state: &state, action: .noOp)
 
-        // Let the debounce fire and enter the slow persist call.
-        try await Task.sleep(for: .milliseconds(100))
+        // Wait deterministically for the debounce flush to enter `persist`.
+        for await _ in persistStarted.stream { break }
         #expect(completedWrites.value == 0)
 
         // Shutdown flush: the buffers are already drained into the in-flight
         // write, so this must wait for it rather than returning immediately.
-        await plugin.flush()
+        let flushFinished = SendableBox(false)
+        let flushTask = Task {
+            await plugin.flush()
+            flushFinished.value = true
+        }
+        await Task.yield()
+        #expect(!flushFinished.value)
+        #expect(completedWrites.value == 0)
+
+        releasePersist.continuation.yield()
+        await flushTask.value
+        #expect(flushFinished.value)
         #expect(completedWrites.value == 1)
     }
 
@@ -665,6 +677,46 @@ struct PersistencePluginTests {
 
         #expect(persistedFailed.value, "each drain cancelled the scheduled retry")
         await plugin.flush()
+    }
+
+    @Test("negative debounce clamps to zero and huge debounce does not overflow maxWait")
+    func debounceClampingAndOverflowSafety() async throws {
+        let huge = Duration(secondsComponent: .max / 2, attosecondsComponent: 0)
+        let hugeWriter = StateWriter<TestState>(keyPath: \.items) { _, _ in }
+        let hugePlugin = PersistencePlugin<TestState, TestAction>(writers: [hugeWriter], debounce: huge)
+        await hugePlugin.flush()
+
+        let flushed = AsyncStream<Void>.makeStream()
+        let writer = StateWriter<TestState>(keyPath: \.items) { _, _ in
+            flushed.continuation.yield()
+        }
+        let plugin = PersistencePlugin<TestState, TestAction>(
+            writers: [writer], debounce: .seconds(-5))
+        var state = TestState()
+        let entity = TestEntity(name: "Immediate")
+        state.items[entity.id] = entity
+        plugin.afterReduce(state: &state, action: .noOp)
+
+        for await _ in flushed.stream { break }
+    }
+
+    @Test("deinit cancels pending debounce and retry timers without retaining self")
+    func deinitCancelsTimers() {
+        weak var weakPlugin: PersistencePlugin<TestState, TestAction>?
+        do {
+            let writer = StateWriter<TestState>(keyPath: \.items) { _, _ in }
+            let plugin = PersistencePlugin<TestState, TestAction>(
+                writers: [writer],
+                debounce: .seconds(60),
+                retry: RetryPolicy(maxAttempts: 3, baseDelay: .seconds(60), maxDelay: .seconds(60))
+            )
+            weakPlugin = plugin
+            var state = TestState()
+            let entity = TestEntity(name: "Pending")
+            state.items[entity.id] = entity
+            plugin.afterReduce(state: &state, action: .noOp)
+        }
+        #expect(weakPlugin == nil)
     }
 }
 

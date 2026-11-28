@@ -494,15 +494,24 @@ public nonisolated struct EntityStore<
 
         guard !deletedIDs.isEmpty else { return }
         var removable: Set<UUID> = []
-        for id in deletedIDs where positions[id] != nil && !owned.contains(id) && !remote.contains(id) {
-            removable.insert(id)
+        var observed: [UUID] = []
+        for id in deletedIDs where !owned.contains(id) && !remote.contains(id) {
+            observed.append(id)
+            if positions[id] != nil {
+                removable.insert(id)
+            }
         }
         removeBatch(removable, origin: .remote)
+        guard !observed.isEmpty else { return }
         // A tombstone can arrive after a local deletion was flushed. Keep that evidence even when no row remains to remove.
-        let observed = deletedIDs.filter { !owned.contains($0) && !remote.contains($0) }
         remotelyRemovedIDs.formUnion(observed)
-        for id in observed where acknowledgedDeletionTransactions[id] != nil {
-            acknowledgedDeletionTransactions[id] = nil
+        for id in observed {
+            if acknowledgedDeletionTransactions[id] != nil {
+                acknowledgedDeletionTransactions[id] = nil
+            }
+            if remoteArrivals[id] != nil {
+                remoteArrivals[id] = nil
+            }
         }
     }
 
@@ -596,6 +605,29 @@ public nonisolated struct EntityStore<
                 changes.upserts.insert(entity.id)
                 changes.deletions.remove(entity.id)
             }
+        }
+
+        // Record upserts for survivors whose relative order changed (e.g. undoing `sort(by:)`),
+        // without marking untouched survivors merely shifted by an insertion or deletion.
+        var oldIndex = 0
+        var newIndex = 0
+        while oldIndex < entities.count, newIndex < snapshot.count {
+            let oldID = entities[oldIndex].id
+            guard snapshotIndex[oldID] != nil else {
+                oldIndex += 1
+                continue
+            }
+            let newID = snapshot[newIndex].id
+            guard positions[newID] != nil else {
+                newIndex += 1
+                continue
+            }
+            if oldID != newID {
+                changes.upserts.insert(newID)
+                changes.deletions.remove(newID)
+            }
+            oldIndex += 1
+            newIndex += 1
         }
 
         // Replace storage

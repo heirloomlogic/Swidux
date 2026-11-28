@@ -44,12 +44,14 @@ public struct RetryPolicy: Sendable, Equatable {
     /// - Parameters:
     ///   - maxAttempts: Total attempts per batch, including the first. Values
     ///     below `1` are treated as `1`.
-    ///   - baseDelay: The wait before the second attempt.
-    ///   - maxDelay: The ceiling the doubling backoff clamps to.
+    ///   - baseDelay: The wait before the second attempt. Negative values are
+    ///     clamped to `.zero`.
+    ///   - maxDelay: The ceiling the doubling backoff clamps to. Negative values
+    ///     are clamped to `.zero`.
     public init(maxAttempts: Int, baseDelay: Duration, maxDelay: Duration) {
         self.maxAttempts = max(1, maxAttempts)
-        self.baseDelay = baseDelay
-        self.maxDelay = maxDelay
+        self.baseDelay = max(.zero, baseDelay)
+        self.maxDelay = max(.zero, maxDelay)
     }
 
     /// Five attempts over roughly seven seconds, then give up: long enough to
@@ -68,12 +70,17 @@ public struct RetryPolicy: Sendable, Equatable {
     ///
     /// `failures` is 1-based: `1` is the wait before the second attempt.
     func delay(afterFailures failures: Int) -> Duration {
-        guard failures > 1 else { return baseDelay }
-        // The result is clamped to `maxDelay` anyway, so the shift only has to
-        // reach past any plausible ceiling — 2^20 × a millisecond is already
-        // weeks. Capping it keeps the multiply away from overflow no matter
-        // what `maxAttempts` an app chooses.
-        let doublings = min(failures - 1, 20)
-        return min(baseDelay * (1 << doublings), maxDelay)
+        let clampedBase = max(.zero, baseDelay)
+        let clampedMax = max(.zero, maxDelay)
+        var current = min(clampedBase, clampedMax)
+        guard failures > 1, current > .zero else { return current }
+        for _ in 1..<failures {
+            // Compare before adding so doubling can never overflow `Duration`.
+            if current > clampedMax - current {
+                return clampedMax
+            }
+            current += current
+        }
+        return current
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Dispatches an action back to the store from an effect.
 public typealias Send<Action> = @MainActor @Sendable (Action) -> Void
@@ -74,6 +75,7 @@ public struct Effect<Action>: Sendable {
             )
             do {
                 try Task.checkCancellation()
+                guard !scope.cancellation.isCancelled else { throw CancellationError() }
                 if declaredScope != nil {
                     // The store's task for this effect is the scope's unit of work.
                     defer { scope.cancellation.finish() }
@@ -82,6 +84,7 @@ public struct Effect<Action>: Sendable {
                     try await runInChildTask(scope, token: token, context: context, send: send)
                 }
             } catch {
+                scope.cancellation.finish()
                 await context.registrar?.unregister(context.taskID, scope: token)
                 throw error
             }
@@ -92,7 +95,7 @@ public struct Effect<Action>: Sendable {
     /// Runs a scope invoked inside another effect as its own unit of work, so
     /// cancelling its id cancels only this scope — not the effect hosting it,
     /// nor that effect's other scopes. The host's cancellation still reaches it.
-    private func runInChildTask(
+    func runInChildTask(
         _ scope: ActiveScope,
         token: UUID,
         context: EffectContext,
@@ -105,13 +108,18 @@ public struct Effect<Action>: Sendable {
         // An unstructured task inherits task-locals, so scopes nested in this
         // one see `nested` and spare this scope from `cancelInFlight`.
         let cancellation = scope.cancellation
+        let gate = ChildTaskGate()
         let child = EffectContext.$current.withValue(nested) {
             Task {
+                await gate.wait()
                 defer { cancellation.finish() }
+                try Task.checkCancellation()
+                guard !cancellation.isCancelled else { throw CancellationError() }
                 try await operation(guardedSend)
             }
         }
         scope.cancellation.attach(child)
+        gate.open()
         try await withTaskCancellationHandler {
             try await child.value
         } onCancel: {
@@ -139,4 +147,37 @@ public struct Effect<Action>: Sendable {
 enum EffectCancellation: Sendable {
     case scope(AnyHashableSendable, cancelInFlight: Bool)
     case cancel(AnyHashableSendable)
+}
+
+/// Holds a child task until `ScopeCancellation.attach(_:)` has run so the
+/// child's operation never starts unattached or after cancellation.
+private final class ChildTaskGate: Sendable {
+    private struct State {
+        var isOpen = false
+        var continuation: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func wait() async {
+        if state.withLock({ $0.isOpen }) { return }
+        await withCheckedContinuation { continuation in
+            let shouldResume = state.withLock { state in
+                if state.isOpen { return true }
+                state.continuation = continuation
+                return false
+            }
+            if shouldResume { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let continuation = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.isOpen = true
+            let pending = state.continuation
+            state.continuation = nil
+            return pending
+        }
+        continuation?.resume()
+    }
 }

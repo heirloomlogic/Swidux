@@ -535,6 +535,122 @@ struct EntityAssociationTests {
         }
     }
 
+    @Test("deleteParent enforces incoming association removal policy and records readDependencies")
+    func deleteParentEnforcesIncomingAssociation() throws {
+        let root = AssociationParent(id: UUID(), name: "Root")
+        let middle = AssociationChild(id: UUID(), name: "Middle", primaryParentID: root.id, secondaryParentID: nil)
+        let leaf = AssociationGrandchild(id: UUID(), childParentID: middle.id)
+        let baseState = AssociationState(
+            parents: EntityStore([root]), children: EntityStore([middle]), grandchildren: EntityStore([leaf]))
+
+        let rootToMiddleRestrict = try primaryAssociation(removal: .restrict, parentDeletion: .restrict)
+        let middleToLeaf = try EntityAssociation<AssociationState, AssociationChild, AssociationGrandchild>(
+            name: "grandchildren", parents: \AssociationState.children, children: \AssociationState.grandchildren,
+            owner: \AssociationGrandchild.childParentID, requiredness: .optional, removal: .detach,
+            parentDeletion: .detach)
+
+        var restrictCatalog = EntityAssociationCatalog<AssociationState>()
+        try restrictCatalog.register(rootToMiddleRestrict)
+        try restrictCatalog.register(middleToLeaf)
+
+        var restrictedState = baseState
+        let restrictedSession = EntityEditSession(state: restrictedState, associations: restrictCatalog)
+        try restrictedSession.deleteParent(middle.id, from: \AssociationState.children)
+        #expect(restrictedSession.readDependencies[\AssociationState.parents] == [root.id])
+        let restrictedResult = restrictedSession.apply(to: &restrictedState)
+        #expect(!restrictedResult.wasApplied)
+        #expect(restrictedResult.conflicts.first?.kind == .restrictedAssociation)
+        #expect(restrictedState.children[middle.id] == middle)
+
+        let rootToMiddleDetach = try primaryAssociation(removal: .detach, parentDeletion: .restrict)
+        var detachCatalog = EntityAssociationCatalog<AssociationState>()
+        try detachCatalog.register(rootToMiddleDetach)
+        try detachCatalog.register(middleToLeaf)
+
+        var missingUpstreamState = baseState
+        let missingUpstreamSession = EntityEditSession(state: missingUpstreamState, associations: detachCatalog)
+        try missingUpstreamSession.deleteParent(middle.id, from: \AssociationState.children)
+        missingUpstreamState.parents[root.id] = nil
+        let missingResult = missingUpstreamSession.apply(to: &missingUpstreamState)
+        #expect(!missingResult.wasApplied)
+        #expect(
+            missingResult.conflicts.contains {
+                $0.entity == EntityEditEntityIdentity(AssociationParent.self, id: root.id)
+                    && $0.kind == .missingEntity
+            })
+    }
+
+    @Test("deleteParent with detach enforces destructive overlap guards and updates drafts")
+    func deleteParentDetachGuardsAndDrafts() throws {
+        let first = AssociationParent(id: UUID(), name: "First")
+        let second = AssociationParent(id: UUID(), name: "Second")
+        let child = AssociationChild(
+            id: UUID(), name: "Child", primaryParentID: first.id, secondaryParentID: second.id)
+        var state = AssociationState(parents: EntityStore([first, second]), children: EntityStore([child]))
+        let primaryDetach = try primaryAssociation(removal: .detach, parentDeletion: .detach)
+        let secondaryDelete = try secondaryAssociation(removal: .delete, parentDeletion: .delete)
+
+        let detachFirst = try editSession(state: state, associations: [primaryDetach, secondaryDelete])
+        try detachFirst.deleteParent(first.id, from: \AssociationState.parents)
+        #expect(
+            detachFirst.draft(AssociationParent.self, id: first.id, in: \AssociationState.parents) == nil)
+        #expect(
+            detachFirst.draft(AssociationChild.self, id: child.id, in: \AssociationState.children)?.primaryParentID
+                == nil)
+        #expect(throws: EntityEditDefinitionError.duplicateOperation) {
+            try detachFirst.remove(child.id, from: second.id, through: secondaryDelete)
+        }
+        #expect(throws: EntityEditDefinitionError.duplicateOperation) {
+            try detachFirst.deleteParent(second.id, from: \AssociationState.parents)
+        }
+
+        let deleteFirst = try editSession(state: state, associations: [primaryDetach, secondaryDelete])
+        try deleteFirst.deleteParent(second.id, from: \AssociationState.parents)
+        #expect(deleteFirst.draft(AssociationChild.self, id: child.id, in: \AssociationState.children) == nil)
+        #expect(throws: EntityEditDefinitionError.duplicateOperation) {
+            try deleteFirst.deleteParent(first.id, from: \AssociationState.parents)
+        }
+
+        let editThenDetach = try editSession(state: state, associations: [primaryDetach])
+        try editThenDetach.edit(
+            AssociationChild.self, id: child.id, in: \AssociationState.children, field: \AssociationChild.name,
+            named: "name", to: "Renamed")
+        try editThenDetach.deleteParent(first.id, from: \AssociationState.parents)
+        let detachedDraft = try #require(
+            editThenDetach.draft(AssociationChild.self, id: child.id, in: \AssociationState.children))
+        #expect(detachedDraft.name == "Renamed")
+        #expect(detachedDraft.primaryParentID == nil)
+        #expect(editThenDetach.apply(to: &state).wasApplied)
+        #expect(state.children[child.id]?.name == "Renamed")
+        #expect(state.children[child.id]?.primaryParentID == nil)
+    }
+
+    @Test("reparent and remove conflicts identify missing parents and original parent ID")
+    func missingParentConflictsCarryAccurateIdentityAndOriginal() throws {
+        let first = AssociationParent(id: UUID(), name: "First")
+        let second = AssociationParent(id: UUID(), name: "Second")
+        let child = AssociationChild(id: UUID(), name: "Child", primaryParentID: first.id, secondaryParentID: nil)
+        let association = try primaryAssociation(removal: .detach, parentDeletion: .restrict)
+
+        var reparentState = AssociationState(parents: EntityStore([first, second]), children: EntityStore([child]))
+        let reparentSession = try editSession(state: reparentState, associations: [association])
+        try reparentSession.reparent(child.id, from: first.id, to: second.id, through: association)
+        reparentState.parents[second.id] = nil
+        let reparentConflicts = reparentSession.apply(to: &reparentState).conflicts
+        #expect(reparentConflicts.count == 1)
+        #expect(reparentConflicts.first?.entity == EntityEditEntityIdentity(AssociationParent.self, id: second.id))
+        #expect(reparentConflicts.first?.kind == .missingEntity)
+
+        var removeState = AssociationState(parents: EntityStore([first]), children: EntityStore([child]))
+        let removeSession = try editSession(state: removeState, associations: [association])
+        try removeSession.remove(child.id, from: first.id, through: association)
+        removeState.parents[first.id] = nil
+        let removeConflicts = removeSession.apply(to: &removeState).conflicts
+        #expect(removeConflicts.count == 1)
+        #expect(removeConflicts.first?.entity == EntityEditEntityIdentity(AssociationParent.self, id: first.id))
+        #expect(removeConflicts.first?.original?.value(as: UUID.self) == first.id)
+    }
+
     private func primaryAssociation(
         requiredness: EntityAssociationRequiredness = .optional, removal: EntityAssociationPolicy,
         parentDeletion: EntityAssociationPolicy

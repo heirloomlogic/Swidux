@@ -846,6 +846,168 @@ struct StoreUndoManagerTests {
         #expect(store.items[a.id]?.name == "b")
         #expect(!undoManager.canUndo)
     }
+
+    @Test("mid-dispatch undo and redo stay synchronized with UndoManager")
+    func midDispatchUndoAndRedoStaySynchronized() {
+        let a = TestEntity(name: "a")
+        let store = Self.makeStore(a)
+        let undoManager = UndoManager()
+        store.undoManager = undoManager
+
+        event(undoManager) { store.send(.rename(a.id, "b")) }
+        #expect(store.canUndo && undoManager.canUndo)
+
+        store.mutate { _ in store.undo() }
+        #expect(store.items[a.id]?.name == "a")
+        #expect(!store.canUndo && !undoManager.canUndo)
+        #expect(store.canRedo && undoManager.canRedo)
+
+        store.mutate { _ in store.redo() }
+        #expect(store.items[a.id]?.name == "b")
+        #expect(store.canUndo && undoManager.canUndo)
+        #expect(!store.canRedo && !undoManager.canRedo)
+    }
+
+    @Test("undo from afterReduce on first edit stays synchronized with UndoManager")
+    func afterReduceUndoOnFirstEditStaysSynchronized() {
+        let a = TestEntity(name: "a")
+        let holder = StoreHolder()
+        var didUndo = false
+        let spy = SpyPlugin<TestState, TestAction>(
+            onAfterReduce: {
+                if !didUndo {
+                    didUndo = true
+                    holder.store?.undo()
+                }
+            }
+        )
+        let undoPlugin = UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+        let plugins = PluginHost<TestState, TestAction>()
+        plugins.register(undoPlugin)
+        plugins.register(spy)
+        var initial = TestState()
+        initial.items = EntityStore([a])
+        let store = Store(
+            initialState: initial, reducer: testReducer, plugins: plugins, undoPlugin: undoPlugin)
+        holder.store = store
+        let undoManager = UndoManager()
+        store.undoManager = undoManager
+
+        event(undoManager) { store.send(.rename(a.id, "b")) }
+
+        #expect(store.items[a.id]?.name == "a")
+        #expect(!store.canUndo && !undoManager.canUndo)
+        #expect(store.canRedo && undoManager.canRedo)
+    }
+}
+
+extension StoreTests {
+    @Test("onCancel report runs inline in FIFO order without double-deferral")
+    @MainActor
+    func onCancelReportOrderIsPreserved() async {
+        let started = AsyncStream<Void>.makeStream()
+        let log = SendableBox<[String]>([])
+        let holder = StoreHolder()
+        var armed = false
+        var queuedOuter = false
+        var queuedAfterFirst = false
+        var sentFromCancel = false
+
+        let spy = SpyPlugin<TestState, TestAction>(
+            onWillReduce: {
+                guard armed else { return }
+                if !queuedOuter {
+                    queuedOuter = true
+                    holder.store?.send(.effectAction("queued1"))
+                } else if !queuedAfterFirst {
+                    queuedAfterFirst = true
+                    holder.store?.send(.effectAction("queued2"))
+                } else if log.value == ["queued1"], !sentFromCancel {
+                    // Runs while dispatching `cancelled`: must reset `isAcceptingCancelReport`
+                    // so genuine re-entrant sends still defer after `"queued2"`.
+                    sentFromCancel = true
+                    holder.store?.send(.effectAction("from-cancel"))
+                }
+            }
+        )
+        let plugins = PluginHost<TestState, TestAction>()
+        plugins.register(spy)
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    return cancellable(id: "job", onCancel: .effectAction("cancelled")) { _ in
+                        started.continuation.yield()
+                        try await Task.sleep(for: .seconds(60))
+                    }
+                case .delete:
+                    return cancel(id: "job")
+                case .effectAction(let entry):
+                    log.value.append(entry)
+                    return nil
+                default:
+                    return nil
+                }
+            },
+            plugins: plugins
+        )
+
+        store.send(.noOp)
+        for await _ in started.stream { break }
+
+        holder.store = store
+        armed = true
+        store.send(.delete(UUID()))
+
+        #expect(log.value == ["queued1", "cancelled", "queued2", "from-cancel"])
+    }
+
+    @Test("Store.flush flushes explicit persistencePlugin omitted from PluginHost")
+    @MainActor
+    func flushFlushesExplicitPersistencePlugin() async {
+        let writes = SendableBox<[UUID]>([])
+        let plugin = PersistencePlugin<TestState, TestAction>(
+            writers: [
+                StateWriter(keyPath: \.items) { written, _ in
+                    writes.withValue { $0.append(contentsOf: written.map(\.id)) }
+                }
+            ],
+            debounce: .seconds(60)
+        )
+        let store = Store(initialState: TestState(), reducer: testReducer, persistencePlugin: plugin)
+        let entity = TestEntity(name: "Explicit")
+
+        store.mutate { $0.items[entity.id] = entity }
+        await store.flush()
+
+        #expect(writes.value == [entity.id])
+    }
+
+    @Test("Store.flush does not double-flush a persistencePlugin registered on both host and init")
+    @MainActor
+    func flushDoesNotDoubleFlushRegisteredExplicitPlugin() async {
+        let flushCount = SendableBox(0)
+        let plugin = PersistencePlugin<TestState, TestAction>(
+            writers: [
+                StateWriter(keyPath: \.items) { _, _ in
+                    flushCount.withValue { $0 += 1 }
+                }
+            ],
+            debounce: .seconds(60)
+        )
+        let plugins = PluginHost<TestState, TestAction>()
+        plugins.register(plugin)
+        let store = Store(
+            initialState: TestState(), reducer: testReducer, plugins: plugins, persistencePlugin: plugin)
+        let entity = TestEntity(name: "Shared")
+
+        store.send(.insert(entity))
+        await store.flush()
+
+        #expect(flushCount.value == 1)
+    }
 }
 
 // MARK: - Store Holder

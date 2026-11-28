@@ -127,12 +127,17 @@ extension KeychainKeyValueStore {
         return trimmed
     }
 
+    private struct SessionIdentityKey: Hashable, Sendable {
+        let store: StoreIdentity
+        let keyName: String
+    }
+
     /// A per-process, per-store-location cache of minted session-only
     /// identities, so repeated `.unreadable` calls for the same key agree
     /// with each other for the life of the process — instead of each call
     /// minting its own UUID, which would let analytics and feature-flag
     /// bucketing diverge within a single launch.
-    private static let sessionIdentities = Mutex<[String: String]>([:])
+    private static let sessionIdentities = Mutex<[SessionIdentityKey: String]>([:])
 
     /// Returns this process's session-only identity for `key`, minting one
     /// on first use and remembering it for later calls against the same
@@ -144,7 +149,7 @@ extension KeychainKeyValueStore {
     /// host where `.unreadable` can't be produced (see the type's own
     /// `.unreadable`/`.missing` distinction in ``LookupResult``).
     func sessionIdentity(for key: KVKey<String>) -> String {
-        let cacheKey = "\(storeIdentity)|\(key.name)"
+        let cacheKey = SessionIdentityKey(store: storeIdentity, keyName: key.name)
         return Self.sessionIdentities.withLock { cache in
             if let cached = cache[cacheKey] { return cached }
             let minted = UUID().uuidString
