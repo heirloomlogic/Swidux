@@ -110,4 +110,78 @@ struct SemanticVersionTests {
         let b = SemanticVersion("1.2.3+sha.abc")!
         #expect(a == b)
     }
+
+    @Test(
+        "strict parser rejects leading zeros, signs, empty prerelease segments, and invalid characters",
+        arguments: [
+            "-1.2.3",
+            "+1.2.3",
+            "1.+2.3",
+            "1.2.+3",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "00.0.0",
+            "1.2.3-",
+            "1.2.3-alpha..1",
+            "1.2.3-.alpha",
+            "1.2.3-alpha.",
+            "1.2.3-01",
+            "1.2.3-alpha!",
+            "1.2.3-α",
+            "1.2.3-99999999999999999999999999",
+            "1.2.3+",
+            "1.2.3+!@#",
+            "1.2.3+a..b",
+            "1.2.3+.a",
+            "1.2.3+a.",
+            "1.2.3+a+b",
+            "١.2.3",
+            "1\u{0301}.2.3",
+        ]
+    )
+    func strictRejectsInvalidSemVer2(input: String) {
+        #expect(SemanticVersion(input) == nil)
+    }
+
+    @Test(
+        "tolerant parser rejects signs, non-ASCII digits, and invalid prerelease or build metadata",
+        arguments: [
+            "+1",
+            "+1.2",
+            "-1",
+            "-1.2",
+            "1.+2",
+            "١.2",
+            "1\u{0301}",
+            "1.2-",
+            "1.2-alpha..1",
+            "1.2-01",
+            "1.2+",
+            "1.2+a..b",
+        ]
+    )
+    func tolerantRejectsInvalidInputs(input: String) {
+        #expect(SemanticVersion(tolerant: input) == nil)
+    }
+
+    @Test("prerelease identifier with hyphen is alphanumeric, never negative numeric")
+    func prereleaseHyphenIsAlphanumeric() throws {
+        let hyphenated = try #require(SemanticVersion("1.0.0--1"))
+        let numeric = try #require(SemanticVersion("1.0.0-1"))
+        #expect(hyphenated.prerelease == [.alphanumeric("-1")])
+        #expect(numeric < hyphenated)
+    }
+
+    @Test("valid prerelease and build metadata edge cases")
+    func validSemVer2EdgeCases() throws {
+        let zeroPre = try #require(SemanticVersion("1.0.0-0"))
+        #expect(zeroPre.prerelease == [.numeric(0)])
+
+        let zeroAlpha = try #require(SemanticVersion("1.0.0-0a"))
+        #expect(zeroAlpha.prerelease == [.alphanumeric("0a")])
+
+        let buildWithLeadingZeros = try #require(SemanticVersion("1.2.3+001.build-42"))
+        #expect(buildWithLeadingZeros == SemanticVersion(major: 1, minor: 2, patch: 3))
+    }
 }

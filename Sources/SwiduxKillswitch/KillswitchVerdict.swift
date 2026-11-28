@@ -39,7 +39,8 @@ public enum KillswitchVerdict: Sendable, Equatable {
         _ config: KillswitchConfig,
         against currentVersionString: String
     ) -> KillswitchVerdict {
-        for rule in config.malformedRules {
+        let rules = config.parsedRules()
+        for rule in rules.malformed {
             logger.error(
                 """
                 Killswitch config rule \(rule, privacy: .public) is not strict \
@@ -58,46 +59,27 @@ public enum KillswitchVerdict: Sendable, Equatable {
             return .allowed
         }
 
-        // Check minimum supported version
-        if let minString = config.minimumSupportedVersion,
-            let minVersion = SemanticVersion(minString),
-            currentVersion < minVersion
-        {
-            return .blocked(
+        func blockedVerdict() -> KillswitchVerdict {
+            .blocked(
                 title: config.blockedTitle,
                 message: config.blockedMessage,
                 updateURL: config.updateURL.flatMap(URL.init(string:))
             )
         }
 
+        // Check minimum supported version
+        if let minVersion = rules.minimumSupportedVersion, currentVersion < minVersion {
+            return blockedVerdict()
+        }
+
         // Check explicitly blocked versions
-        if let blockedVersions = config.blockedVersions {
-            for versionString in blockedVersions {
-                if let blocked = SemanticVersion(versionString),
-                    currentVersion == blocked
-                {
-                    return .blocked(
-                        title: config.blockedTitle,
-                        message: config.blockedMessage,
-                        updateURL: config.updateURL.flatMap(URL.init(string:))
-                    )
-                }
-            }
+        if rules.blockedVersions.contains(currentVersion) {
+            return blockedVerdict()
         }
 
         // Check blocked ranges
-        if let blockedRanges = config.blockedRanges {
-            for rangeString in blockedRanges {
-                if let range = VersionRange(rangeString),
-                    range.contains(currentVersion)
-                {
-                    return .blocked(
-                        title: config.blockedTitle,
-                        message: config.blockedMessage,
-                        updateURL: config.updateURL.flatMap(URL.init(string:))
-                    )
-                }
-            }
+        if rules.blockedRanges.contains(where: { $0.contains(currentVersion) }) {
+            return blockedVerdict()
         }
 
         return .allowed
@@ -110,13 +92,16 @@ public enum KillswitchVerdict: Sendable, Equatable {
     }
 
     /// The blocked verdict's update URL, but only when its scheme is safe to
-    /// open. The URL comes from remote config, so only schemes that lead to
-    /// an update (web or App Store) are honored — never arbitrary ones.
+    /// open and it includes a non-empty host. The URL comes from remote config,
+    /// so only schemes that lead to an update (web or App Store) are honored —
+    /// never arbitrary ones.
     public var openableUpdateURL: URL? {
         guard case .blocked(_, _, let url) = self,
             let url,
-            let scheme = url.scheme,
-            ["https", "itms-apps", "macappstore"].contains(scheme)
+            let scheme = url.scheme?.lowercased(),
+            ["https", "itms-apps", "macappstore"].contains(scheme),
+            let host = url.host(),
+            !host.isEmpty
         else { return nil }
         return url
     }

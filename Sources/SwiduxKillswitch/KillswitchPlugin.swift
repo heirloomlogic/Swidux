@@ -7,7 +7,6 @@
 
 import Foundation
 import Swidux
-import Synchronization
 
 #if canImport(UIKit)
 import UIKit
@@ -212,39 +211,30 @@ public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
     nonisolated private static func boundedFetch(
         from service: KillswitchService
     ) async throws -> KillswitchConfig {
+        try Task.checkCancellation()
         guard let limit = BoundedResponse.deadline(forTimeout: service.fetchTimeout) else {
             return try await service.fetch()
         }
-        let work = Task { try await service.fetch() }
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let outcome = FirstOutcome(continuation)
-                let timer = Task {
-                    try await Task.sleep(for: limit)
-                    outcome.resume(with: .failure(URLError(.timedOut)))
-                    work.cancel()
-                }
-                Task {
-                    outcome.resume(with: await work.result)
-                    timer.cancel()
-                }
+        let (outcomes, outcome) = AsyncStream<Result<KillswitchConfig, any Error>>.makeStream()
+        let work = Task {
+            do {
+                outcome.yield(.success(try await service.fetch()))
+            } catch {
+                outcome.yield(.failure(error))
             }
-        } onCancel: {
-            work.cancel()
         }
-    }
-}
-
-/// Resumes a continuation with whichever result arrives first and drops the
-/// rest.
-private final class FirstOutcome<Value: Sendable>: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Value, any Error>?>
-
-    init(_ continuation: CheckedContinuation<Value, any Error>) {
-        self.continuation = Mutex(continuation)
-    }
-
-    func resume(with result: Result<Value, any Error>) {
-        continuation.withLock { $0.take() }?.resume(with: result)
+        let timer = Task {
+            try await Task.sleep(for: limit)
+            outcome.yield(.failure(URLError(.timedOut)))
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+            outcome.finish()
+        }
+        var first = outcomes.makeAsyncIterator()
+        guard let result = await first.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return try result.get()
     }
 }

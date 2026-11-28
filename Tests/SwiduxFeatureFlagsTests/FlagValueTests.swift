@@ -47,4 +47,31 @@ struct FlagValueTests {
             #expect(decoded == original)
         }
     }
+
+    @Test("rejects non-finite doubles when decoding and encoding", arguments: ["NaN", "Infinity", "-Infinity"])
+    func rejectsNonFiniteDoubles(_ token: String) {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        let data = Data("\"\(token)\"".utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try decoder.decode(FlagValue.self, from: data)
+        }
+
+        let encoder = JSONEncoder()
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        #expect(throws: EncodingError.self) {
+            _ = try encoder.encode(FlagValue.double(.nan))
+        }
+        #expect(throws: EncodingError.self) {
+            _ = try encoder.encode(FlagValue.double(.infinity))
+        }
+    }
 }

@@ -29,6 +29,12 @@ public enum FlagValue: Sendable, Hashable, Codable {
             return
         }
         if let v = try? container.decode(Double.self) {
+            guard v.isFinite else {
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "FlagValue double must be finite"
+                )
+            }
             self = .double(v)
             return
         }
@@ -48,8 +54,24 @@ public enum FlagValue: Sendable, Hashable, Codable {
         switch self {
         case .bool(let v): try container.encode(v)
         case .int(let v): try container.encode(v)
-        case .double(let v): try container.encode(v)
+        case .double(let v):
+            guard v.isFinite else {
+                throw EncodingError.invalidValue(
+                    v,
+                    EncodingError.Context(
+                        codingPath: encoder.codingPath,
+                        debugDescription: "FlagValue double must be finite"
+                    )
+                )
+            }
+            try container.encode(v)
         case .string(let v): try container.encode(v)
         }
+    }
+
+    /// `false` when this value is a non-finite `Double` (`NaN` or `±infinity`).
+    var isFinite: Bool {
+        if case .double(let value) = self { return value.isFinite }
+        return true
     }
 }

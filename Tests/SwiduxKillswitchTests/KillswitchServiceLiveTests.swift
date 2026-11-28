@@ -173,6 +173,48 @@ struct KillswitchServiceLiveTests {
         #expect(cacheURL.deletingLastPathComponent().lastPathComponent == KillswitchService.cacheScope)
     }
 
+    @Test("cached file hashes endpoint instead of writing plaintext credentials or tokens")
+    func cacheStoresEndpointDigestNotPlaintext() throws {
+        defer { Self.removeCacheFile() }
+        let endpoint = URL(static: "https://user:secret-pass@example.test/killswitch.json?token=abc123")
+        let otherToken = URL(static: "https://user:secret-pass@example.test/killswitch.json?token=other")
+        let session = StubURLSession.with(data: Data(), response: .ok(url: endpoint))
+        let service = KillswitchService.live(endpoint: endpoint, session: session)
+        let config = KillswitchConfig(minimumSupportedVersion: "2.0.0")
+
+        service.saveCached(config)
+        let raw = try String(contentsOf: KillswitchService.cacheFileURL(), encoding: .utf8)
+
+        #expect(!raw.contains("example.test"))
+        #expect(!raw.contains("secret-pass"))
+        #expect(!raw.contains("abc123"))
+        #expect(service.loadCached() == config)
+        #expect(KillswitchService.live(endpoint: otherToken, session: session).loadCached() == nil)
+    }
+
+    @Test("cacheScope sanitizes empty, traversal, and disallowed characters")
+    func cacheScopeSanitization() {
+        #expect(KillswitchService.sanitizedCacheScope(for: nil) == "swidux-killswitch")
+        #expect(KillswitchService.sanitizedCacheScope(for: "") == "swidux-killswitch")
+        #expect(KillswitchService.sanitizedCacheScope(for: ".") == "swidux-killswitch")
+        #expect(KillswitchService.sanitizedCacheScope(for: "..") == "swidux-killswitch")
+        #expect(KillswitchService.sanitizedCacheScope(for: "../escape/path") == ".._escape_path")
+        #expect(KillswitchService.sanitizedCacheScope(for: "com.example.App-1_test") == "com.example.App-1_test")
+    }
+
+    @Test("endpoint allowance is case-insensitive and permits IPv6 loopback")
+    func allowedEndpoints() {
+        #expect(KillswitchService.isAllowedEndpoint(URL(static: "HTTPS://Example.Test/killswitch.json")))
+        #expect(KillswitchService.isAllowedEndpoint(URL(static: "HTTP://LOCALHOST:8080/killswitch.json")))
+        #expect(KillswitchService.isAllowedEndpoint(URL(static: "http://127.0.0.1:8080/killswitch.json")))
+        #expect(KillswitchService.isAllowedEndpoint(URL(static: "http://[::1]:8080/killswitch.json")))
+        #expect(!KillswitchService.isAllowedEndpoint(URL(static: "http://example.test/killswitch.json")))
+        #expect(!KillswitchService.isAllowedEndpoint(URL(static: "ftp://example.test/killswitch.json")))
+
+        _ = KillswitchService.live(endpoint: URL(static: "HTTP://[::1]:8080/killswitch.json"))
+        _ = KillswitchService.live(endpoint: URL(static: "HTTPS://example.test/killswitch.json"))
+    }
+
     /// Removes the whole scoped cache directory so a round-trip test leaves no
     /// residue for other tests or runs.
     private static func removeCacheFile() {

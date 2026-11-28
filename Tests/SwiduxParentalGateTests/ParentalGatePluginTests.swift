@@ -271,4 +271,19 @@ struct ParentalGatePluginTests {
             #expect(challenge.right > 0)
         }
     }
+
+    @Test("attempts at Int.max do not overflow on wrong answer", arguments: [3, Int.max])
+    func attemptsDoNotOverflowAtIntMax(limit: Int) {
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        let plugin = makePlugin(attemptLimit: limit, cooldown: .seconds(30), now: { fixedNow })
+        var state = TestState()
+        state.parental.pendingReason = "settings"
+        state.parental.challenge = fixedChallenge
+        state.parental.attempts = .max
+
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(99)))
+
+        #expect(state.parental.attempts == 0)
+        #expect(state.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
+    }
 }

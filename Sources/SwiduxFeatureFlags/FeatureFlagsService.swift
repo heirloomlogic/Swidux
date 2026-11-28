@@ -56,14 +56,25 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
         fetchTimeout: TimeInterval = 10
     ) {
         precondition(
-            url.scheme == "https"
-                || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host())),
+            Self.isAllowedEndpoint(url),
             "HTTPFeatureFlagsService URL must use HTTPS: \(url)"
         )
         self.url = url
         self.session = session
         self.decoder = decoder
         self.fetchTimeout = fetchTimeout
+    }
+
+    /// Returns `true` when `url` uses `https` or a loopback `http` host.
+    static func isAllowedEndpoint(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        if scheme == "https" {
+            return true
+        }
+        guard scheme == "http", let host = url.host()?.lowercased() else {
+            return false
+        }
+        return ["localhost", "127.0.0.1", "::1"].contains(host)
     }
 
     /// Fetches and decodes the wire-format config. Throws on transport

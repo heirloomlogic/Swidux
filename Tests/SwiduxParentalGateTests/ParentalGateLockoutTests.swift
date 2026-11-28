@@ -103,6 +103,31 @@ struct ParentalGateLockoutStoreTests {
         #expect(relaunched.cooldownUntil == live)
         #expect(relaunched.attempts == 0)
     }
+
+    @Test("store.flush() awaits pending lockout persistence before returning")
+    func storeFlushAwaitsPendingLockoutPersistence() async {
+        let kv = SlowFirstWriteStore()
+        let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            keyValueStore: kv
+        )
+        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
+        host.register(plugin)
+        let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: host)
+        defer { store.cancelEffects() }
+
+        store.send(.gate(.request(reason: "purchase")))
+        store.send(.gate(.submitAnswer(99)))
+        await store.flush()
+
+        #expect(kv.completedWrites >= 1)
+        let relaunched = ParentalGateState.hydrated(from: kv)
+        #expect(relaunched.cooldownUntil == store.parentalGate.cooldownUntil)
+    }
 }
 
 extension ParentalGatePluginTests {
@@ -201,5 +226,59 @@ extension ParentalGatePluginTests {
         try await limit { action in _ = plugin.reduce(state: &state, action: action) }
 
         #expect(state.parental.cooldownUntil == nil)
+    }
+
+    @Test("expired persisted cooldown clears synchronously on request without swapping the challenge")
+    func expiredPersistedCooldownClearsSynchronouslyOnRequest() async throws {
+        let kv = InMemoryKeyValueStore()
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        kv.setValue(
+            ParentalGateLockout(ParentalGateState(cooldownUntil: fixedNow.addingTimeInterval(-60))),
+            for: .parentalGateLockout
+        )
+
+        // Without store: request clears cooldownUntil synchronously and emits no effect.
+        let memoryPlugin = makePlugin(now: { fixedNow })
+        var memoryState = TestState(parental: .hydrated(from: kv))
+        let memoryEffect = memoryPlugin.reduce(state: &memoryState, action: .parental(.request(reason: "purchase")))
+        #expect(memoryEffect == nil)
+        #expect(memoryState.parental.cooldownUntil == nil)
+        #expect(memoryState.parental.challenge == fixedChallenge)
+
+        // With store: request clears cooldownUntil synchronously, persists nil, and dispatches no cooldownExpired.
+        let persistedPlugin = makePlugin(now: { fixedNow }, keyValueStore: kv)
+        var persistedState = TestState(parental: .hydrated(from: kv))
+        let persistedEffect = persistedPlugin.reduce(
+            state: &persistedState,
+            action: .parental(.request(reason: "purchase"))
+        )
+        #expect(persistedState.parental.cooldownUntil == nil)
+        var dispatched: [TestAction] = []
+        try await persistedEffect? { dispatched.append($0) }
+        #expect(dispatched.isEmpty)
+        #expect(ParentalGateState.hydrated(from: kv).cooldownUntil == nil)
+
+        // Correct answer succeeds right away without waiting for any expiry task.
+        let acceptedEffect = persistedPlugin.reduce(state: &persistedState, action: .parental(.submitAnswer(5)))
+        #expect(acceptedEffect != nil)
+        #expect(persistedState.parental.passedReasons.contains("purchase"))
+    }
+
+    @Test("extreme cooldown Duration values do not trap when clamping remaining time")
+    func extremeCooldownDurationDoesNotTrap() {
+        let extremeCooldown = Duration(secondsComponent: Int64.max, attosecondsComponent: 0)
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        let plugin = makePlugin(attemptLimit: 1, cooldown: extremeCooldown, now: { fixedNow })
+
+        var hydratedState = TestState(parental: ParentalGateState(cooldownUntil: .distantFuture))
+        let requestEffect = plugin.reduce(state: &hydratedState, action: .parental(.request(reason: "purchase")))
+        #expect(requestEffect != nil)
+        #expect(hydratedState.parental.cooldownUntil != nil)
+
+        var freshState = TestState()
+        _ = plugin.reduce(state: &freshState, action: .parental(.request(reason: "purchase")))
+        let limitEffect = plugin.reduce(state: &freshState, action: .parental(.submitAnswer(99)))
+        #expect(limitEffect != nil)
+        #expect(freshState.parental.cooldownUntil != nil)
     }
 }

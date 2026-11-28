@@ -47,9 +47,11 @@ public enum Bucketing {
 
     /// Whether `bucket` falls inside a `rollout` percentage (0–100).
     ///
-    /// A rollout below 0 behaves as 0 and one above 100 as 100.
+    /// A rollout below 0 behaves as 0 and one above 100 as 100. A negative
+    /// `bucket` never falls inside any rollout.
     public static func isInRollout(bucket: Int, rollout: Int) -> Bool {
-        bucket < min(max(rollout, 0), 100) * bucketsPerPercent
+        guard bucket >= 0 else { return false }
+        return bucket < min(max(rollout, 0), 100) * bucketsPerPercent
     }
 
     /// Maps a bucket onto a weighted variant index.
@@ -63,12 +65,28 @@ public enum Bucketing {
     /// > guard for emptiness first (decoded ``FeatureFlagsConfig`` enforces
     /// > non-empty variants at the wire boundary).
     public static func variantIndex(bucket: Int, weights: [Int]) -> Int {
+        variantIndex(bucket: bucket, variantWeights: weights)
+    }
+
+    /// Zero-allocation sequence variant of ``variantIndex(bucket:weights:)``.
+    static func variantIndex(bucket: Int, variantWeights weights: some Sequence<Int>) -> Int {
+        let effectiveBucket = max(bucket, 0)
         var cumulative = 0
-        for (index, weight) in weights.enumerated() {
-            cumulative += weight
-            if bucket < cumulative * bucketsPerPercent { return index }
+        var count = 0
+        for weight in weights {
+            let clamped = max(weight, 0)
+            let (nextCumulative, addOverflow) = cumulative.addingReportingOverflow(clamped)
+            if addOverflow {
+                return count
+            }
+            let (threshold, mulOverflow) = nextCumulative.multipliedReportingOverflow(by: bucketsPerPercent)
+            if mulOverflow || effectiveBucket < threshold {
+                return count
+            }
+            cumulative = nextCumulative
+            count += 1
         }
-        return weights.count - 1
+        return count - 1
     }
 
     /// murmur3's 32-bit finalizer: spreads every input bit across the output.

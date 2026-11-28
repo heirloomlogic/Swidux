@@ -62,6 +62,9 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey { case version, flags }
 
+    /// `false` when any scalar flag value holds a non-finite `Double`.
+    var hasOnlyFiniteDoubles: Bool { flags.values.allSatisfy(\.isFinite) }
+
     /// One `flags` entry, decoded as a ``FlagDefinition`` only when this build
     /// knows its `type`.
     private struct Entry: Decodable {
@@ -71,11 +74,11 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Codable {
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: FlagDefinition.CodingKeys.self)
             type = try container.decode(String.self, forKey: .type)
-            guard FlagDefinition.Kind(rawValue: type) != nil else {
+            guard let kind = FlagDefinition.Kind(rawValue: type) else {
                 definition = nil
                 return
             }
-            definition = try FlagDefinition(from: decoder)
+            definition = try FlagDefinition(kind: kind, from: container)
         }
     }
 }
@@ -119,7 +122,21 @@ public enum FlagDefinition: Sendable, Equatable, Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let type = try container.decode(String.self, forKey: .type)
-        switch Kind(rawValue: type) {
+        guard let kind = Kind(rawValue: type) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: container,
+                debugDescription: "unknown flag type \(type)"
+            )
+        }
+        try self.init(kind: kind, from: container)
+    }
+
+    fileprivate init(
+        kind: Kind,
+        from container: KeyedDecodingContainer<CodingKeys>
+    ) throws {
+        switch kind {
         case .boolean:
             let rollout = try container.decode(Int.self, forKey: .rollout)
             guard (0...100).contains(rollout) else {
@@ -162,14 +179,21 @@ public enum FlagDefinition: Sendable, Equatable, Codable {
             self = .variant(variants: variants)
         case .value:
             let value = try container.decode(FlagValue.self, forKey: .value)
+            guard value.isFinite else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .value,
+                    in: container,
+                    debugDescription: "FlagValue double must be finite"
+                )
+            }
             self = .value(value)
-        case nil:
-            throw DecodingError.dataCorruptedError(
-                forKey: .type,
-                in: container,
-                debugDescription: "unknown flag type \(type)"
-            )
         }
+    }
+
+    /// `false` when this definition holds a non-finite `Double` value.
+    var isFinite: Bool {
+        if case .value(let value) = self { return value.isFinite }
+        return true
     }
 
     /// Encodes the flag definition with its `type` discriminator.

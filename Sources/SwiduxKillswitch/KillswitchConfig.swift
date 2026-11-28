@@ -57,15 +57,63 @@ public struct KillswitchConfig: Codable, Sendable, Equatable {
         return object.keys.filter { !known.contains($0) }.sorted()
     }
 
+    struct ParsedRules {
+        let minimumSupportedVersion: SemanticVersion?
+        let blockedVersions: [SemanticVersion]
+        let blockedRanges: [VersionRange]
+        let malformed: [String]
+    }
+
+    /// Parses every version rule once, returning valid rules alongside any
+    /// malformed entries as `field "value"`.
+    func parsedRules() -> ParsedRules {
+        var malformed: [String] = []
+
+        var parsedMinimum: SemanticVersion?
+        if let minimumSupportedVersion {
+            if let version = SemanticVersion(minimumSupportedVersion) {
+                parsedMinimum = version
+            } else {
+                malformed.append(#"minimumSupportedVersion "\#(minimumSupportedVersion)""#)
+            }
+        }
+
+        var parsedBlockedVersions: [SemanticVersion] = []
+        if let blockedVersions {
+            parsedBlockedVersions.reserveCapacity(blockedVersions.count)
+            for versionString in blockedVersions {
+                if let version = SemanticVersion(versionString) {
+                    parsedBlockedVersions.append(version)
+                } else {
+                    malformed.append(#"blockedVersions "\#(versionString)""#)
+                }
+            }
+        }
+
+        var parsedBlockedRanges: [VersionRange] = []
+        if let blockedRanges {
+            parsedBlockedRanges.reserveCapacity(blockedRanges.count)
+            for rangeString in blockedRanges {
+                if let range = VersionRange(rangeString) {
+                    parsedBlockedRanges.append(range)
+                } else {
+                    malformed.append(#"blockedRanges "\#(rangeString)""#)
+                }
+            }
+        }
+
+        return ParsedRules(
+            minimumSupportedVersion: parsedMinimum,
+            blockedVersions: parsedBlockedVersions,
+            blockedRanges: parsedBlockedRanges,
+            malformed: malformed
+        )
+    }
+
     /// Every version rule that fails strict parsing, as `field "value"`.
     ///
     /// Such a rule never matches, so it fails open. Evaluation logs each one;
     /// internal so a test can assert what is reported without scraping the
     /// unified log.
-    var malformedRules: [String] {
-        let minimum = minimumSupportedVersion.map { [$0] } ?? []
-        return minimum.filter { SemanticVersion($0) == nil }.map { #"minimumSupportedVersion "\#($0)""# }
-            + (blockedVersions ?? []).filter { SemanticVersion($0) == nil }.map { #"blockedVersions "\#($0)""# }
-            + (blockedRanges ?? []).filter { VersionRange($0) == nil }.map { #"blockedRanges "\#($0)""# }
-    }
+    var malformedRules: [String] { parsedRules().malformed }
 }

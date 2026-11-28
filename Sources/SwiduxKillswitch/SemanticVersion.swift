@@ -53,18 +53,21 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
     private init?(_ string: String, padPartialCore: Bool) {
         guard !string.isEmpty else { return nil }
 
-        // Strip build metadata (everything after '+')
-        let versionString: String
+        // Split and validate build metadata (everything after '+')
+        let versionString: Substring
         if let plusIndex = string.firstIndex(of: "+") {
-            versionString = String(string[string.startIndex..<plusIndex])
+            versionString = string[..<plusIndex]
+            let buildString = string[string.index(after: plusIndex)...]
+            guard Self.isValidBuildMetadata(buildString) else { return nil }
         } else {
-            versionString = string
+            versionString = string[...]
         }
 
         // Split prerelease from version core
-        let coreAndPrerelease = versionString.split(separator: "-", maxSplits: 1)
+        let coreAndPrerelease = versionString.split(
+            separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         guard !coreAndPrerelease.isEmpty else { return nil }
-        let coreString = String(coreAndPrerelease[0])
+        let coreString = coreAndPrerelease[0]
 
         // Parse major.minor.patch — omitting trailing dots is not tolerated,
         // so "1." stays malformed even in tolerant mode.
@@ -73,10 +76,9 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
             parts.append(contentsOf: repeatElement("0", count: 3 - parts.count))
         }
         guard parts.count == 3,
-            let major = Int(parts[0]),
-            let minor = Int(parts[1]),
-            let patch = Int(parts[2]),
-            major >= 0, minor >= 0, patch >= 0
+            let major = Self.parseCoreComponent(parts[0], allowLeadingZeros: padPartialCore),
+            let minor = Self.parseCoreComponent(parts[1], allowLeadingZeros: padPartialCore),
+            let patch = Self.parseCoreComponent(parts[2], allowLeadingZeros: padPartialCore)
         else { return nil }
 
         self.major = major
@@ -85,22 +87,61 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
 
         // Parse prerelease identifiers
         if coreAndPrerelease.count == 2 {
-            let prereleaseString = String(coreAndPrerelease[1])
-            let identifiers = prereleaseString.split(separator: ".").map(String.init)
-            guard !identifiers.isEmpty else { return nil }
-
-            var parsed: [PrereleaseIdentifier] = []
-            for id in identifiers {
-                guard !id.isEmpty else { return nil }
-                if let numeric = Int(id) {
-                    parsed.append(.numeric(numeric))
-                } else {
-                    parsed.append(.alphanumeric(id))
-                }
-            }
+            guard let parsed = Self.parsePrerelease(coreAndPrerelease[1]) else { return nil }
             self.prerelease = parsed
         } else {
             self.prerelease = []
+        }
+    }
+
+    private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+        byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")
+    }
+
+    private static func isIdentifierByte(_ byte: UInt8) -> Bool {
+        isASCIIDigit(byte)
+            || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+            || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
+            || byte == UInt8(ascii: "-")
+    }
+
+    private static func parseCoreComponent(_ part: Substring, allowLeadingZeros: Bool) -> Int? {
+        let bytes = part.utf8
+        guard !bytes.isEmpty, bytes.allSatisfy(isASCIIDigit) else { return nil }
+        if !allowLeadingZeros, bytes.count > 1, bytes.first == UInt8(ascii: "0") {
+            return nil
+        }
+        return Int(part)
+    }
+
+    private static func parsePrerelease(_ prereleaseString: Substring) -> [PrereleaseIdentifier]? {
+        let identifiers = prereleaseString.split(separator: ".", omittingEmptySubsequences: false)
+        guard !identifiers.isEmpty else { return nil }
+
+        var parsed: [PrereleaseIdentifier] = []
+        parsed.reserveCapacity(identifiers.count)
+        for id in identifiers {
+            let bytes = id.utf8
+            guard !bytes.isEmpty, bytes.allSatisfy(isIdentifierByte) else { return nil }
+            if bytes.allSatisfy(isASCIIDigit) {
+                if bytes.count > 1, bytes.first == UInt8(ascii: "0") {
+                    return nil
+                }
+                guard let numeric = Int(id) else { return nil }
+                parsed.append(.numeric(numeric))
+            } else {
+                parsed.append(.alphanumeric(String(id)))
+            }
+        }
+        return parsed
+    }
+
+    private static func isValidBuildMetadata(_ buildString: Substring) -> Bool {
+        let identifiers = buildString.split(separator: ".", omittingEmptySubsequences: false)
+        guard !identifiers.isEmpty else { return false }
+        return identifiers.allSatisfy { id in
+            let bytes = id.utf8
+            return !bytes.isEmpty && bytes.allSatisfy(isIdentifierByte)
         }
     }
 

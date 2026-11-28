@@ -5,6 +5,11 @@
 
 import Foundation
 import Swidux
+import Synchronization
+import os
+
+/// Logs invalid persistence attempts in the feature-flags plugin.
+private let logger = Logger(subsystem: "swidux", category: "featureflags")
 
 /// A Swidux plugin for feature flags + A/B variants + remote-tunable values.
 ///
@@ -20,16 +25,17 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
     /// Host app's root action type.
     public typealias Action = RootAction
 
-    private let stateKeyPath: WritableKeyPath<RootState, FeatureFlagsState>
+    let stateKeyPath: WritableKeyPath<RootState, FeatureFlagsState>
     private let toRootAction: @Sendable (FeatureFlagsAction) -> RootAction
     private let extractAction: @Sendable (RootAction) -> FeatureFlagsAction?
     private let service: any FeatureFlagsService
     private let deviceIDKeyPath: KeyPath<RootState, String>
     private let userIDKeyPath: KeyPath<RootState, String?>?
     private let refreshPolicy: RefreshPolicy
-    private let keyValueStore: any KeyValueStore
+    private let configWriter: ConfigWriter
     private let onExposure: (@Sendable (String, FlagValue) -> Void)?
     private let fetchTimeout: Duration
+    private var exposedByIdentity: Set<ExposureKey> = []
     /// Logs failed refreshes. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Feature flags", category: "featureflags")
 
@@ -68,7 +74,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         self.deviceIDKeyPath = deviceIDKeyPath
         self.userIDKeyPath = userIDKeyPath
         self.refreshPolicy = refreshPolicy
-        self.keyValueStore = keyValueStore
+        self.configWriter = ConfigWriter(keyValueStore)
         self.onExposure = onExposure
         self.fetchTimeout = fetchTimeout
     }
@@ -144,13 +150,20 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             }
 
         case .refreshSucceeded(let config, let fetchedAt):
+            let isRedundant = state.lastFetchedAt != nil && state.config == config
             state.config = config
             state.lastFetchedAt = fetchedAt
             state.lastFetchError = nil
             state.isFetching = false
-            let store = self.keyValueStore
+            guard !isRedundant else { return nil }
+            guard config.hasOnlyFiniteDoubles else {
+                logger.error("Refusing to persist feature-flags config containing a non-finite Double.")
+                return nil
+            }
+            let writer = self.configWriter
+            writer.stage(config)
             return Effect { _ in
-                store.setValue(config, for: .featureFlagsConfig)
+                writer.flush()
             }
 
         case .refreshFailed(let message):
@@ -171,34 +184,49 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             return nil
 
         case .recordExposure(let key):
-            return fireExposure(key: key, value: evaluateUntyped(state: state, key: key), in: &state)
+            let bucketingID = state.defaultBucketingID
+            return fireExposure(
+                key: key,
+                bucketingID: bucketingID,
+                value: evaluateUntyped(state: state, key: key),
+                in: &state
+            )
 
         case .recordFlagExposure(let exposure):
-            let value = exposure.evaluate(
-                state.config,
-                state.localOverrides,
-                exposure.bucketingID ?? state.defaultBucketingID
-            )
-            return fireExposure(key: exposure.key, value: value, in: &state)
+            let bucketingID = exposure.bucketingID ?? state.defaultBucketingID
+            let value = exposure.evaluate(state.config, state.localOverrides, bucketingID)
+            return fireExposure(key: exposure.key, bucketingID: bucketingID, value: value, in: &state)
         }
     }
 
+    /// Flushes any pending feature-flags config persistence to the key-value store.
+    public func flush() async {
+        let writer = self.configWriter
+        await Task.detached {
+            writer.flush()
+        }.value
+    }
+
     /// Fires `onExposure` unless `value` is `nil` (the read rendered its
-    /// default) or this flag already reported it this session: the first
-    /// exposure per (flag, value). Deduping on the value rather than the key
-    /// means a reassignment — sign-in switching the bucketing identity, a
-    /// refresh changing the rollout — is recorded instead of attributing the
-    /// user to the first treatment they saw; keeping every reported value,
-    /// not just the last, means views that alternate between values don't
-    /// re-record on each appearance.
+    /// default) or this `(bucketingID, key, value)` already reported this
+    /// session. Deduping per bucketing identity and rendered value ensures
+    /// sign-in or account switching records an exposure for the new identity
+    /// even when it lands in the same arm, while alternating between already-
+    /// exposed identities does not re-fire.
     private func fireExposure(
         key: String,
+        bucketingID: String,
         value: FlagValue?,
         in state: inout FeatureFlagsState
     ) -> Effect<RootAction>? {
-        guard let value, state.exposedValues[key, default: []].insert(value).inserted else {
+        guard let value,
+            exposedByIdentity.insert(
+                ExposureKey(bucketingID: bucketingID, key: key, value: value)
+            ).inserted
+        else {
             return nil
         }
+        state.exposedValues[key, default: []].insert(value)
         let callback = self.onExposure
         return Effect { _ in
             callback?(key, value)
@@ -224,8 +252,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             // also be constructed programmatically — never index with -1.
             guard !variants.isEmpty else { return nil }
             let bucket = Bucketing.bucket(id: state.defaultBucketingID, flagKey: key)
-            let weights = variants.map { $0.weight }
-            let index = Bucketing.variantIndex(bucket: bucket, weights: weights)
+            let index = Bucketing.variantIndex(bucket: bucket, variantWeights: variants.lazy.map { $0.weight })
             return .string(variants[index].value)
         case .value(let value):
             return value
@@ -244,6 +271,10 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         from service: any FeatureFlagsService,
         timeout: Duration
     ) async throws -> FeatureFlagsConfig {
+        try Task.checkCancellation()
+        guard timeout > .zero else {
+            return try await service.fetch()
+        }
         let (outcomes, outcome) = AsyncStream<Result<FeatureFlagsConfig, any Error>>.makeStream()
         let fetch = Task {
             do {
@@ -253,7 +284,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             }
         }
         let timer = Task {
-            try? await Task.sleep(for: timeout)
+            try await Task.sleep(for: timeout)
             outcome.yield(.failure(FetchTimedOut(timeout: timeout)))
         }
         defer {
@@ -263,6 +294,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         }
         var first = outcomes.makeAsyncIterator()
         guard let result = await first.next() else { throw CancellationError() }
+        try Task.checkCancellation()
         return try result.get()
     }
 
@@ -279,9 +311,39 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
     }
 }
 
+private struct ExposureKey: Hashable {
+    let bucketingID: String
+    let key: String
+    let value: FlagValue
+}
+
+/// Serializes config persistence so concurrent `.refreshSucceeded` writes
+/// cannot reorder and overwrite newer config with an older one.
+private final class ConfigWriter: Sendable {
+    private let store: any KeyValueStore
+    private let latest = Mutex<FeatureFlagsConfig?>(nil)
+    private let writing = Mutex(())
+
+    init(_ store: any KeyValueStore) {
+        self.store = store
+    }
+
+    func stage(_ config: FeatureFlagsConfig) {
+        latest.withLock { $0 = config }
+    }
+
+    func flush() {
+        writing.withLock { _ in
+            guard let config = latest.withLock({ $0.take() }) else { return }
+            _ = store.setValue(config, for: .featureFlagsConfig)
+        }
+    }
+}
+
 /// The plugin stopped waiting for a ``FeatureFlagsService/fetch()`` that ran
 /// past its `fetchTimeout`. Surfaces as `lastFetchError`.
-struct FetchTimedOut: Error, CustomStringConvertible {
+struct FetchTimedOut: Error, LocalizedError, CustomStringConvertible {
     let timeout: Duration
     var description: String { "Feature-flags fetch timed out after \(timeout)" }
+    var errorDescription: String? { description }
 }

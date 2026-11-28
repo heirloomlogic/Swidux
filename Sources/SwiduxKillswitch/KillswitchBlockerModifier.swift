@@ -40,12 +40,14 @@ struct KillswitchBlockerModifier<Blocker: View>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .disabled(verdict.isBlocked)
+            .accessibilityHidden(verdict.isBlocked)
             .overlay {
                 if case .blocked(let title, let message, _) = verdict {
                     // Offer the Update button only for URLs the plugin will
                     // actually open — a remote config with a disallowed scheme
                     // must not render a dead button on a non-dismissible blocker.
                     blocker(title, message, verdict.openableUpdateURL != nil)
+                        .accessibilityAddTraits(.isModal)
                 }
             }
     }
@@ -62,22 +64,29 @@ struct KillswitchBlockerView: View {
                 .fill(.ultraThinMaterial)
                 .ignoresSafeArea()
 
-            VStack(spacing: 16) {
-                Text(title ?? "Update Required")
-                    .font(.title2.bold())
+            GeometryReader { proxy in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Text(title ?? "Update Required")
+                            .font(.title2.bold())
 
-                Text(message ?? "This version is no longer supported.")
-                    .font(.body)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
+                        Text(message ?? "This version is no longer supported.")
+                            .font(.body)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
 
-                if let onUpdate {
-                    Button("Update", action: onUpdate)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        if let onUpdate {
+                            Button("Update", action: onUpdate)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                        }
+                    }
+                    .padding(32)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
-            .padding(32)
         }
     }
 }

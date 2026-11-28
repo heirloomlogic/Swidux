@@ -1,4 +1,6 @@
 import Foundation
+import Swidux
+import Synchronization
 import Testing
 
 @testable import SwiduxParentalGate
@@ -31,5 +33,94 @@ extension ParentalGatePluginTests {
         _ = plugin.reduce(state: &state, action: .parental(.answerRejected))
         _ = plugin.reduce(state: &state, action: .parental(.cooldownExpired))
         #expect(state.parental == before)
+    }
+
+    @Test("repeated requests during cooldown deduplicate expiry timers")
+    @MainActor
+    func repeatedRequestsDuringCooldownDeduplicateExpiryTimers() async throws {
+        let expiredCount = Mutex(0)
+        let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: {
+                guard case .gate(let a) = $0 else { return nil }
+                return a
+            },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .milliseconds(80)
+        )
+        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
+        host.register(plugin)
+        let store = Store(
+            initialState: LockoutStoreRoot(),
+            reducer: { _, action in
+                if case .gate(.cooldownExpired) = action {
+                    expiredCount.withLock { $0 += 1 }
+                }
+                return nil
+            },
+            plugins: host
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.gate(.request(reason: "purchase")))
+        store.send(.gate(.submitAnswer(99)))
+        #expect(store.parentalGate.cooldownUntil != nil)
+
+        for _ in 0..<5 {
+            store.send(.gate(.request(reason: "purchase")))
+        }
+
+        for _ in 0..<400 where store.parentalGate.cooldownUntil != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Allow any stray duplicate timers a brief window to fire if not cancelled.
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(store.parentalGate.cooldownUntil == nil)
+        #expect(expiredCount.withLock { $0 } == 1)
+    }
+
+    @Test("request after store.cancelEffects() still re-arms cooldown expiry")
+    @MainActor
+    func requestAfterCancelEffectsRearmsCooldown() async throws {
+        let expiredCount = Mutex(0)
+        let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: {
+                guard case .gate(let a) = $0 else { return nil }
+                return a
+            },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .milliseconds(60)
+        )
+        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
+        host.register(plugin)
+        let store = Store(
+            initialState: LockoutStoreRoot(),
+            reducer: { _, action in
+                if case .gate(.cooldownExpired) = action {
+                    expiredCount.withLock { $0 += 1 }
+                }
+                return nil
+            },
+            plugins: host
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.gate(.request(reason: "purchase")))
+        store.send(.gate(.submitAnswer(99)))
+        store.cancelEffects()
+
+        store.send(.gate(.request(reason: "purchase")))
+        for _ in 0..<400 where store.parentalGate.cooldownUntil != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(store.parentalGate.cooldownUntil == nil)
+        #expect(expiredCount.withLock { $0 } == 1)
     }
 }
