@@ -7,11 +7,21 @@ import Foundation
 import os
 
 /// Errors thrown by ``SimulatedPaywallService`` when a failure is simulated.
-public enum SimulatedPaywallError: Error, Equatable {
+public enum SimulatedPaywallError: LocalizedError, Equatable {
     /// `restorePurchases()` failed because restore-failure simulation is on.
     case restoreFailed
     /// `customerInfo()` failed because refresh-failure simulation is on.
     case refreshFailed
+
+    /// A human-readable description of the simulated failure.
+    public var errorDescription: String? {
+        switch self {
+        case .restoreFailed:
+            "Simulated restore failure."
+        case .refreshFailed:
+            "Simulated refresh failure."
+        }
+    }
 }
 
 /// A stateful, fully driveable ``PaywallService`` for development and QA.
@@ -38,9 +48,12 @@ public enum SimulatedPaywallError: Error, Equatable {
 public actor SimulatedPaywallService: PaywallService {
     private var current: EntitlementSnapshot
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
-    private var restoreShouldFail = false
-    private var refreshShouldFail = false
-    private var artificialDelay: Duration = .zero
+    /// Whether `restorePurchases()` throws ``SimulatedPaywallError/restoreFailed``.
+    public private(set) var restoreShouldFail = false
+    /// Whether `customerInfo()` throws ``SimulatedPaywallError/refreshFailed``.
+    public private(set) var refreshShouldFail = false
+    /// Artificial latency applied to `customerInfo()` and `restorePurchases()`.
+    public private(set) var artificialDelay: Duration = .zero
     private let logger: Logger
 
     /// Creates a simulated paywall service with an initial entitlement.
@@ -64,6 +77,12 @@ public actor SimulatedPaywallService: PaywallService {
         #endif
     }
 
+    deinit {
+        for continuation in continuations.values {
+            continuation.finish()
+        }
+    }
+
     // MARK: - PaywallService
 
     /// Returns the current entitlement, after any simulated latency, throwing
@@ -83,16 +102,19 @@ public actor SimulatedPaywallService: PaywallService {
     public nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
         let id = UUID()
         return AsyncStream { continuation in
-            continuation.onTermination = { [weak self] _ in
-                Task { await self?.removeContinuation(id) }
-            }
             // Registration hops onto the actor, so it lands after this call
             // returns. Anything granted in that window would reach a
             // continuation the actor hasn't seen — the stream's *first* value
             // is the current snapshot, replayed on registration, so a late
             // registration still delivers the latest state rather than an
             // update that was missed. `register` yields it for exactly that.
-            Task { await self.register(id, continuation) }
+            let registerTask = Task {
+                await self.register(id, continuation)
+            }
+            continuation.onTermination = { [weak self] _ in
+                registerTask.cancel()
+                Task { await self?.removeContinuation(id) }
+            }
         }
     }
 
@@ -130,11 +152,28 @@ public actor SimulatedPaywallService: PaywallService {
         update(EntitlementSnapshot(), label: "set free")
     }
 
+    /// Sets whether an active pro subscription is granted while preserving the
+    /// current `hasPermanentLicense` flag, and broadcasts the result if changed.
+    public func setPro(_ isPro: Bool) {
+        update(
+            EntitlementSnapshot(isPro: isPro, hasPermanentLicense: current.hasPermanentLicense),
+            label: "set pro"
+        )
+    }
+
+    /// Sets whether a permanent/lifetime license is granted while preserving the
+    /// current `isPro` flag, and broadcasts the result if changed.
+    public func setPermanentLicense(_ hasPermanentLicense: Bool) {
+        update(
+            EntitlementSnapshot(isPro: current.isPro, hasPermanentLicense: hasPermanentLicense),
+            label: "set permanent license"
+        )
+    }
+
     /// Sets the entitlement from independent flags and broadcasts it.
     ///
     /// Unlike ``grantPro()`` / ``grantPermanentLicense()`` (which are mutually
-    /// exclusive), this lets the dev paywall toggle each bit without clobbering
-    /// the other.
+    /// exclusive), this lets callers set both bits at once.
     public func setEntitlement(isPro: Bool, hasPermanentLicense: Bool) {
         update(
             EntitlementSnapshot(isPro: isPro, hasPermanentLicense: hasPermanentLicense),
@@ -178,6 +217,7 @@ public actor SimulatedPaywallService: PaywallService {
         _ id: UUID,
         _ continuation: AsyncStream<EntitlementSnapshot>.Continuation
     ) {
+        guard !Task.isCancelled else { return }
         continuations[id] = continuation
         continuation.yield(current)
     }

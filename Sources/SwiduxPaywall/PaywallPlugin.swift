@@ -76,10 +76,12 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
             state.isObservingCustomerInfo = true
             let service = self.service
             let requests = self.requests
-            return Effect { send in
+            let streamID = requests.beginStream()
+            return cancellable(id: ObserveCustomerInfoID(), onCancel: .customerInfoStreamEnded) { send in
                 for await snapshot in service.customerInfoStream() {
+                    if Task.isCancelled { break }
                     await MainActor.run {
-                        guard !Task.isCancelled else { return }
+                        guard !Task.isCancelled, requests.isCurrentStream(streamID) else { return }
                         if snapshot.source == .live { requests.acceptStreamUpdate() }
                         send(.customerInfoUpdated(snapshot))
                     }
@@ -91,11 +93,15 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
                 // ends its stream (on teardown, or a base that finishes
                 // immediately) leaves the app with no live entitlement updates
                 // and no way to ask for them again.
-                await send(.customerInfoStreamEnded)
+                await MainActor.run {
+                    guard !Task.isCancelled, requests.endStream(streamID) else { return }
+                    send(.customerInfoStreamEnded)
+                }
             }
 
         case .customerInfoStreamEnded:
             state.isObservingCustomerInfo = false
+            requests.clearStream()
 
         case .refreshCustomerInfo:
             state.isLoading = true
@@ -202,6 +208,8 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
     }
 }
 
+private struct ObserveCustomerInfoID: Hashable, Sendable {}
+
 /// Decides which request results may still land.
 ///
 /// Reads are ordered by when they *start*: only the newest may land, and any
@@ -225,6 +233,9 @@ private final class PaywallRequestGeneration {
     /// The newest read, until it resolves or is superseded.
     private var currentRead: UUID?
     private var restores: [UUID: Restore] = [:]
+    /// The active customer-info stream, used to reject late yields or exit
+    /// notifications from a cancelled/superseded stream after re-observing.
+    private var activeStreamID: UUID?
     private(set) var hasResolved = false
 
     private struct Restore {
@@ -237,6 +248,27 @@ private final class PaywallRequestGeneration {
     /// Whether the spinner should show: a read is in flight, or a restore no
     /// newer result has landed behind.
     var isLoading: Bool { currentRead != nil || restores.values.contains { $0.holdsSpinner } }
+
+    func beginStream() -> UUID {
+        let id = UUID()
+        activeStreamID = id
+        return id
+    }
+
+    func isCurrentStream(_ id: UUID) -> Bool {
+        activeStreamID == id
+    }
+
+    @discardableResult
+    func endStream(_ id: UUID) -> Bool {
+        guard activeStreamID == id else { return false }
+        activeStreamID = nil
+        return true
+    }
+
+    func clearStream() {
+        activeStreamID = nil
+    }
 
     func beginRead() -> UUID {
         let id = UUID()

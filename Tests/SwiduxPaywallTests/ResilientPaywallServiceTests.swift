@@ -357,6 +357,128 @@ struct ResilientPaywallServiceTests {
         #expect(try await service.customerInfo().isPro)
     }
 
+    @Test("clearCache while locked suppresses fallback reads and clears store once unlocked")
+    func clearCacheWhileLockedReconcilesOnUnlock() async throws {
+        let store = LockableKeyValueStore()
+        store.setValue(CachedEntitlement(isPro: true, hasPermanentLicense: true), for: .lastKnownEntitlement)
+        let base = FlakyPaywallService(failuresBeforeSuccess: .max)
+        let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
+
+        store.isLocked = true
+        #expect(service.clearCache() == false)
+
+        // While still locked, never leak the prior account.
+        await #expect(throws: (any Error).self) {
+            _ = try await service.customerInfo()
+        }
+        #expect(await collect(service.customerInfoStream()).isEmpty)
+
+        // Unlocking must reconcile the deferred clear instead of exposing stale data.
+        store.isLocked = false
+        await #expect(throws: (any Error).self) {
+            _ = try await service.customerInfo()
+        }
+        #expect(store.value(.lastKnownEntitlement) == nil)
+        #expect(await collect(service.customerInfoStream()).isEmpty)
+    }
+
+    @Test("failed write while locked reconciles pending snapshot instead of leaking stale pre-lapse pro")
+    func failedWriteWhileLockedReconcilesOnUnlock() async throws {
+        let store = LockableKeyValueStore()
+        store.setValue(CachedEntitlement(isPro: true, hasPermanentLicense: false), for: .lastKnownEntitlement)
+        let base = ScriptedPaywallService(results: [.success(EntitlementSnapshot(isPro: false))])
+        let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
+
+        // Keychain locks before a genuine subscription lapse arrives.
+        store.isLocked = true
+        let liveLapse = try await service.customerInfo()
+        #expect(liveLapse == EntitlementSnapshot(isPro: false))
+
+        // While locked and offline, serve the pending lapse rather than throwing or granting pro.
+        let offlineLocked = try await service.customerInfo()
+        #expect(offlineLocked == EntitlementSnapshot(isPro: false, source: .cache))
+        #expect(await collect(service.customerInfoStream()) == [EntitlementSnapshot(isPro: false, source: .cacheSeed)])
+
+        // Once unlocked and still offline, reconcile the deferred write so stale pro cannot resurface.
+        store.isLocked = false
+        let offlineUnlocked = try await service.customerInfo()
+        #expect(offlineUnlocked == EntitlementSnapshot(isPro: false, source: .cache))
+        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: false))
+    }
+
+    @Test("failed write while locked for newly subscribed user persists once unlocked")
+    func failedProWriteWhileLockedPersistsOnUnlock() async throws {
+        let store = LockableKeyValueStore()
+        let base = ScriptedPaywallService(results: [.success(EntitlementSnapshot(isPro: true))])
+        let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
+
+        store.isLocked = true
+        #expect(try await service.customerInfo().isPro)
+        #expect(try await service.customerInfo() == EntitlementSnapshot(isPro: true, source: .cache))
+
+        store.isLocked = false
+        #expect(try await service.customerInfo() == EntitlementSnapshot(isPro: true, source: .cache))
+        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: true, hasPermanentLicense: false))
+    }
+
+    // MARK: Clock skew and retry hardening
+
+    @Test("minor backward clock skew within tolerance stays fresh while larger rollback is stale")
+    func backwardClockSkewTolerance() async throws {
+        let anchor = Date(timeIntervalSince1970: 1_000_000)
+        let clock = Mutex(anchor)
+        let store = InMemoryKeyValueStore()
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: true, cachedAt: anchor),
+            for: .lastKnownEntitlement
+        )
+        let base = FlakyPaywallService(failuresBeforeSuccess: .max)
+        let service = ResilientPaywallService(
+            base: base,
+            store: store,
+            maxAttempts: 1,
+            now: { clock.withLock { $0 } }
+        )
+
+        // 30s backward skew is within the 60s tolerance.
+        clock.withLock { $0 = anchor.addingTimeInterval(-30) }
+        let slightSkew = try await service.customerInfo()
+        #expect(slightSkew.isPro == true)
+        #expect(slightSkew.hasPermanentLicense == true)
+
+        // 2h backward rollback (still < 72h maxCacheAge) must count as stale for isPro.
+        clock.withLock { $0 = anchor.addingTimeInterval(-7_200) }
+        let rolledBack = try await service.customerInfo()
+        #expect(rolledBack.isPro == false)
+        #expect(rolledBack.hasPermanentLicense == true)
+    }
+
+    @Test("backoffDelay clamps negative delays and large retry exponents without overflow")
+    func backoffDelayClamping() {
+        let base = FlakyPaywallService()
+        let store = InMemoryKeyValueStore()
+
+        let negative = ResilientPaywallService(
+            base: base, store: store, retryBaseDelay: .seconds(-5)
+        )
+        #expect(negative.backoffDelay(beforeAttempt: 2) == .zero)
+        #expect(negative.backoffDelay(beforeAttempt: 10) == .zero)
+
+        let huge = ResilientPaywallService(
+            base: base, store: store, retryBaseDelay: .seconds(Int64.max / 2)
+        )
+        let capped = huge.backoffDelay(beforeAttempt: 1_000)
+        #expect(capped >= .zero)
+        #expect(capped <= .seconds(1e12))
+
+        let standard = ResilientPaywallService(
+            base: base, store: store, retryBaseDelay: .milliseconds(100)
+        )
+        let maxAttemptDelay = standard.backoffDelay(beforeAttempt: Int.max)
+        #expect(maxAttemptDelay >= .zero)
+        #expect(maxAttemptDelay <= .seconds(1e12))
+    }
+
     // MARK: restorePurchases
 
     @Test("a successful restore persists the snapshot")
@@ -381,6 +503,24 @@ struct ResilientPaywallServiceTests {
             _ = try await service.restorePurchases()
         }
         #expect(store.value(.lastKnownEntitlement) == nil)
+    }
+
+    @Test("a cancelled restore throws CancellationError and does not overwrite the cache")
+    func restoreCancellationThrowsAndPreservesCache() async throws {
+        let store = InMemoryKeyValueStore()
+        store.setValue(CachedEntitlement(isPro: false, hasPermanentLicense: false), for: .lastKnownEntitlement)
+        let base = CancellingRestoreService()
+        let service = ResilientPaywallService(base: base, store: store)
+
+        let task = Task { try await service.restorePurchases() }
+        await base.waitForRestore()
+        task.cancel()
+        await base.finishRestore(snapshot: EntitlementSnapshot(isPro: true))
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: false))
     }
 }
 
@@ -478,4 +618,57 @@ private func collect(
         collected.append(snapshot)
     }
     return collected
+}
+
+private final class ScriptedPaywallService: PaywallService {
+    private let results: Mutex<[Result<EntitlementSnapshot, any Error>]>
+
+    init(results: [Result<EntitlementSnapshot, any Error>]) {
+        self.results = Mutex(results)
+    }
+
+    func customerInfo() async throws -> EntitlementSnapshot {
+        let next = results.withLock { list -> Result<EntitlementSnapshot, any Error> in
+            guard !list.isEmpty else { return .failure(TestError.boom) }
+            return list.removeFirst()
+        }
+        return try next.get()
+    }
+
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot {
+        try await customerInfo()
+    }
+}
+
+private actor CancellingRestoreService: PaywallService {
+    private var pendingRestore: CheckedContinuation<EntitlementSnapshot, Never>?
+    private var restoreStarted: CheckedContinuation<Void, Never>?
+
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+
+    nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot {
+        await withCheckedContinuation { continuation in
+            pendingRestore = continuation
+            restoreStarted?.resume()
+            restoreStarted = nil
+        }
+    }
+
+    func waitForRestore() async {
+        guard pendingRestore == nil else { return }
+        await withCheckedContinuation { restoreStarted = $0 }
+    }
+
+    func finishRestore(snapshot: EntitlementSnapshot) {
+        pendingRestore?.resume(returning: snapshot)
+        pendingRestore = nil
+    }
 }

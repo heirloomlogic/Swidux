@@ -908,6 +908,168 @@ struct AnalyticsPluginTests {
         #expect(flushes == 2)
     }
 
+    @Test("cancelling a task awaiting flush unblocks promptly without hanging")
+    func cancellingFlushUnblocksPromptly() async throws {
+        let service = HangingAnalyticsService()
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
+
+        let task = Task { await plugin.flush() }
+        try await Task.sleep(for: .milliseconds(20))
+        let clock = ContinuousClock()
+        let elapsed = await clock.measure {
+            task.cancel()
+            await task.value
+        }
+
+        #expect(elapsed < .seconds(2))
+    }
+
+    @Test("cancelling a task awaiting flush(timeout:) unblocks promptly")
+    func cancellingTimedFlushUnblocksPromptly() async throws {
+        let service = HangingAnalyticsService()
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
+
+        let task = Task { await plugin.flush(timeout: .seconds(30)) }
+        try await Task.sleep(for: .milliseconds(20))
+        let clock = ContinuousClock()
+        let elapsed = await clock.measure {
+            task.cancel()
+            await task.value
+        }
+
+        #expect(elapsed < .seconds(2))
+    }
+
+    @Test("flush(timeout:) with zero or negative duration returns immediately even when work is pending")
+    func flushWithNonPositiveTimeoutReturnsImmediately() async throws {
+        let service = HangingAnalyticsService()
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
+
+        let clock = ContinuousClock()
+        let zeroElapsed = await clock.measure {
+            await plugin.flush(timeout: .zero)
+        }
+        let negativeElapsed = await clock.measure {
+            await plugin.flush(timeout: .milliseconds(-10))
+        }
+
+        #expect(zeroElapsed < .seconds(1))
+        #expect(negativeElapsed < .seconds(1))
+    }
+
+    // MARK: - Ergonomic init and auto-identify on explicit actions
+
+    @Test("ergonomic init without action parameter routes explicit and mapped actions")
+    func ergonomicInitWithoutActionParameter() async {
+        let service = RecordingAnalyticsService()
+        let plugin = AnalyticsPlugin<TestState, TestAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let a) = $0 { return a }
+                return nil
+            },
+            service: service,
+            mapper: AnalyticsMapper { _, action in
+                if case .incrementBy(let n) = action {
+                    return [AnalyticsEvent("inc", ["n": .int(n)])]
+                }
+                return []
+            },
+            identity: AnalyticsIdentity(userID: \.userID)
+        )
+        var state = TestState()
+        state.userID = "u1"
+
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("explicit"))))
+        plugin.afterReduce(state: &state, action: .incrementBy(2))
+        await plugin.flush()
+
+        #expect(await service.log == ["identify", "track", "track", "flush"])
+        #expect(await service.identifyCalls.map(\.userID) == ["u1"])
+    }
+
+    @Test("explicit .track on cold launch identifies before tracking")
+    func coldLaunchTrackIdentifiesFirst() async {
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(service: service, identity: AnalyticsIdentity(userID: \.userID))
+        var state = TestState()
+        state.userID = "u1"
+
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("launch"))))
+        await plugin.flush()
+
+        #expect(await service.log == ["identify", "track", "flush"])
+        #expect(await service.identifyCalls.map(\.userID) == ["u1"])
+        #expect(state.analytics.lastIdentifiedUserID == "u1")
+    }
+
+    @Test("explicit .screenView on cold launch identifies before tracking")
+    func coldLaunchScreenViewIdentifiesFirst() async {
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(service: service, identity: AnalyticsIdentity(userID: \.userID))
+        var state = TestState()
+        state.userID = "u1"
+
+        _ = plugin.reduce(state: &state, action: .analytics(.screenView("Home")))
+        await plugin.flush()
+
+        #expect(await service.log == ["identify", "track", "flush"])
+        #expect(await service.identifyCalls.map(\.userID) == ["u1"])
+        #expect(state.analytics.currentScreen == "Home")
+    }
+
+    @Test("explicit .track right after opt-in re-identifies before tracking")
+    func trackRightAfterOptInIdentifiesFirst() async {
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(
+            service: service,
+            identity: AnalyticsIdentity(userID: \.userID),
+            onConsentChange: { await service.setOptedOut($0) }
+        )
+        var state = TestState()
+        state.userID = "u1"
+        state.analytics.isOptedOut = true
+
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("after_opt_in"))))
+        await plugin.flush()
+
+        #expect(await service.log == ["consent(false)", "identify", "track", "flush"])
+        #expect(await service.identifyCalls.map(\.userID) == ["u1"])
+    }
+
+    @Test("explicit .track and .screenView respect explicitIdentityPin and opt-out")
+    func explicitTrackRespectsIdentityPinAndOptOut() async {
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(service: service, identity: AnalyticsIdentity(userID: \.userID))
+        var state = TestState()
+
+        // Explicit identify while derived userID is nil pins the override.
+        _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "u-pin")))
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("e1"))))
+        _ = plugin.reduce(state: &state, action: .analytics(.screenView("Detail")))
+        await plugin.flush()
+
+        #expect(await service.log == ["identify", "track", "track", "flush"])
+        #expect(await service.identifyCalls.map(\.userID) == ["u-pin"])
+
+        // While opted out, .track and .screenView do not auto-identify.
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
+        state.userID = "u2"
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("ignored"))))
+        _ = plugin.reduce(state: &state, action: .analytics(.screenView("Settings")))
+        await plugin.flush()
+
+        #expect(await service.identifyCalls.map(\.userID) == ["u-pin"])
+        #expect(state.analytics.lastIdentifiedUserID == nil)
+    }
+
     // MARK: - Lifting (root ↔ analytics action plumbing)
 
     @Test("reduce returns nil for non-analytics actions")
