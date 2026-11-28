@@ -112,11 +112,11 @@ struct SyncStatusResolveTests {
         #expect(SyncStatus.resolve(desired: .iCloud, entitled: true, account: .noAccount) == .unavailableNotSignedIn)
         #expect(SyncStatus.resolve(desired: .iCloud, entitled: true, account: .restricted) == .unavailableRestricted)
         #expect(
-            SyncStatus.resolve(desired: .iCloud, entitled: true, account: .couldNotDetermine) == .unavailableNotSignedIn
+            SyncStatus.resolve(desired: .iCloud, entitled: true, account: .couldNotDetermine) == .unavailableTemporarily
         )
         #expect(
             SyncStatus.resolve(desired: .iCloud, entitled: true, account: .temporarilyUnavailable)
-                == .unavailableNotSignedIn
+                == .unavailableTemporarily
         )
     }
 }

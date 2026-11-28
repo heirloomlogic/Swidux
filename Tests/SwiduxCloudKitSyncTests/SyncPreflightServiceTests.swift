@@ -40,6 +40,8 @@ struct SyncPreflightServiceResolveTests {
             (.iCloud, false, .available, .misconfiguredNoEntitlement),
             // `await accountState()` is threaded into `account`.
             (.iCloud, true, .noAccount, .unavailableNotSignedIn),
+            (.iCloud, true, .temporarilyUnavailable, .unavailableTemporarily),
+            (.iCloud, true, .couldNotDetermine, .unavailableTemporarily),
         ]
     )
     func resolveThreadsProbes(

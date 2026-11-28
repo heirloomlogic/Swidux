@@ -53,7 +53,7 @@ extension ICloudAccountState {
     ///
     /// Only the two errors that name the build itself are ``misconfigured``;
     /// anything else — a network failure, a busy daemon — is unknown, which the
-    /// caller degrades to not-signed-in.
+    /// caller degrades to ``SwiduxPersistence/SyncStatus/unavailableTemporarily``.
     init(accountStatusError error: any Error) {
         switch (error as? CKError)?.code {
         case .missingEntitlement, .badContainer: self = .misconfigured
@@ -221,7 +221,10 @@ extension SyncStatus {
     /// - `iCloud` but not entitled, or CloudKit rejects the build's
     ///   entitlements ⇒ `.misconfiguredNoEntitlement` (a build bug).
     /// - `iCloud`, entitled, account `.available` ⇒ `.syncing`.
-    /// - `iCloud`, entitled, account otherwise ⇒ not-signed-in / restricted.
+    /// - `iCloud`, entitled, account `.noAccount` ⇒ `.unavailableNotSignedIn`.
+    /// - `iCloud`, entitled, account `.restricted` ⇒ `.unavailableRestricted`.
+    /// - `iCloud`, entitled, account `.temporarilyUnavailable` / `.couldNotDetermine`
+    ///   ⇒ `.unavailableTemporarily`.
     public static func resolve(desired: SyncMode, entitled: Bool, account: ICloudAccountState) -> SyncStatus {
         switch desired {
         case .localOnly:
@@ -233,8 +236,10 @@ extension SyncStatus {
                 return .syncing
             case .restricted:
                 return .unavailableRestricted
-            case .noAccount, .temporarilyUnavailable, .couldNotDetermine:
+            case .noAccount:
                 return .unavailableNotSignedIn
+            case .temporarilyUnavailable, .couldNotDetermine:
+                return .unavailableTemporarily
             case .misconfigured:
                 return .misconfiguredNoEntitlement
             }
