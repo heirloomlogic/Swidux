@@ -23,18 +23,18 @@ A small macOS/iOS app with:
 - Designing actions as nested enums.
 - Writing reducers that mutate state via `inout`.
 - Returning effects for async work.
-- Wiring a ``Store`` with plugins for undo and persistence logging.
+- Wiring a ``Store`` with ``UndoPlugin``.
 - Reading state from views via `@dynamicMemberLookup`.
 
 ## Step 1: Create the project and add Swidux
 
-In Xcode, create a new SwiftUI app project. Then add Swidux as a package dependency: **File > Add Package Dependencies**, paste `https://github.com/heirloomlogic/Swidux`, choose **Up to Next Major** from `1.0.0`.
+In Xcode, create a new SwiftUI app project. Then add Swidux as a package dependency: **File > Add Package Dependencies**, paste `https://github.com/heirloomlogic/Swidux`, choose **Up to Next Major** from `2.0.0`.
 
 You'll re-export Swidux from one file so the rest of the app doesn't need to import it.
 
 ## Step 2: Define the model
 
-A counter has an ID, a name, and an integer count. Make it `Identifiable`, `Equatable`, and `Sendable` — ``EntityStore`` requires all three.
+A counter has an ID, a name, and an integer count. Make it `Identifiable`, `Equatable`, and `Sendable`.
 
 ```swift
 // Models/Counter.swift
@@ -66,10 +66,10 @@ import Foundation
 
 @Swidux
 nonisolated struct AppState: Equatable, Sendable {
-    var counters: EntityStore<Counter> = .init()
+    var counters: [Counter] = []
     @Slice var ui: UIState = .init()
 
-    init(counters: EntityStore<Counter> = EntityStore(), ui: UIState = UIState()) {
+    init(counters: [Counter] = [], ui: UIState = UIState()) {
         self.counters = counters
         self.ui = ui
     }
@@ -80,8 +80,6 @@ nonisolated struct UIState: Equatable, Sendable {
     var selectedCounterID: UUID? = nil
 }
 ```
-
-``EntityStore`` is Swidux's keyed collection — like an ordered dictionary, with built-in change tracking for persistence and undo.
 
 ## Step 4: Define the actions
 
@@ -153,16 +151,20 @@ struct CounterReducer: SwiduxReducer {
         switch action {
         case .add:
             let counter = Counter(name: "Counter \(state.counters.count + 1)")
-            state.counters[counter.id] = counter
+            state.counters.append(counter)
 
         case .remove(let id):
-            state.counters[id] = nil
+            state.counters.removeAll { $0.id == id }
 
         case .increment(let id):
-            state.counters.modify(id) { $0.count += 1 }
+            if let i = state.counters.firstIndex(where: { $0.id == id }) {
+                state.counters[i].count += 1
+            }
 
         case .decrement(let id):
-            state.counters.modify(id) { $0.count = max(0, $0.count - 1) }
+            if let i = state.counters.firstIndex(where: { $0.id == id }) {
+                state.counters[i].count = max(0, state.counters[i].count - 1)
+            }
 
         case .incrementAsync(let id):
             return Effect { send in
@@ -171,7 +173,9 @@ struct CounterReducer: SwiduxReducer {
             }
 
         case .setName(let id, let name):
-            state.counters.modify(id) { $0.name = name }
+            if let i = state.counters.firstIndex(where: { $0.id == id }) {
+                state.counters[i].name = name
+            }
         }
 
         return nil
@@ -208,25 +212,19 @@ struct AppReducer: SwiduxReducer {
 
 ## Step 7: Wire the store
 
-``Store`` owns the dispatch loop, plugin lifecycle, and observer tree. Build it from a factory method so views and previews get the same wiring. Register two plugins:
+``Store`` owns the dispatch loop, plugin lifecycle, and observer tree. Build it from a factory method so views and previews get the same wiring. Register ``UndoPlugin`` so edits can be undone:
 
 - ``UndoPlugin`` records snapshots before each undoable action. The `isUndoable` predicate decides which actions count; `coalescing` collapses runs of the same action (so typing into the rename field doesn't create one undo entry per keystroke).
-- ``PersistencePlugin`` is registered with a `StateWriter` over `\.counters`. The Counter demo just logs the writes — in a real app you'd persist to a database.
 
 ```swift
 // App/AppStore.swift
 import SwiftUI
-import os
 
 typealias AppStore = Store<AppState, AppAction>
 
 extension Store where State == AppState, Action == AppAction {
     static func configured(environment: AppEnvironment = .live()) -> AppStore {
         let reducer = AppReducer()
-        let logger = Logger(
-            subsystem: Bundle.main.bundleIdentifier ?? "counter",
-            category: "persistence"
-        )
 
         let isUndoable: @Sendable (AppAction) -> Bool = { action in
             switch action {
@@ -247,23 +245,8 @@ extension Store where State == AppState, Action == AppAction {
             }
         )
 
-        let persistencePlugin = PersistencePlugin<AppState, AppAction>(
-            writers: [
-                StateWriter(keyPath: \.counters) { writes, deletes in
-                    for counter in writes {
-                        logger.info("Persist upsert: \(counter.name) = \(counter.count)")
-                    }
-                    for id in deletes {
-                        logger.info("Persist delete: \(id)")
-                    }
-                }
-            ],
-            logger: logger
-        )
-
         let plugins = PluginHost<AppState, AppAction>()
         plugins.register(undoPlugin)
-        plugins.register(persistencePlugin)
 
         return Store(
             initialState: AppState(),
@@ -276,13 +259,13 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-Registering the plugins on `plugins` is all the wiring they need. `Store` finds the `PersistencePlugin` there for `store.mutate { … }` and undo/redo, and the `UndoPlugin` for `store.undo()`/`redo()` and the platform `UndoManager`, whose undo steps follow the plugin's own `isUndoable`. The `undoPlugin:` and `persistencePlugin:` parameters still exist for a plugin you deliberately didn't register.
+Registering ``UndoPlugin`` on `plugins` is all the wiring it needs — `Store` finds it there for `store.undo()`/`redo()` and the platform `UndoManager`, whose undo steps follow the plugin's own `isUndoable`.
 
 ## Step 8: Build the views
 
 Views read from the store via `@Environment` and dispatch actions with `store.send(...)`. They never import Swidux directly (the re-export from `AppState.swift` handles that).
 
-The list view binds to `store.counters.values` — `@dynamicMemberLookup` forwards through to the generated observer class, so SwiftUI observation picks up changes per slice.
+The list view binds to `store.counters` — `@dynamicMemberLookup` forwards through to the generated observer class, so SwiftUI observation picks up changes per slice.
 
 ```swift
 // Views/ContentView.swift
@@ -294,7 +277,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List(store.counters.values) { counter in
+            List(store.counters) { counter in
                 CounterRow(counterID: counter.id)
                     .listRowBackground(
                         store.ui.selectedCounterID == counter.id
@@ -339,7 +322,7 @@ struct CounterRow: View {
     let counterID: UUID
 
     var body: some View {
-        if let counter = store.counters[counterID] {
+        if let counter = store.counters.first(where: { $0.id == counterID }) {
             HStack {
                 TextField(
                     "Name",
@@ -403,7 +386,7 @@ This closes the unidirectional loop in one tour: slider → `setAsyncDelay` acti
 
 Two cases that still want raw `Binding(get:set:)`:
 
-- **Transformed reads:** `counter?.name ?? ""`, `!store.analytics.isOptedOut`, EntityStore subscript lookups.
+- **Transformed reads:** `counter?.name ?? ""`, `!store.analytics.isOptedOut`, array lookups by ID.
 - **Setter side effects:** wrapping the dispatch in `withAnimation`, branching, or guard logic.
 
 ## Step 9: Wire the app entry
@@ -441,7 +424,7 @@ struct CounterApp: App {
 
 ## Run it
 
-Build and run. You should see an empty list with "No Counters" placeholder text. Click `+` in the toolbar — a row appears. Click `+` again — a second row. Click on a row — its background tints with the accent color. Click `+` (per-row) to increment the count, `-` to decrement, the clock icon to increment after one second. Edit the name field — the rename persists immediately (and the persistence plugin logs each upsert to the console).
+Build and run. You should see an empty list with "No Counters" placeholder text. Click `+` in the toolbar — a row appears. Click `+` again — a second row. Click on a row — its background tints with the accent color. Click `+` (per-row) to increment the count, `-` to decrement, the clock icon to increment after one second. Edit the name field — the rename updates state immediately.
 
 On macOS, hit cmd-Z to undo. Each add, remove, increment, decrement, and rename should reverse one step at a time. Renames coalesce — a single undo restores the whole previous name, not one keystroke. Hit shift-cmd-Z to redo.
 

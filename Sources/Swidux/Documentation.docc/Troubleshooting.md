@@ -4,7 +4,7 @@ Symptoms you may hit while adopting Swidux, and what each one actually means.
 
 ## Xcode asks to "Trust & Enable" a macro
 
-`@Swidux` and `@Persisted` are compiler plugins, so the first build in Xcode
+`@Swidux` is a compiler plugin, so the first build in Xcode
 prompts once per machine to trust the `SwiduxMacros` target. Approve it in the
 build error's fix-it or under **Settings → Packages**. On CI, pass
 `-skipMacroValidation` to `xcodebuild` instead — there's no one to click the
@@ -99,14 +99,9 @@ step with no suspension point in between — so no dispatch can interleave:
 await store.mutate {
     try await api.fetchItems()          // no state in scope; nothing to stale
 } merging: { items, state in
-    state.items.merge(from: EntityStore(items)) { _, _ in false }
+    state.items = items
 }
 ```
-
-The persistence stack's own async entry points already work this way — use
-`persistence.rehydrate(into: store)` and `sync.setSyncEnabled(_:into: store)`,
-not a snapshot you manage yourself. (`hydrate(into: &state)` is the exception,
-and safe: it runs at launch, before the store exists.)
 
 ## Contributors: the lint plugin doesn't run / dev tooling is missing
 
@@ -115,12 +110,3 @@ gitignored `.dev-tooling` sentinel file so it never leaks into consumers'
 dependency graphs. Create it at the package root — and if the package was
 already built without it, run `swift package purge-cache` so SwiftPM re-reads
 the manifest. See the repository's `CONTRIBUTING.md`.
-
-## A `@Persisted` app crashes only in Release
-
-If the crash is in fetching, make sure you're on ≥ 1.3.0: generic
-`#Predicate` over a protocol-required keypath traps under `-O`, which is why
-the macro generates a per-model `swiduxBatchFetchDescriptor` — one for `id`,
-one for `persistentModelID` — and why every by-identifier read goes through
-one instead of building a predicate inline. Run `swift test -c release` in CI
-to catch this class of issue — Debug builds and default `swift test` pass.

@@ -15,12 +15,12 @@ import Testing
 @Observable
 @MainActor
 final class TestStateObserver {
-    var items: EntityStore<TestEntity>
-    var extras: EntityStore<TestEntity>
+    var items: [TestEntity]
+    var extras: [TestEntity]
 
     init(
-        items: EntityStore<TestEntity> = EntityStore(),
-        extras: EntityStore<TestEntity> = EntityStore()
+        items: [TestEntity] = [],
+        extras: [TestEntity] = []
     ) {
         self.items = items
         self.extras = extras
@@ -51,8 +51,8 @@ extension TestState: SwiduxObservable {
 
     @MainActor
     static func applyRestore(from snapshot: TestState, to current: inout TestState) {
-        current.items.restore(from: snapshot.items)
-        current.extras.restore(from: snapshot.extras)
+        current.items = snapshot.items
+        current.extras = snapshot.extras
     }
 }
 
@@ -64,11 +64,17 @@ func testReducer(
 ) -> Effect<TestAction>? {
     switch action {
     case .insert(let entity):
-        state.items[entity.id] = entity
+        if let index = state.items.firstIndex(where: { $0.id == entity.id }) {
+            state.items[index] = entity
+        } else {
+            state.items.append(entity)
+        }
     case .delete(let id):
-        state.items[id] = nil
+        state.items.removeAll { $0.id == id }
     case .rename(let id, let name):
-        state.items.modify(id) { $0.name = name }
+        if let index = state.items.firstIndex(where: { $0.id == id }) {
+            state.items[index].name = name
+        }
     case .noOp:
         break
     case .effectAction:
@@ -92,7 +98,7 @@ struct StoreTests {
         let entity = TestEntity(name: "Hello")
         store.send(.insert(entity))
 
-        #expect(store.observer.items[entity.id] == entity)
+        #expect(store.observer.items.first { $0.id == entity.id } == entity)
     }
 
     @Test("dynamicMemberLookup forwards to observer")
@@ -106,7 +112,7 @@ struct StoreTests {
         let entity = TestEntity(name: "Test")
         store.send(.insert(entity))
 
-        #expect(store.items[entity.id] == entity)
+        #expect(store.items.first { $0.id == entity.id } == entity)
         #expect(store.items.count == 1)
     }
 
@@ -115,7 +121,7 @@ struct StoreTests {
     func noOpDoesNotChange() {
         let entity = TestEntity(name: "Existing")
         var initial = TestState()
-        initial.items[entity.id] = entity
+        initial.items = [entity]
 
         let store = Store<TestState, TestAction>(
             initialState: initial,
@@ -124,7 +130,7 @@ struct StoreTests {
 
         store.send(.noOp)
         #expect(store.items.count == 1)
-        #expect(store.items[entity.id]?.name == "Existing")
+        #expect(store.items.first { $0.id == entity.id }?.name == "Existing")
     }
 
     @Test("plugins receive lifecycle callbacks")
@@ -169,7 +175,7 @@ struct StoreTests {
                     await send(.insert(effectEntity))
                 }
             case .insert(let entity):
-                state.items[entity.id] = entity
+                state.items.append(entity)
                 insertedIn.yield()
                 return nil
             default:
@@ -187,7 +193,7 @@ struct StoreTests {
         var signals = inserted.makeAsyncIterator()
         await signals.next()
 
-        #expect(store.items[effectEntity.id] == effectEntity)
+        #expect(store.items.contains(effectEntity))
     }
 
     @Test("re-entrant send is deferred and runs after the current cycle")
@@ -220,8 +226,8 @@ struct StoreTests {
 
         // The inner send must be deferred, then run as a full cycle — neither
         // mutation may be lost to a stale-state clobber.
-        #expect(store.items[e1.id] == e1)
-        #expect(store.items[e2.id] == e2)
+        #expect(store.items.contains(e1))
+        #expect(store.items.contains(e2))
     }
 
     @Test("multiple re-entrant sends run in FIFO order")
@@ -252,7 +258,7 @@ struct StoreTests {
         store.send(.insert(TestEntity(id: id, name: "original")))
 
         // Deferred renames apply after the insert, in dispatch order.
-        #expect(store.items[id]?.name == "second")
+        #expect(store.items.first { $0.id == id }?.name == "second")
     }
 
     @Test("re-entrant action that itself re-entrantly sends drains FIFO")
@@ -290,7 +296,7 @@ struct StoreTests {
 
         // The mid-drain append is drained in the same pass, in FIFO order.
         #expect(queuedFollowUp)
-        #expect(store.items[id]?.name == "follow-up")
+        #expect(store.items.first { $0.id == id }?.name == "follow-up")
     }
 
     @Test("undo restores previous state")
@@ -303,8 +309,7 @@ struct StoreTests {
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins,
-            undoPlugin: undoPlugin
+            plugins: plugins
         )
 
         let entity = TestEntity(name: "Added")
@@ -327,8 +332,7 @@ struct StoreTests {
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins,
-            undoPlugin: undoPlugin
+            plugins: plugins
         )
 
         let entity = TestEntity(name: "Added")
@@ -338,157 +342,7 @@ struct StoreTests {
 
         store.redo()
         #expect(store.items.count == 1)
-        #expect(store.items[entity.id]?.name == "Added")
-    }
-
-    @Test("undo records changes for persistence")
-    @MainActor
-    func undoRecordsChanges() async throws {
-        let collector = PersistCollector()
-
-        let persistencePlugin = PersistencePlugin<TestState, TestAction>(
-            writers: [
-                StateWriter(keyPath: \.items) { writes, deletes in
-                    await collector.record(writes: writes, deletes: deletes)
-                }
-            ],
-            debounce: .milliseconds(20)
-        )
-
-        let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-        plugins.register(persistencePlugin)
-
-        let store = Store<TestState, TestAction>(
-            initialState: TestState(),
-            reducer: testReducer,
-            plugins: plugins,
-            undoPlugin: undoPlugin,
-            persistencePlugin: persistencePlugin
-        )
-
-        let entity = TestEntity(name: "Tracked")
-        store.send(.insert(entity))
-        await persistencePlugin.flush()
-
-        await collector.reset()
-
-        store.undo()
-        await persistencePlugin.flush()
-
-        let deletes = await collector.deletes
-        #expect(deletes.contains(entity.id))
-    }
-
-    @Test("undo of a delete persists the restored entity, not the deletion")
-    @MainActor
-    func undoOfDeletePersistsRestore() async {
-        let collector = PersistCollector()
-
-        let persistencePlugin = PersistencePlugin<TestState, TestAction>(
-            writers: [
-                StateWriter(keyPath: \.items) { writes, deletes in
-                    await collector.record(writes: writes, deletes: deletes)
-                }
-            ],
-            debounce: .milliseconds(20)
-        )
-
-        let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-        plugins.register(persistencePlugin)
-
-        let store = Store<TestState, TestAction>(
-            initialState: TestState(),
-            reducer: testReducer,
-            plugins: plugins,
-            undoPlugin: undoPlugin,
-            persistencePlugin: persistencePlugin
-        )
-
-        let entity = TestEntity(name: "Keep")
-        store.send(.insert(entity))
-        await persistencePlugin.flush()
-        await collector.reset()
-
-        // Delete drains a pending deletion; the undo re-inserts the entity in
-        // the same flush window. The restore must win — flushing both would
-        // let the delete destroy the row while the entity is live in memory.
-        store.send(.delete(entity.id))
-        store.undo()
-        await persistencePlugin.flush()
-
-        let writes = await collector.writes
-        let deletes = await collector.deletes
-        #expect(writes.contains(entity))
-        #expect(!deletes.contains(entity.id))
-    }
-
-    @Test("undo does not delete, or flush a deletion of, a row another device created")
-    @MainActor
-    func undoKeepsRemotelyInsertedRow() async {
-        let collector = PersistCollector()
-        let a = TestEntity(name: "a")
-        let b = TestEntity(name: "created on another device")
-        var initial = TestState()
-        initial.items = EntityStore([a])
-        let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-        plugins.register(
-            PersistencePlugin<TestState, TestAction>(
-                writers: [
-                    StateWriter(keyPath: \.items) { writes, deletes in
-                        await collector.record(writes: writes, deletes: deletes)
-                    }
-                ],
-                debounce: .milliseconds(10)
-            )
-        )
-        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins, undoPlugin: undoPlugin)
-
-        store.send(.rename(a.id, "edited"))  // snapshot = {a}
-        await store.flush()
-        var aEdited = a
-        aEdited.name = "edited"
-        // A sync tick surfaces `b`.
-        store.mutate { $0.items.reconcile(with: EntityStore([aEdited, b]), preserving: [], removingMissing: true) }
-
-        store.undo()  // the user undoes *their own* rename
-        await store.flush()
-        #expect(store.items[a.id]?.name == "a")
-        #expect(store.items[b.id] == b, "undo removed a row the local user never touched")
-
-        store.redo()
-        await store.flush()
-        #expect(store.items[a.id]?.name == "edited")
-        #expect(store.items[b.id] == b)
-
-        let deletes = await collector.deletes
-        #expect(!deletes.contains(b.id), "undo or redo flushed a deletion of another device's row")
-    }
-
-    @Test("redo does not delete a row another device created after the undo")
-    @MainActor
-    func redoKeepsRowInsertedAfterUndo() {
-        let a = TestEntity(name: "a")
-        let b = TestEntity(name: "created on another device")
-        var initial = TestState()
-        initial.items = EntityStore([a])
-        let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins, undoPlugin: undoPlugin)
-
-        store.send(.rename(a.id, "edited"))
-        store.undo()  // redo snapshot = {a: edited}, taken before `b` exists
-        store.mutate { $0.items.reconcile(with: EntityStore([a, b]), preserving: [], removingMissing: true) }
-        store.redo()
-
-        #expect(store.items[a.id]?.name == "edited")
-        #expect(store.items[b.id] == b)
+        #expect(store.items.first { $0.id == entity.id }?.name == "Added")
     }
 
     @Test("one undo does not also revert an earlier edit to a different item")
@@ -501,16 +355,16 @@ struct StoreTests {
         let plugins = PluginHost<TestState, TestAction>()
         plugins.register(undoPlugin)
         var initial = TestState()
-        initial.items = EntityStore([a, b])
-        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins, undoPlugin: undoPlugin)
+        initial.items = [a, b]
+        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins)
 
         store.send(.rename(a.id, "a2"))  // type into A's field
         store.send(.noOp)  // e.g. `.selectItem(b)` — not undoable, not coalescing
         store.send(.rename(b.id, "b2"))  // type into B's field
         store.undo()
 
-        #expect(store.items[b.id]?.name == "b")
-        #expect(store.items[a.id]?.name == "a2", "one undo also reverted the edit to A")
+        #expect(store.items.first { $0.id == b.id }?.name == "b")
+        #expect(store.items.first { $0.id == a.id }?.name == "a2", "one undo also reverted the edit to A")
     }
 
     @Test("an UndoPlugin registered only on the host drives undo and redo")
@@ -525,41 +379,29 @@ struct StoreTests {
         #expect(store.canUndo, "snapshots accumulated while canUndo stayed false")
 
         store.undo()
-        #expect(store.items[entity.id] == nil, "undo() was a no-op")
+        #expect(!store.items.contains(entity), "undo() was a no-op")
         store.redo()
-        #expect(store.items[entity.id] == entity)
+        #expect(store.items.contains(entity))
     }
 
-    @Test("core plugins registered after Store.init are still found")
+    @Test("plugins registered after Store.init are still found and flushed")
     @MainActor
     func lateRegisteredPluginsAreFound() async {
-        let collector = PersistCollector()
+        var flushed = false
         let plugins = PluginHost<TestState, TestAction>()
         let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
         plugins.register(UndoPlugin<TestState, TestAction>())
-        plugins.register(
-            PersistencePlugin<TestState, TestAction>(
-                writers: [
-                    StateWriter(keyPath: \.items) { writes, deletes in
-                        await collector.record(writes: writes, deletes: deletes)
-                    }
-                ],
-                debounce: .seconds(30)
-            )
-        )
+        plugins.register(SpyPlugin<TestState, TestAction>(onFlush: { flushed = true }))
 
         let entity = TestEntity(name: "Late")
         store.send(.insert(entity))
         #expect(store.canUndo)
 
-        // `mutate` drains outside the plugin lifecycle; a store that missed the
-        // plugin recorded the change and scheduled nothing, so flush wrote nothing.
-        let merged = TestEntity(name: "Merged")
-        store.mutate { $0.items[merged.id] = merged }
-        await store.flush()
+        store.undo()
+        #expect(store.items.isEmpty)
 
-        let writes = await collector.writes
-        #expect(writes.contains(merged))
+        await store.flush()
+        #expect(flushed)
     }
 
     @Test("multiple send calls accumulate state")
@@ -591,8 +433,7 @@ struct StoreTests {
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins,
-            undoPlugin: undoPlugin
+            plugins: plugins
         )
 
         #expect(!store.canUndo)
@@ -633,8 +474,8 @@ struct StoreUndoManagerTests {
         let plugins = PluginHost<TestState, TestAction>()
         plugins.register(undoPlugin)
         var initial = TestState()
-        initial.items = EntityStore([entity])
-        return Store(initialState: initial, reducer: testReducer, plugins: plugins, undoPlugin: undoPlugin)
+        initial.items = [entity]
+        return Store(initialState: initial, reducer: testReducer, plugins: plugins)
     }
 
     /// Runs `body` as one UI event. With `groupsByEvent` (the default) the
@@ -660,7 +501,7 @@ struct StoreUndoManagerTests {
         }
         undoManager.undo()  // Edit ▸ Undo
 
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
         #expect(!store.canUndo)
         #expect(!undoManager.canUndo, "the UndoManager still offers Undo with nothing left to undo")
     }
@@ -687,14 +528,17 @@ struct StoreUndoManagerTests {
 
         event(undoManager) { store.send(.rename(a.id, "b")) }
         event(undoManager) { store.undo() }  // the app's Undo button
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
 
         undoManager.undo()  // shake to undo
-        #expect(store.items[a.id]?.name == "a", "system Undo re-applied the change the user just undid")
+        #expect(
+            store.items.first { $0.id == a.id }?.name == "a",
+            "system Undo re-applied the change the user just undid"
+        )
         #expect(!undoManager.canUndo)
 
         undoManager.redo()  // and system Redo redoes the in-app undo
-        #expect(store.items[a.id]?.name == "b")
+        #expect(store.items.first { $0.id == a.id }?.name == "b")
         #expect(!store.canRedo)
     }
 
@@ -707,14 +551,14 @@ struct StoreUndoManagerTests {
 
         event(undoManager) { store.send(.rename(a.id, "b")) }
         undoManager.undo()
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
 
         event(undoManager) { store.redo() }  // the app's Redo button
-        #expect(store.items[a.id]?.name == "b")
+        #expect(store.items.first { $0.id == a.id }?.name == "b")
         #expect(!undoManager.canRedo)
 
         undoManager.undo()
-        #expect(store.items[a.id]?.name == "a", "system Undo reverts the in-app redo")
+        #expect(store.items.first { $0.id == a.id }?.name == "a", "system Undo reverts the in-app redo")
     }
 
     @Test("with the undo plugin only registered, UndoManager registration follows it")
@@ -723,7 +567,7 @@ struct StoreUndoManagerTests {
         let plugins = PluginHost<TestState, TestAction>()
         plugins.register(UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename))
         var initial = TestState()
-        initial.items = EntityStore([a])
+        initial.items = [a]
         let store = Store<TestState, TestAction>(initialState: initial, reducer: testReducer, plugins: plugins)
         let undoManager = UndoManager()
         store.undoManager = undoManager
@@ -735,32 +579,7 @@ struct StoreUndoManagerTests {
         #expect(undoManager.canUndo, "shake and Edit-menu undo never appeared")
 
         undoManager.undo()
-        #expect(store.items[a.id]?.name == "a")
-    }
-
-    @Test("a narrower Store isUndoable can't make Edit ▸ Undo revert a step it never offered")
-    @available(*, deprecated, message: "Exercises the deprecated isUndoable: initializer.")
-    func narrowerIsUndoableKeepsStacksInStep() {
-        let a = TestEntity(name: "a")
-        let c = TestEntity(name: "c")
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(UndoPlugin<TestState, TestAction>())  // snapshots everything
-        var initial = TestState()
-        initial.items = EntityStore([a])
-        let store = Store(
-            initialState: initial, reducer: testReducer, plugins: plugins, isUndoable: Self.isRename)
-        let undoManager = UndoManager()
-        store.undoManager = undoManager
-
-        event(undoManager) { store.send(.rename(a.id, "b")) }
-        event(undoManager) { store.send(.insert(c)) }
-
-        undoManager.undo()
-        #expect(store.items[c.id] == nil, "each Edit ▸ Undo step is the plugin's step, in order")
-        #expect(store.items[a.id]?.name == "b")
-        undoManager.undo()
-        #expect(store.items[a.id]?.name == "a")
-        #expect(!undoManager.canUndo && !store.canUndo, "the two stacks run out together")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
     }
 
     @Test("on a shared UndoManager, store.undo() is the window's Undo")
@@ -779,10 +598,10 @@ struct StoreUndoManagerTests {
         // what the in-app button undoes, exactly as Edit ▸ Undo would.
         event(undoManager) { store.undo() }
         #expect(textField.undone)
-        #expect(store.items[a.id]?.name == "b")
+        #expect(store.items.first { $0.id == a.id }?.name == "b")
 
         event(undoManager) { store.undo() }
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
         #expect(!undoManager.canUndo && !store.canUndo)
     }
 
@@ -813,7 +632,7 @@ struct StoreUndoManagerTests {
                     let plugins = PluginHost<TestState, TestAction>()
                     plugins.register(UndoPlugin<TestState, TestAction>())
                     var initial = TestState()
-                    initial.items = EntityStore([a])
+                    initial.items = [a]
                     let store = Store(initialState: initial, reducer: testReducer, plugins: plugins)
                     store.undoManager = undoManager
                     undoManager.beginUndoGrouping()
@@ -839,11 +658,11 @@ struct StoreUndoManagerTests {
         store.undoManager = undoManager
 
         event(undoManager) { store.undo() }
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
         #expect(!undoManager.canUndo, "an inverse registered outside an undo is filed as a new undo")
 
         event(undoManager) { store.redo() }
-        #expect(store.items[a.id]?.name == "b")
+        #expect(store.items.first { $0.id == a.id }?.name == "b")
         #expect(!undoManager.canUndo)
     }
 
@@ -858,12 +677,12 @@ struct StoreUndoManagerTests {
         #expect(store.canUndo && undoManager.canUndo)
 
         store.mutate { _ in store.undo() }
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
         #expect(!store.canUndo && !undoManager.canUndo)
         #expect(store.canRedo && undoManager.canRedo)
 
         store.mutate { _ in store.redo() }
-        #expect(store.items[a.id]?.name == "b")
+        #expect(store.items.first { $0.id == a.id }?.name == "b")
         #expect(store.canUndo && undoManager.canUndo)
         #expect(!store.canRedo && !undoManager.canRedo)
     }
@@ -886,16 +705,15 @@ struct StoreUndoManagerTests {
         plugins.register(undoPlugin)
         plugins.register(spy)
         var initial = TestState()
-        initial.items = EntityStore([a])
-        let store = Store(
-            initialState: initial, reducer: testReducer, plugins: plugins, undoPlugin: undoPlugin)
+        initial.items = [a]
+        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins)
         holder.store = store
         let undoManager = UndoManager()
         store.undoManager = undoManager
 
         event(undoManager) { store.send(.rename(a.id, "b")) }
 
-        #expect(store.items[a.id]?.name == "a")
+        #expect(store.items.first { $0.id == a.id }?.name == "a")
         #expect(!store.canUndo && !undoManager.canUndo)
         #expect(store.canRedo && undoManager.canRedo)
     }
@@ -963,51 +781,6 @@ extension StoreTests {
 
         #expect(log.value == ["queued1", "cancelled", "queued2", "from-cancel"])
     }
-
-    @Test("Store.flush flushes explicit persistencePlugin omitted from PluginHost")
-    @MainActor
-    func flushFlushesExplicitPersistencePlugin() async {
-        let writes = SendableBox<[UUID]>([])
-        let plugin = PersistencePlugin<TestState, TestAction>(
-            writers: [
-                StateWriter(keyPath: \.items) { written, _ in
-                    writes.withValue { $0.append(contentsOf: written.map(\.id)) }
-                }
-            ],
-            debounce: .seconds(60)
-        )
-        let store = Store(initialState: TestState(), reducer: testReducer, persistencePlugin: plugin)
-        let entity = TestEntity(name: "Explicit")
-
-        store.mutate { $0.items[entity.id] = entity }
-        await store.flush()
-
-        #expect(writes.value == [entity.id])
-    }
-
-    @Test("Store.flush does not double-flush a persistencePlugin registered on both host and init")
-    @MainActor
-    func flushDoesNotDoubleFlushRegisteredExplicitPlugin() async {
-        let flushCount = SendableBox(0)
-        let plugin = PersistencePlugin<TestState, TestAction>(
-            writers: [
-                StateWriter(keyPath: \.items) { _, _ in
-                    flushCount.withValue { $0 += 1 }
-                }
-            ],
-            debounce: .seconds(60)
-        )
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(plugin)
-        let store = Store(
-            initialState: TestState(), reducer: testReducer, plugins: plugins, persistencePlugin: plugin)
-        let entity = TestEntity(name: "Shared")
-
-        store.send(.insert(entity))
-        await store.flush()
-
-        #expect(flushCount.value == 1)
-    }
 }
 
 // MARK: - Store Holder
@@ -1018,23 +791,6 @@ private final class StoreHolder {
     var store: Store<TestState, TestAction>?
 }
 
-// MARK: - Persist Collector
-
-private actor PersistCollector {
-    var writes: [TestEntity] = []
-    var deletes: Set<UUID> = []
-
-    func record(writes: [TestEntity], deletes: Set<UUID>) {
-        self.writes.append(contentsOf: writes)
-        self.deletes.formUnion(deletes)
-    }
-
-    func reset() {
-        writes.removeAll()
-        deletes.removeAll()
-    }
-}
-
 // MARK: - Spy Plugin
 
 @MainActor
@@ -1042,15 +798,18 @@ private final class SpyPlugin<State, Action>: SwiduxPlugin {
     let onWillReduce: () -> Void
     let onReduce: () -> Void
     let onAfterReduce: () -> Void
+    let onFlush: () -> Void
 
     init(
         onWillReduce: @escaping () -> Void = {},
         onReduce: @escaping () -> Void = {},
-        onAfterReduce: @escaping () -> Void = {}
+        onAfterReduce: @escaping () -> Void = {},
+        onFlush: @escaping () -> Void = {}
     ) {
         self.onWillReduce = onWillReduce
         self.onReduce = onReduce
         self.onAfterReduce = onAfterReduce
+        self.onFlush = onFlush
     }
 
     func willReduce(state: State, action: Action) {
@@ -1064,5 +823,9 @@ private final class SpyPlugin<State, Action>: SwiduxPlugin {
 
     func afterReduce(state: inout State, action: Action) {
         onAfterReduce()
+    }
+
+    func flush() async {
+        onFlush()
     }
 }

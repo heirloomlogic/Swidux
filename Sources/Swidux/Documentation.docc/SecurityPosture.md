@@ -54,15 +54,7 @@ The store is built for anonymous device identity that should survive reinstall �
 
 **If you need a hard guarantee.** For material that genuinely warrants a user presence check — an auth token, a decryption key, anything whose disclosure is a real loss — request the Keychain directly with a `SecAccessControl` specifying `.userPresence` or `.biometryCurrentSet`, and choose a stricter accessibility class such as `whenPasscodeSetThisDeviceOnly`. That is a different access pattern with a different API, and it should be, so don't route it through this store's `Codable` convenience surface.
 
-## 5. The SwiftData store has no explicit file-protection class
-
-`ContainerFactory.makeContainer` is the single point of `ModelContainer` construction, and it sets no file-protection attribute on the on-disk paths. The store inherits the platform default — on iOS, complete-until-first-user-authentication.
-
-**Why.** The default is right for the common case: a persisted store must be readable by background refresh, by a widget timeline reload, and by a notification service extension, all of which can run while the device is locked. Raising protection to `.complete` makes those paths fail with I/O errors that surface as data loss, not as a clear permission error.
-
-**If you need a hard guarantee.** If your rows are sensitive enough that at-rest protection on a locked, seized device matters, set `NSFileProtectionComplete` on the store URL yourself and confirm nothing in your app touches the store while locked — no background tasks, no extensions, no widget reloads. Because `ContainerFactory` is the only place a configuration is built, you have exactly one place to intervene: pass an explicit `url` and apply the protection attribute to it before the container opens.
-
-## 6. Remote config is trusted infrastructure
+## 5. Remote config is trusted infrastructure
 
 Both remote-config channels — the killswitch and feature flags — are hardened in transit and against malformed or hostile payloads:
 
@@ -78,7 +70,7 @@ What none of that changes: **the blocker's title and message are arbitrary remot
 
 **What to do.** Treat the config endpoint as production infrastructure with the same care as your deploy pipeline: locked-down write access, change review, and an audit trail. The transport is protected; the *authority* is whoever can publish to that URL. If that set of people is larger than the set who can ship a release, the killswitch is the weaker link.
 
-### 6a. The killswitch cache is a second input path, and it is on disk
+### 5a. The killswitch cache is a second input path, and it is on disk
 
 The endpoint is not the only way a config becomes a verdict. `KillswitchService.live` persists the last successful fetch and reads it back on any fetch failure — including the very first one, so an app launched offline that has *never* fetched anything still evaluates whatever is on disk. A file that decodes is a verdict.
 
@@ -89,9 +81,9 @@ Two things narrow that path:
 
 **What that does not do.** It is not an authenticated file. On a platform where the caches directory isn't sandboxed, a process running as the user can write it, and one that knows your endpoint URL can put a `blocked` verdict there. There is no client-side fix — a key shipped in the binary is a key the same process can read.
 
-**If you need a hard guarantee.** The same answer as §6: enforce retirement server-side and let the blocker explain it. An attacker who can write files as your user has already won on a desktop; what this scoping buys you is that ordinary co-installed apps, and your own earlier endpoints, cannot block you by accident.
+**If you need a hard guarantee.** The same answer as §5: enforce retirement server-side and let the blocker explain it. An attacker who can write files as your user has already won on a desktop; what this scoping buys you is that ordinary co-installed apps, and your own earlier endpoints, cannot block you by accident.
 
-## 7. The dev services log publicly, on purpose
+## 6. The dev services log publicly, on purpose
 
 `ConsoleAnalyticsService` logs the analytics user ID and full property bags at `privacy: .public` to the unified log. `SimulatedPaywallService` grants entitlements with nothing charged and no receipt.
 

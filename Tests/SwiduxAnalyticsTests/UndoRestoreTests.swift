@@ -36,7 +36,6 @@ struct AnalyticsUndoRestoreTests {
         let undo = UndoPlugin<AnalyticsUndoRoot, AnalyticsUndoAction>(isUndoable: isUndoable)
         let analytics = AnalyticsPlugin<AnalyticsUndoRoot, AnalyticsUndoAction>(
             state: \.analytics,
-            action: AnalyticsUndoAction.analytics,
             extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
             service: service,
             mapper: AnalyticsMapper { _, action in
@@ -52,8 +51,7 @@ struct AnalyticsUndoRestoreTests {
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins,
-            undoPlugin: undo
+            plugins: plugins
         )
         defer { store.cancelEffects() }
 

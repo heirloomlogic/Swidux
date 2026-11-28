@@ -47,7 +47,7 @@ public struct CachedEntitlement: Codable, Sendable, Equatable {
     }
 
     /// Equality compares entitlement content only — `cachedAt` is transient
-    /// bookkeeping, mirroring how `EntityStore` excludes its changelog.
+    /// bookkeeping.
     public static func == (lhs: CachedEntitlement, rhs: CachedEntitlement) -> Bool {
         lhs.isPro == rhs.isPro && lhs.hasPermanentLicense == rhs.hasPermanentLicense
     }

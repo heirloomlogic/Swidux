@@ -42,10 +42,10 @@ func generateConformanceExtension(
         }
     }.joined(separator: "\n")
 
-    // One call for every kind. Whether a property is an entity store, a nested
-    // state that may opt out of undo, or a plain value is a question about its
-    // resolved type, which the syntax can't answer (`typealias Cards =
-    // EntityStore<Card>`); `SwiduxRestore`'s overloads answer it.
+    // One call for every kind. Whether a property is a nested state that may
+    // opt out of undo or a plain value is a question about its resolved type,
+    // which the syntax can't answer (`typealias Child = DetailState`);
+    // `SwiduxRestore`'s overloads answer it.
     //
     // The restored value is built in an initializer, where assigning a stored
     // property doesn't run its `willSet`/`didSet`. Mutating `current` in place

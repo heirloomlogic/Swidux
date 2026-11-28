@@ -48,55 +48,28 @@ public final class Store<State: SwiduxObservable, Action> {
 
     // MARK: - Undo
 
-    /// The plugins passed to `init` explicitly, which win over the host's.
-    @ObservationIgnored
-    private let explicitUndoPlugin: UndoPlugin<State, Action>?
+    private struct DiscoveredUndo {
+        var pluginCount = 0
+        var plugin: UndoPlugin<State, Action>?
+    }
 
-    @ObservationIgnored
-    private let explicitPersistencePlugin: PersistencePlugin<State, Action>?
-
-    /// The core plugins found on the host, and how many plugins it held when
-    /// they were looked up. The host only ever appends, so a changed count is
+    /// The undo plugin found on the host, and how many plugins it held when
+    /// it was looked up. The host only ever appends, so a changed count is
     /// exactly "something was registered since".
     @ObservationIgnored
-    private var discovered = CorePlugins()
+    private var discoveredUndo = DiscoveredUndo()
 
-    private struct CorePlugins {
-        var pluginCount = 0
-        var undo: UndoPlugin<State, Action>?
-        var persistence: PersistencePlugin<State, Action>?
-    }
-
-    /// The plugin ``undo()`` / ``redo()`` drive.
+    /// The plugin ``undo()`` / ``redo()`` drive, looked up lazily on
+    /// ``plugins`` so one registered after the store was built is found too.
     private var undoPlugin: UndoPlugin<State, Action>? {
-        explicitUndoPlugin ?? discoveredCorePlugins().undo
-    }
-
-    /// The plugin ``mutate(_:)`` and undo/redo drain through.
-    private var persistencePlugin: PersistencePlugin<State, Action>? {
-        explicitPersistencePlugin ?? discoveredCorePlugins().persistence
-    }
-
-    /// Looks the core plugins up on the host — lazily, at use, so one
-    /// registered after the store was built is found too. `mutate` and
-    /// undo/redo are the paths that drain outside the plugin lifecycle, so a
-    /// store that couldn't find the persistence plugin recorded their changes
-    /// and scheduled nothing: the write reached disk only if a later `send`
-    /// happened to drain it first, and an explicit `flush()` — which empties
-    /// the writers' buffers but never drains into them — wrote nothing at all.
-    /// A store that couldn't find the undo plugin let snapshots pile up while
-    /// `undo()` did nothing. Requiring each to be named twice made that the
-    /// default outcome.
-    private func discoveredCorePlugins() -> CorePlugins {
         let registered = plugins.plugins
-        if registered.count != discovered.pluginCount {
-            discovered = CorePlugins(
+        if registered.count != discoveredUndo.pluginCount {
+            discoveredUndo = DiscoveredUndo(
                 pluginCount: registered.count,
-                undo: registered.lazy.compactMap { $0 as? UndoPlugin<State, Action> }.first,
-                persistence: registered.lazy.compactMap { $0 as? PersistencePlugin<State, Action> }.first
+                plugin: registered.lazy.compactMap { $0 as? UndoPlugin<State, Action> }.first
             )
         }
-        return discovered
+        return discoveredUndo.plugin
     }
 
     /// Whether there is a state to undo to.
@@ -163,68 +136,23 @@ public final class Store<State: SwiduxObservable, Action> {
 
     /// Creates a store with the given initial state, reducer, and optional plugins.
     ///
-    /// Every snapshot the undo plugin takes is registered with the platform
-    /// `UndoManager` as one step, so the plugin's own `isUndoable` predicate
-    /// decides what the Edit menu and shake-to-undo offer.
+    /// Every snapshot an ``UndoPlugin`` registered on `plugins` takes is
+    /// registered with the platform `UndoManager` as one step, so the
+    /// plugin's own `isUndoable` predicate decides what the Edit menu and
+    /// shake-to-undo offer.
     ///
     /// - Parameters:
     ///   - initialState: The state the observer tree is built from.
     ///   - reducer: The app reducer.
     ///   - plugins: The registered plugins, in execution order.
-    ///   - undoPlugin: The plugin ``undo()`` / ``redo()`` drive. **Usually leave
-    ///     this nil**: an `UndoPlugin` registered on `plugins` is found
-    ///     automatically, even one registered after the store is built. It
-    ///     must be registered either way — it snapshots from `willReduce`.
-    ///   - persistencePlugin: The plugin ``mutate(_:)`` and undo/redo drain
-    ///     through. **Usually leave this nil**: a `PersistencePlugin` registered
-    ///     on `plugins` is found automatically, so registering it once is
-    ///     enough. Pass it only to drain through a plugin that is deliberately
-    ///     *not* registered on the host.
     public init(
         initialState: State,
         reducer: @escaping (inout State, Action) -> Effect<Action>?,
-        plugins: PluginHost<State, Action> = PluginHost(),
-        undoPlugin: UndoPlugin<State, Action>? = nil,
-        persistencePlugin: PersistencePlugin<State, Action>? = nil
+        plugins: PluginHost<State, Action> = PluginHost()
     ) {
         self.observer = State.makeObserver(from: initialState)
         self.reduce = reducer
         self.plugins = plugins
-        self.explicitUndoPlugin = undoPlugin
-        self.explicitPersistencePlugin = persistencePlugin
-    }
-
-    /// Creates a store, ignoring a separate platform-undo predicate.
-    ///
-    /// `isUndoable` once chose which actions registered with the platform
-    /// `UndoManager`, apart from which the undo plugin snapshotted. The two
-    /// stacks could then disagree: a step the Edit menu offered undid
-    /// whichever snapshot was newest, not the one it named. Registration now
-    /// follows the plugin's snapshots exactly, so `isUndoable` is ignored —
-    /// pass that predicate to `UndoPlugin(isUndoable:)` instead.
-    ///
-    /// - Parameters:
-    ///   - initialState: The state the observer tree is built from.
-    ///   - reducer: The app reducer.
-    ///   - plugins: The registered plugins, in execution order.
-    ///   - undoPlugin: The plugin ``undo()`` / ``redo()`` drive.
-    ///   - persistencePlugin: The plugin ``mutate(_:)`` and undo/redo drain through.
-    ///   - isUndoable: Ignored.
-    @available(
-        *, deprecated,
-        message: "Platform undo registration follows the UndoPlugin; pass the predicate to UndoPlugin(isUndoable:)."
-    )
-    public convenience init(
-        initialState: State,
-        reducer: @escaping (inout State, Action) -> Effect<Action>?,
-        plugins: PluginHost<State, Action> = PluginHost(),
-        undoPlugin: UndoPlugin<State, Action>? = nil,
-        persistencePlugin: PersistencePlugin<State, Action>? = nil,
-        isUndoable: @escaping @Sendable (Action) -> Bool
-    ) {
-        self.init(
-            initialState: initialState, reducer: reducer, plugins: plugins, undoPlugin: undoPlugin,
-            persistencePlugin: persistencePlugin)
     }
 
     // MARK: - @dynamicMemberLookup
@@ -312,14 +240,12 @@ public final class Store<State: SwiduxObservable, Action> {
     /// await store.mutate {
     ///     try await api.fetchItems()
     /// } merging: { items, state in
-    ///     state.items.merge(from: EntityStore(items)) { _, _ in false }
+    ///     state.items = items
     /// }
     /// ```
     ///
-    /// Entity changes recorded by `apply` are drained and scheduled for
-    /// persistence exactly as after a dispatch, and a `send(_:)` issued from
-    /// inside `apply` is deferred and runs after the merge commits — see
-    /// ``send(_:)``.
+    /// A `send(_:)` issued from inside `apply` is deferred and runs after the
+    /// merge commits — see ``send(_:)``.
     public func mutate<Value>(
         awaiting produce: @MainActor () async throws -> Value,
         merging apply: @escaping @MainActor (Value, inout State) -> Void
@@ -335,14 +261,12 @@ public final class Store<State: SwiduxObservable, Action> {
     /// is already done and you just need the result folded in safely;
     /// ``mutate(awaiting:merging:)`` is the same thing with the await attached.
     ///
-    /// Entity changes recorded by `apply` are drained and scheduled for
-    /// persistence exactly as after a dispatch, and a `send(_:)` issued from
-    /// inside `apply` is deferred and runs after the merge commits.
+    /// A `send(_:)` issued from inside `apply` is deferred and runs after the
+    /// merge commits.
     public func mutate(_ apply: @escaping @MainActor (inout State) -> Void) {
         perform {
             var state = State(observer: self.observer)
             apply(&state)
-            self.persistencePlugin?.drainAndScheduleFlush(&state)
             State.apply(state, to: self.observer)
         }
     }
@@ -574,7 +498,6 @@ public final class Store<State: SwiduxObservable, Action> {
     private func applySnapshot(_ restored: State) {
         var current = State(observer: observer)
         State.applyRestore(from: restored, to: &current)
-        persistencePlugin?.drainAndScheduleFlush(&current)
         State.apply(current, to: observer)
         syncUndoState()
     }
@@ -589,13 +512,6 @@ public final class Store<State: SwiduxObservable, Action> {
     /// Immediately flushes all pending plugin work.
     public func flush() async {
         await plugins.flush()
-        if let explicitPersistencePlugin,
-            !plugins.plugins.contains(where: {
-                ($0 as? PersistencePlugin<State, Action>) === explicitPersistencePlugin
-            })
-        {
-            await explicitPersistencePlugin.flush()
-        }
     }
 }
 

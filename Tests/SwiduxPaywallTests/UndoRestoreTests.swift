@@ -51,8 +51,7 @@ struct PaywallUndoRestoreTests {
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins,
-            undoPlugin: undo
+            plugins: plugins
         )
     }
 

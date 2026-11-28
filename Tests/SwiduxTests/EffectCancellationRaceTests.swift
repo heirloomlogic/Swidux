@@ -44,7 +44,7 @@ struct EffectCancellationRaceTests {
         let entity = TestEntity(name: "stale")
         let store = Store<TestState, TestAction>(initialState: .init()) { state, action in
             if case .insert(let value) = action {
-                state.items[value.id] = value
+                state.items.append(value)
                 return nil
             }
             return cancellable(id: "fetch") { send in

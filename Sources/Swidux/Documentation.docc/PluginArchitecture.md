@@ -4,7 +4,7 @@ Extend the dispatch cycle with lifecycle hooks — from invisible infrastructure
 
 ## Overview
 
-Swidux's plugin system is a single protocol (``SwiduxPlugin``) with four lifecycle hooks and an ordered registry (``PluginHost``). All store extensibility flows through this contract. The built-in ``PersistencePlugin`` and ``UndoPlugin`` use it, and so do domain-specific features like killswitch enforcement and paywall management.
+Swidux's plugin system is a single protocol (``SwiduxPlugin``) with four lifecycle hooks and an ordered registry (``PluginHost``). All store extensibility flows through this contract. The built-in ``UndoPlugin`` uses it, and so do domain-specific features like killswitch enforcement and paywall management.
 
 ## The Dispatch Lifecycle
 
@@ -29,12 +29,11 @@ The plugin system serves two structurally different roles. Recognizing which one
 
 ### Core Plugins
 
-``PersistencePlugin`` and ``UndoPlugin`` are **action-agnostic infrastructure**. They never inspect the `Action` type, never dispatch actions, and never return effects. They couple only to the shape of state:
+``UndoPlugin`` is **action-agnostic infrastructure**. It never inspects the `Action` type, never dispatches actions, and never returns effects. It couples only to the shape of state:
 
-- ``PersistencePlugin`` needs keypaths to ``EntityStore`` properties.
 - ``UndoPlugin`` needs `State: Equatable` so it can snapshot and compare.
 
-Because they don't touch actions, they work with any app that uses Swidux — no wiring required beyond construction.
+Because it doesn't touch actions, it works with any app that uses Swidux — no wiring required beyond construction.
 
 ### Domain Plugins
 
@@ -76,7 +75,7 @@ The fix is to add `import Swidux<Plugin>` to that file.
 | **Action knowledge** | None | Full — extracts and lifts actions |
 | **Lifecycle hooks** | `willReduce` or `afterReduce` | `reduce`, plus `afterReduce` to react to every dispatch |
 | **Returns effects** | No | Yes |
-| **State coupling** | Keypath to ``EntityStore`` or `Equatable` constraint | Keypath to plugin's own state slice |
+| **State coupling** | `Equatable` constraint on root state | Keypath to plugin's own state slice |
 | **Wiring** | Construction only | Keypath + action lifter + action extractor |
 | **Target** | Core `Swidux` library | Separate library target |
 | **Opt-in** | Instantiate and register | Add state, action case, and register |
@@ -87,10 +86,10 @@ The fix is to add `import Swidux<Plugin>` to that file.
 
 ## Hook Selection Guide
 
-- **`willReduce(state:action:)`** — Capture state *before* the reducer mutates it. State is read-only. Use for snapshots (undo) or pre-mutation analytics.
+- **`willReduce(state:action:)`** — Capture state *before* the reducer mutates it. State is read-only. Use for snapshots (undo) or action logging.
 - **`reduce(state:action:) -> Effect?`** — Handle domain-specific actions *after* the app reducer. Mutate the plugin's state slice and return effects. This is the only hook that can dispatch actions or do async work.
-- **`afterReduce(state:action:)`** — Observe state *after* all reducing is done. Use for persistence draining, logging, or metrics. Cannot return effects.
-- **`flush() async`** — Shutdown hook. Flush pending async buffers (persistence writes, analytics batches). Called once when the app exits.
+- **`afterReduce(state:action:)`** — Observe state *after* all reducing is done. Use for event mapping, identity sync, or metrics. Cannot return effects.
+- **`flush() async`** — Shutdown hook. Flush pending async buffers (analytics batches, etc.). Called once when the app exits.
 
 ## Registration Order
 
@@ -99,12 +98,11 @@ The fix is to add `import Swidux<Plugin>` to that file.
 ```swift
 let plugins = PluginHost<AppState, AppAction>()
 plugins.register(undoPlugin)         // 1. Must snapshot before any mutation
-plugins.register(persistencePlugin)  // 2. Drains changelogs after reducer
-plugins.register(killswitchPlugin)   // 3. Domain plugins in any order
+plugins.register(killswitchPlugin)   // 2. Domain plugins in any order
 plugins.register(paywallPlugin)
 ```
 
-Undo must come first — it snapshots state in `willReduce`, before the app reducer or any plugin modifies it. Persistence typically comes next so its `afterReduce` drain sees the final state. Domain plugins handle their own actions in `reduce`, so their relative order rarely matters.
+Undo must come first — it snapshots state in `willReduce`, before the app reducer or any plugin modifies it. Domain plugins handle their own actions in `reduce`, so their relative order rarely matters.
 
 ## Service-Result Actions and Transition Observation
 
@@ -133,5 +131,5 @@ observers without any extra reducer logic.
 ## Next Steps
 
 - <doc:BuildingADomainPlugin> — Step-by-step guide to creating a domain plugin
-- <doc:PersistenceMiddlewareGuide> — Configure the built-in persistence plugin
+- <doc:HowToAddPersistence> — Persist domain data with your own database and `Effect`s
 - <doc:UndoRedo> — Add undo/redo with the built-in undo plugin

@@ -52,8 +52,7 @@ struct FeatureFlagsUndoRestoreTests {
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins,
-            undoPlugin: undo
+            plugins: plugins
         )
         defer { store.cancelEffects() }
 

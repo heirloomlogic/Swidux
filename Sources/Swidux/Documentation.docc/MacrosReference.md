@@ -1,6 +1,6 @@
 # Macros
 
-Reference for `@Swidux` and `@Slice` (the observation bridge between value-type state and SwiftUI), and for `@Persisted` and its property markers (the SwiftData persistence bridge, shipped in `SwiduxPersistence`).
+Reference for `@Swidux` and `@Slice`, the observation bridge between value-type state and SwiftUI.
 
 ## Why these macros exist
 
@@ -30,7 +30,7 @@ For a struct named `MyState`, the macro emits:
    - `init(observer:)` — pack: read the observer tree into a struct snapshot.
    - `static func makeObserver(from:) -> MyStateObserver` — factory.
    - `static func apply(_:to:)` — unpack: assign struct fields back onto the observer. `@Observable` only fires notifications for fields whose values actually change.
-   - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each property from `SwiduxRestore.restored(_:from:)`, whose overloads choose by the property's resolved type: an ``EntityStore`` goes through `.restore(from:)` so change tracking stays consistent, a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`. Deciding by type rather than spelling means a `typealias` or a module-qualified `Swidux.EntityStore` behaves the same as `EntityStore<…>`.
+   - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each property from `SwiduxRestore.restored(_:from:)`, whose overloads choose by the property's resolved type: a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`.
 
 ### Requirements on the annotated struct
 
@@ -47,7 +47,7 @@ The macro classifies each stored property into one of two kinds and generates co
 | Property | Kind | Treatment |
 |---|---|---|
 | `var name: String` | leaf | Mirrored as `var name: String` on the observer; assigned directly in `apply`. |
-| `var counters: EntityStore<Counter>` | leaf | Mirrored as a `var` on the observer; restored via `restore(from:)` during undo, however the type is spelled. |
+| `var counters: [Counter]` | leaf | Mirrored as a `var` on the observer; assigned directly in `apply` and restored from snapshot during undo. |
 | `@Slice var ui: UIState` | nested | Stored as `let ui: UIStateObserver` on the parent observer; recursive calls to the child's `apply` / `makeObserver` / `applyRestore`. |
 
 Static properties, computed properties, and `let` constants are skipped entirely. Properties with `willSet`/`didSet` observers are stored and are not skipped.
@@ -79,17 +79,17 @@ replacement.
 
 ```swift
 @Swidux
-nonisolated struct PersistenceState: Equatable, Sendable {
-    enum HydrationPhase: Sendable, Equatable { case loading, ready }
+nonisolated struct AuthState: Equatable, Sendable {
+    enum Phase: Sendable, Equatable { case signedOut, signedIn }
 
-    var phase: PersistenceState.HydrationPhase = .loading  // ✅
-    var other: HydrationPhase = .loading                   // ❌ diagnosed on the property
+    var phase: AuthState.Phase = .signedOut  // ✅
+    var other: Phase = .signedOut            // ❌ diagnosed on the property
 }
 ```
 
-The macro reports the bare spelling itself, on the property you wrote, naming the qualified form to use. Wrappers are seen through — `HydrationPhase?`, `[HydrationPhase]`, `[String: HydrationPhase]` and `Set<HydrationPhase>` are all caught, and so is a default value that names a nested type. `@Persisted` applies the same rule for the same reason: its `@Model` shadow class is a peer too.
+The macro reports the bare spelling itself, on the property you wrote, naming the qualified form to use. Wrappers are seen through — `Phase?`, `[Phase]`, `[String: Phase]` and `Set<Phase>` are all caught, and so is a default value that names a nested type.
 
-The struct itself may be nested in another type (`enum Feature { @Swidux struct State { … } }`). The peer is declared beside it, as `Feature.StateObserver` (or `Feature.StateModel` for `@Persisted`), and the generated extension names both by their qualified names.
+The struct itself may be nested in another type (`enum Feature { @Swidux struct State { … } }`). The peer is declared beside it, as `Feature.StateObserver`, and the generated extension names both by their qualified names.
 
 **`private(set)` and `internal(set)` are not preserved on the observer.** Every stored
 property is mirrored as a plain settable `var`, because ``SwiduxObservable/init(observer:)``
@@ -99,7 +99,7 @@ path, and ``Store``'s `@dynamicMemberLookup` exposes read-only key paths, so
 `store.someSlice.field = …` doesn't compile. That leaves `store.observer` as the only
 way in. A write through it is overwritten by the next dispatch's `apply`.
 
-**A member's own access level is preserved.** Each observer property takes the narrower of the struct's access and the property's, so an internal field of a `public` struct stays internal on the observer instead of becoming a public, settable property reachable through `store.observer` from other modules. A `private` property becomes `fileprivate` on the observer, because the generated extension that reads it is a separate declaration in the same file. `@Persisted` applies the same rule to its model's columns. The observer's initializer still takes every property at the struct's access level, so in a `public` struct each stored property's *type* must be public.
+**A member's own access level is preserved.** Each observer property takes the narrower of the struct's access and the property's, so an internal field of a `public` struct stays internal on the observer instead of becoming a public, settable property reachable through `store.observer` from other modules. A `private` property becomes `fileprivate` on the observer, because the generated extension that reads it is a separate declaration in the same file. The observer's initializer still takes every property at the struct's access level, so in a `public` struct each stored property's *type* must be public.
 
 ### Example expansion
 
@@ -108,7 +108,7 @@ Given:
 ```swift
 @Swidux
 nonisolated struct AppState: Equatable, Sendable {
-    var counters: EntityStore<Counter> = .init()
+    var counters: [Counter] = []
     @Slice var ui: UIState = .init()
 }
 ```
@@ -119,10 +119,10 @@ The macro generates:
 @Observable
 @MainActor
 final class AppStateObserver: @unchecked Sendable {
-    var counters: EntityStore<Counter>
+    var counters: [Counter]
     let ui: UIStateObserver
 
-    init(counters: EntityStore<Counter> = .init(), ui: UIStateObserver = UIStateObserver()) {
+    init(counters: [Counter] = [], ui: UIStateObserver = UIStateObserver()) {
         self.counters = counters
         self.ui = ui
     }
@@ -164,13 +164,13 @@ extension AppState: SwiduxObservable {
 }
 ```
 
-Two things worth noticing. First, the nested `ui` property is `let` on the observer — the child observer instance never changes, only its properties do. That's how SwiftUI gets per-field granularity across the boundary. Second, the restore emits the same `SwiduxRestore.restored` call for both properties. Overload resolution sends `counters` to `EntityStore.restore(from:)`, because plain assignment would discard pending change-tracking metadata, and sends `ui` to `UIState.applyRestore`. The results are assigned inside an initializer rather than to `current`'s properties in place, because an in-place write, or an `inout` argument, runs the property's observers. `SwiduxRestore` exists only for generated code; don't call it directly.
+Two things worth noticing. First, the nested `ui` property is `let` on the observer — the child observer instance never changes, only its properties do. That's how SwiftUI gets per-field granularity across the boundary. Second, the restore emits the same `SwiduxRestore.restored` call for both properties. Overload resolution takes the snapshot value for `counters` (a leaf array) and sends `ui` to `UIState.applyRestore`. The results are assigned inside an initializer rather than to `current`'s properties in place, because an in-place write, or an `inout` argument, runs the property's observers. `SwiduxRestore` exists only for generated code; don't call it directly.
 
 ### What undo restores
 
 `UndoPlugin`'s `isUndoable` decides *when* a snapshot is taken. ``SwiduxObservable/restoresOnUndo`` decides *what* is restored from it. A snapshot is the whole state, so without an opt-out, undo reverts every change since the snapshot, including state an undoable action never touched.
 
-A `@Swidux` type that returns `false` from `static var restoresOnUndo` is left at its current value by its parent's `applyRestore`, whether or not the property is marked `@Slice`, and also when the property holds it as an optional or an array. Every plugin-owned slice Swidux ships opts out (`KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState`, `PersistenceState`), so plugin slices are never restored. See <doc:UndoRedo>.
+A `@Swidux` type that returns `false` from `static var restoresOnUndo` is left at its current value by its parent's `applyRestore`, whether or not the property is marked `@Slice`, and also when the property holds it as an optional or an array. Every plugin-owned slice Swidux ships opts out (`KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState`), so plugin slices are never restored. See <doc:UndoRedo>.
 
 ## `@Slice`
 
@@ -196,7 +196,7 @@ Use `@Slice` on any property whose type is also annotated `@Swidux`. Typical cas
 ```swift
 @Swidux
 nonisolated struct AppState: Equatable, Sendable {
-    var counters: EntityStore<Counter> = .init()
+    var counters: [Counter] = []
     @Slice var ui: UIState = .init()
 }
 
@@ -208,114 +208,8 @@ nonisolated struct UIState: Equatable, Sendable {
 
 ### When NOT to use
 
-- On ``EntityStore`` properties — they have specialized handling already.
-- On plain value types (`Int`, `String`, `Date`, `Set<UUID>`, custom `Equatable` value types). These are correctly treated as leaves.
+- On plain value types (`Int`, `String`, `Date`, `Set<UUID>`, arrays, custom `Equatable` value types). These are correctly treated as leaves.
 - On any type that isn't itself `@Swidux`. The parent will fail to compile because it expects the child to provide `Observer`, `apply`, `makeObserver`, and `applyRestore`.
-
-## `@Persisted`
-
-Shipped in the `SwiduxPersistence` product (`import SwiduxPersistence`). Annotate a domain entity to generate its SwiftData `@Model` shadow and the value↔model converters, so you never hand-write a `@Model` class, a database actor, or a `StateWriter`. For the end-to-end wiring, see <doc:HowToAddPersistence>.
-
-`@Persisted` operates on a *domain entity* (the value type stored inside an ``EntityStore``); `@Swidux` operates on *state containers*. They are different layers and never apply to the same type. In the rare case a single type needs both, they emit differently-named peers (`{Type}Observer` vs `{Type}Model`) and compose without conflict.
-
-### Signature
-
-```swift
-@attached(peer, names: suffixed(Model))
-@attached(extension, conformances: PersistableEntity, names: arbitrary)
-public macro Persisted()
-```
-
-### What it generates
-
-For an entity `Card`, the macro emits:
-
-1. **A peer class `CardModel`** — `@Model final class CardModel: PersistableModel`, with one stored property per mirrored entity property, the association references and blob columns described below, and the throwing converter trio `init(from:)` / `toDomain()` / `update(from:)` (the latter never reassigns `id`). Encoding and decoding errors propagate to the caller; `EntityDB` rolls back failed writes.
-2. **An extension `Card: PersistableEntity`** — providing `typealias Model = CardModel`.
-
-One attribute *is* generated, on `id` alone: `@Attribute(.preserveValueOnDeletion)`. SwiftData drops a deleted row's values from persistent history unless they are marked to survive it, and without the identity a delete transaction records that *something* was deleted without recording what — which is all a peer device has to go on when a deletion arrives over CloudKit. Nothing else is preserved, deliberately: a tombstone outlives the row, so any column added to that list is data that deletion does not actually delete. The attribute is transparent to existing stores — it does not change the entity's version hash, so a store written before it was introduced reopens without a migration. It is not retroactive, though: rows deleted *before* it shipped left empty tombstones, and those deletions stay unidentifiable forever. `mergeChanges(into:)` is the one thing that reads deletions out of history, and it covers this from both ends — its watermark lasts a single session, so every launch starts from a full read, and a tombstone that yields no identity escalates that tick to a full read too.
-
-No `@Attribute(.unique)` is generated on `id`: CloudKit forbids unique constraints. Identity is therefore a *convention* enforced by `EntityDB`, not a constraint enforced by the store — a fetch by `id` may legitimately return several rows, and mirrored stores do produce that when two devices create the same entity offline. `EntityDB` is written to converge rather than to assume uniqueness: writes update **every** row sharing an `id`, deletions remove **every** row sharing an `id`, and `fetchAll` collapses duplicates to the first row in fetch order. Removing duplicates from disk requires app knowledge of which value wins and is opt-in — see <doc:HowToAddICloudSync>.
-
-The generated model uses CloudKit-safe attribute defaults, which lets the same model back local and synced containers. SwiftData's CloudKit mirroring requires every non-optional attribute to carry a default and every relationship to be optional with an inverse. `@Persisted` enforces those schema requirements:
-
-- **Non-optional mirrored attributes get a default** — the default written on the domain property (`var count: Int = 0`) if present, else a canonical default for the known SwiftData primitives (`String → ""`, `Bool → false`, integers/floats `→ 0`, `Date → .distantPast`, `Data → Data()`, `UUID → UUID()`). The default is inert locally; `init(from:)` overwrites it on load.
-- **A non-optional, non-primitive mirrored property** with no default and no `@Inline` is a diagnostic (`mirrorRequiresDefault`): add a default, make it optional, or mark it `@Inline`.
-- **Association references are optional and have generated inverses.** `@BelongsTo` stores an optional parent UUID, and `@HasMany` stores ordered child UUIDs. Their storage references use optional SwiftData relationships with reciprocal inverses.
-
-`@BelongsTo` and `@HasMany` provide identity-based associations with generated storage inverses, ordered ID metadata, and explicit grouped local persistence. See <doc:PersistedAssociations>. Mirrored containers containing these associations are still rejected while synchronization reconciliation and signed-device acceptance remain open in [issue #102](https://github.com/heirloomlogic/Swidux/issues/102).
-
-`@Relation` was removed in 2.0.0. Replace an owned value without independent identity with `@Inline`. Model independently editable children as their own persisted entities and connect them with `@BelongsTo` and `@HasMany`.
-- **`@Inline` blob columns** default to `Data()`. A non-optional `@Inline` property must carry a domain default (`= …`) — the generated getter uses it only when the blob is empty; omitting it is a diagnostic (`inlineRequiresDefault`). Optional properties use `nil` for empty blobs. A non-empty blob that cannot be decoded throws instead of replacing the stored value with a default.
-
-### Requirements on the annotated struct
-
-- **Must be a struct** (a diagnostic fires otherwise).
-- **Must satisfy `Identifiable & Equatable & Sendable` with `ID == UUID`** — the ``EntityStore`` contract.
-- **The file must be able to see SwiftData.** The expansion uses `@Model`, `FetchDescriptor` and `#Predicate`, and names in an expansion resolve against the imports of the file it expands in. `SwiduxPersistence` re-exports SwiftData, so `import SwiduxPersistence` is enough.
-- **Not generic, `private` or `fileprivate`.** The `@Model` peer can't name a generic struct's parameters, and it doesn't compile at `fileprivate`, even at file scope.
-- **The same stored-property rules as `@Swidux`**, plus three of its own: `willSet`/`didSet` properties are mirrored like any other, a `let` with an initial value is an error (the memberwise initializer has no parameter for it, so it can't be loaded), and a `private` property is an error (the model reads it and rebuilds the struct from outside the struct; `fileprivate` works). `static` properties are never columns.
-- **`Optional<T>` and `T!` count as optional**, exactly like `T?`.
-
-### Property handling and markers
-
-By default every stored property is mirrored directly onto the model — SwiftData persists scalars and `Codable` composites natively. Five marker macros override that:
-
-| Marker | Effect |
-|---|---|
-| *(none)* | Mirror directly as `var name: T = <default>` — see the CloudKit-safe default rules above. |
-| `@Inline` | Store a `Codable` value as one opaque JSON `Data` column (defaulting to `Data()`), exposed through a read-only `get throws` accessor of the original type. Write through the domain value and `update(from:)`. The generated class allocates a shared `JSONEncoder`/`JSONDecoder` once per model type. |
-| `@ForeignKey` | Intent marker on a `UUID`; functionally a mirrored scalar. |
-| `@Ignored` | Exclude a derived field. Must be **optional** so `toDomain()` can reconstruct it as `nil` — a diagnostic fires on a non-optional `@Ignored` property. |
-| `@BelongsTo(_:inverse:)` | Store an optional parent UUID and generate the storage-only inverse reference named by the parent's `@HasMany` declaration. |
-| `@HasMany(_:inverse:)` | Store ordered child UUIDs and generate the storage-only inverse reference to the child's `@BelongsTo` declaration. |
-
-### Example expansion
-
-Given:
-
-```swift
-@Persisted
-nonisolated struct Card: Identifiable, Equatable, Sendable {
-    var id: UUID
-    var quote: String
-    var count: Int
-}
-```
-
-The macro generates:
-
-```swift
-@Model
-final class CardModel: PersistableModel {
-    typealias Domain = Card
-
-    var id: UUID = UUID()       // CloudKit-safe defaults; overwritten by init(from:)
-    var quote: String = ""
-    var count: Int = 0
-
-    init(from domain: Card) throws {
-        self.id = domain.id
-        self.quote = domain.quote
-        self.count = domain.count
-    }
-
-    func toDomain() throws -> Card {
-        Card(id: id, quote: quote, count: count)
-    }
-
-    func update(from domain: Card) throws {
-        self.quote = domain.quote
-        self.count = domain.count
-    }
-}
-
-extension Card: PersistableEntity {
-    typealias Model = CardModel
-}
-```
-
-(`@Model` itself is a SwiftData macro; the compiler expands it over the generated class. The `SwiduxMacros` plugin emits the class as text and does not import SwiftData; the file it expands in sees SwiftData because `SwiduxPersistence` re-exports it.)
 
 ## Common errors
 
@@ -334,7 +228,7 @@ If you see **"call to main actor-isolated initializer … in a synchronous nonis
 - **The struct must be `nonisolated`** in practice. The generated extension methods are `@MainActor`, but reducers run with the struct passed `inout` from non-isolated contexts inside ``Store``. Marking the struct `nonisolated` lets it cross that boundary.
 - **Properties must be `Sendable`.** The struct itself declares `Sendable`, so the compiler will reject any non-`Sendable` field.
 - **Computed properties are not observed.** If you want a derived value to participate in observation, store it (and update it inside the reducer) — or compute it inline in the view.
-- **Default values are copied into the generated code.** A leaf's default becomes the observer initializer's default argument, and a mirrored or `@Inline` property's default becomes the model's column default. So a default that names one of the struct's nested types (`= Phase.idle`) or `Self` (`= Self.limit`) fails outside the struct just as a type annotation does. Both are diagnosed on the default; write `MyState.Phase.idle` or `MyState.limit`.
+- **Default values are copied into the generated code.** A leaf's default becomes the observer initializer's default argument. So a default that names one of the struct's nested types (`= Phase.idle`) or `Self` (`= Self.limit`) fails outside the struct just as a type annotation does. Both are diagnosed on the default; write `MyState.Phase.idle` or `MyState.limit`.
 - **You can opt out.** For exotic shapes (collections of state slices, generic state), hand-write conformance to ``SwiduxObservable`` instead of using the macro. The protocol requires four methods; the macro just removes the boilerplate.
 
 ## See Also

@@ -2,30 +2,27 @@ import SwiftDiagnostics
 import SwiftSyntax
 import SwiftSyntaxMacros
 
-/// Diagnoses stored properties the classifiers would silently skip — a missing
+/// Diagnoses stored properties the classifier would silently skip — a missing
 /// type annotation, a combined (multi-binding) or tuple-pattern declaration, or
 /// a declaration inside `#if` — and `lazy` ones the generated code can't read.
-/// A skipped property never reaches the generated observer/model, so its value
-/// resets on every pack (or never persists) with no other signal; make it a
-/// compile error.
+/// A skipped property never reaches the generated observer, so its value
+/// resets on every pack with no other signal; make it a compile error.
 ///
-/// `includesLetBindings` matches the caller's classifier: `@Persisted` mirrors
-/// `let` properties, `@Swidux` does not (an unmutable leaf can't lose state —
-/// and a `let` without a default already fails the generated initializer).
+/// Unconditional `let` properties aren't mirrored (an immutable leaf can't lose
+/// state, and a `let` without a default is diagnosed separately by
+/// `SwiduxMacro`), whereas stored `let` bindings inside `#if` are still flagged
+/// because they affect synthesized initializers across build configurations.
 func diagnoseSkippedStoredProperties(
     of structDecl: StructDeclSyntax,
-    includesLetBindings: Bool,
     in context: some MacroExpansionContext
 ) {
     for member in structDecl.memberBlock.members {
         if let ifConfig = member.decl.as(IfConfigDeclSyntax.self) {
-            diagnoseStoredProperties(in: ifConfig, includesLetBindings: includesLetBindings, in: context)
+            diagnoseStoredProperties(in: ifConfig, in: context)
             continue
         }
-        // An initialized `let` is `@Persisted`'s to report, more precisely.
         guard let varDecl = member.decl.as(VariableDeclSyntax.self),
-            isStoredInstanceProperty(varDecl, includesLetBindings: includesLetBindings),
-            !(includesLetBindings && isInitializedLet(varDecl)),
+            isStoredInstanceProperty(varDecl, includingLets: false),
             let first = varDecl.bindings.first
         else { continue }
 
@@ -52,38 +49,25 @@ func diagnoseSkippedStoredProperties(
 
 /// Flags every stored property declared under `#if`, at any depth.
 ///
-/// The classifiers see only the struct's direct members, and emitting the
+/// The classifier sees only the struct's direct members, and emitting the
 /// property unconditionally would reference it in configurations where it
-/// doesn't exist. Re-emitting matching `#if` blocks in the observer, model and
+/// doesn't exist. Re-emitting matching `#if` blocks in the observer and
 /// initializers is possible, but a pointed error is the smaller, safer fix.
 ///
-/// Only members the macro would carry are flagged. Computed and type-level
-/// ones never reach generated code, and neither does an optional `@Ignored`
-/// property of `@Persisted` (the only caller that mirrors `let`s): it has no
-/// column, and the memberwise initializer defaults it to `nil`, so being
-/// invisible to the macro is exactly what it asks for.
+/// Only members the macro would carry or must initialize are flagged; computed
+/// and type-level ones never reach generated code.
 private func diagnoseStoredProperties(
     in ifConfig: IfConfigDeclSyntax,
-    includesLetBindings: Bool,
     in context: some MacroExpansionContext
 ) {
     for clause in ifConfig.clauses {
         guard case .decls(let members) = clause.elements else { continue }
         for member in members {
             if let nested = member.decl.as(IfConfigDeclSyntax.self) {
-                diagnoseStoredProperties(in: nested, includesLetBindings: includesLetBindings, in: context)
+                diagnoseStoredProperties(in: nested, in: context)
             } else if let varDecl = member.decl.as(VariableDeclSyntax.self),
-                isStoredInstanceProperty(varDecl, includesLetBindings: true)
+                isStoredInstanceProperty(varDecl, includingLets: true)
             {
-                if includesLetBindings, isPureIgnored(varDecl), let binding = varDecl.bindings.first {
-                    // Same rule as an unconditional `@Ignored`: `toDomain()`
-                    // must be able to leave it out and get `nil`.
-                    if binding.typeAnnotation.flatMap({ optionalWrappedType(of: $0.type) }) == nil {
-                        context.diagnose(
-                            Diagnostic(node: binding, message: SwiduxDiagnostic.ignoredRequiresOptional))
-                    }
-                    continue
-                }
                 context.diagnose(
                     Diagnostic(node: varDecl, message: SwiduxDiagnostic.storedPropertyInIfConfig))
             }
@@ -91,12 +75,11 @@ private func diagnoseStoredProperties(
     }
 }
 
-/// Whether `varDecl` declares instance storage the caller's classifier is
-/// responsible for: a `var` (or, for `@Persisted`, a `let`) that is neither
-/// type-level nor computed.
-private func isStoredInstanceProperty(_ varDecl: VariableDeclSyntax, includesLetBindings: Bool) -> Bool {
+/// Whether `varDecl` declares instance storage that is neither type-level nor
+/// computed.
+private func isStoredInstanceProperty(_ varDecl: VariableDeclSyntax, includingLets: Bool) -> Bool {
     let keyword = varDecl.bindingSpecifier.tokenKind
-    guard keyword == .keyword(.var) || (includesLetBindings && keyword == .keyword(.let)),
+    guard keyword == .keyword(.var) || (includingLets && keyword == .keyword(.let)),
         !isTypeMember(varDecl),
         let first = varDecl.bindings.first
     else { return false }
@@ -131,7 +114,7 @@ func unquotedIdentifier(_ text: String) -> String {
     return String(text.dropFirst().dropLast())
 }
 
-/// Appends a type-name suffix (`Observer`, `Model`) to a potentially qualified
+/// Appends a type-name suffix (`Observer`) to a potentially qualified
 /// type name, stripping backticks only from the trailing identifier while
 /// preserving any on earlier qualifiers.
 func suffixedTypeName(_ typeName: String, suffix: String) -> String {
@@ -157,20 +140,7 @@ func attributeMarkerName(_ attribute: AttributeSyntax) -> String? {
     return nil
 }
 
-/// Whether a declaration carries only `@Persisted`'s `@Ignored` marker (and no
-/// conflicting persistence markers).
-private func isPureIgnored(_ varDecl: VariableDeclSyntax) -> Bool {
-    let markers = varDecl.attributes.compactMap { attribute -> String? in
-        guard case .attribute(let attr) = attribute,
-            let name = attributeMarkerName(attr),
-            persistenceMarkerNames.contains(name)
-        else { return nil }
-        return name
-    }
-    return markers == ["Ignored"]
-}
-
-/// Whether a declaration is `lazy`. Both classifiers skip it, so the generated
+/// Whether a declaration is `lazy`. The classifier skips it, so the generated
 /// code — which reads each property from an immutable value — never names it;
 /// `diagnoseSkippedStoredProperties` reports it instead.
 func isLazy(_ varDecl: VariableDeclSyntax) -> Bool {
@@ -178,7 +148,7 @@ func isLazy(_ varDecl: VariableDeclSyntax) -> Bool {
 }
 
 /// Whether a declaration is type-level (`static`/`class`) rather than instance
-/// state. Neither macro mirrors it: the generated code reads every property
+/// state. `@Swidux` does not mirror it: the generated code reads every property
 /// through an instance, and a static one isn't reachable that way.
 func isTypeMember(_ varDecl: VariableDeclSyntax) -> Bool {
     varDecl.modifiers.contains { modifier in
@@ -190,10 +160,9 @@ func isTypeMember(_ varDecl: VariableDeclSyntax) -> Bool {
 /// only of `willSet`/`didSet` observers.
 ///
 /// An observer doesn't make a property computed — it still has storage, so it
-/// is state the macros must carry. A getter, explicit or shorthand, does.
-/// Neither generated body needs the observers: the observer class and model
-/// only hold the value, and packing assigns inside an `init`, where observers
-/// don't fire.
+/// is state the macro must carry. A getter, explicit or shorthand, does.
+/// The generated observer class doesn't need the observers: it only holds the
+/// value, and packing assigns inside an `init`, where observers don't fire.
 func isStoredBinding(_ binding: PatternBindingSyntax) -> Bool {
     guard let accessorBlock = binding.accessorBlock else { return true }
     guard case .accessors(let accessors) = accessorBlock.accessors else { return false }
@@ -271,43 +240,42 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
     }
 }
 
-/// Diagnostics for struct shapes neither macro can generate peers for: generic
+/// Diagnostics for struct shapes `@Swidux` can't generate peers for: generic
 /// parameters, which a separate peer declaration can't name, and `private`/
-/// `fileprivate` access, where the peers must name the struct from outside it.
+/// `fileprivate` access when nested, where the peers must name the struct from
+/// outside it.
 ///
-/// `allowsFileScopedAccess` exempts a `private`/`fileprivate` struct at file
-/// scope, where both mean "this file" and the peers can simply be emitted
-/// `fileprivate` beside it. `@Swidux` passes it for a top-level struct. A nested
-/// `private` type — or a struct inside a `private` inner container — is narrower
-/// than anything an extension at file scope can name.
+/// A `private`/`fileprivate` struct at file scope (`lexicalContext.isEmpty`) is
+/// exempted, since both mean "this file" and the peers can simply be emitted
+/// `fileprivate` beside it. A nested `private` type — or a struct inside a
+/// `private` inner container — is narrower than anything an extension at file
+/// scope can name.
 ///
 /// Empty when the struct is supported. Callers emit no expansion otherwise, so
 /// the error stands alone instead of arriving with a wall of failures reported
 /// against generated code.
 func unsupportedStructDiagnostics(
     of structDecl: StructDeclSyntax,
-    macro: String,
-    allowsFileScopedAccess: Bool = false,
     lexicalContext: [Syntax] = []
 ) -> [Diagnostic] {
     var diagnostics: [Diagnostic] = []
     if let generics = structDecl.genericParameterClause {
-        diagnostics.append(Diagnostic(node: generics, message: SwiduxDiagnostic.genericStruct(macro: macro)))
+        diagnostics.append(Diagnostic(node: generics, message: SwiduxDiagnostic.genericStruct))
     }
-    if !allowsFileScopedAccess,
+    if !lexicalContext.isEmpty,
         let modifier = structDecl.modifiers.first(where: {
             $0.name.tokenKind == .keyword(.private) || $0.name.tokenKind == .keyword(.fileprivate)
         })
     {
         diagnostics.append(
-            Diagnostic(node: modifier, message: SwiduxDiagnostic.restrictedAccessStruct(macro: macro)))
+            Diagnostic(node: modifier, message: SwiduxDiagnostic.restrictedAccessStruct))
     }
     let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
     if containers.dropLast().contains(where: { AccessLevel($0.modifiers) == .private }) {
         diagnostics.append(
             Diagnostic(
                 node: structDecl.structKeyword,
-                message: SwiduxDiagnostic.restrictedAccessContainer(macro: macro)
+                message: SwiduxDiagnostic.restrictedAccessContainer
             ))
     }
     return diagnostics

@@ -26,25 +26,21 @@ Why: pure synchronous mutations are trivially testable, deterministic, and snaps
 
 The split is deliberate: effects own the work, the reducer owns the state.
 
-## 4. Persistence is invisible
+## 4. Your database lives in the environment
 
-Reducers mutate ``EntityStore`` properties; ``EntityStore`` records every change in a ``ChangeSet``; ``PersistencePlugin`` debounces and drains those changesets through ``StateWriter`` closures.
+Swidux intentionally does not own a database ORM or change-tracking collection. Put your database or repository (`GRDB`, `SQLiteData`, SwiftData, or files) in `AppEnvironment`, write to it from an `Effect`, and feed changes back through an observation `Effect`. See <doc:HowToAddPersistence>.
 
-You never write `db.save()` in a feature. A reducer that adds an item is identical whether the entity is persisted to SwiftData, SQLite, or nowhere — register or don't register a writer. This is the principle that makes Swidux apps feel small: persistence stops being a concern of feature code.
+## 5. Synchronous state, async I/O
 
-## 5. Synchronous state, async persistence
-
-State updates synchronously inside the reducer for instant UI feedback. Persistence happens asynchronously: ``EntityStore`` change tracking is in-memory and free; the debounced persistence flush coalesces rapid mutations into a single batched write.
-
-Tap-tap-tap-tap on an increment button updates the UI on every tap and produces one DB write a moment later. Reducers stay synchronous; storage stays cheap.
+State updates synchronously inside the reducer for instant UI feedback. Disk and network writes happen asynchronously in `Effect`s off the MainActor, keeping reducers pure and storage decoupled.
 
 ## 6. Plugins are the single extension point
 
-Everything that hangs off the dispatch cycle is a ``SwiduxPlugin``. Persistence, undo, killswitch, parental gate, paywall — same protocol, same lifecycle hooks. You can add your own without forking Swidux.
+Everything that hangs off the dispatch cycle is a ``SwiduxPlugin``. Undo, killswitch, parental gate, paywall, analytics, and feature flags use the same protocol and lifecycle hooks. You can add your own without forking Swidux.
 
 Two structural patterns:
 
-- **Core plugins** (``PersistencePlugin``, ``UndoPlugin``) — action-agnostic. Doesn't know your action type. Couples only to state shape (`Equatable` for undo; ``EntityStore`` keypaths for persistence).
+- **Core plugins** (``UndoPlugin``) — action-agnostic. Doesn't know your action type. Couples only to state shape (`Equatable` for undo).
 - **Domain plugins** (`AnalyticsPlugin`, `FeatureFlagsPlugin`, `KillswitchPlugin`, `ParentalGatePlugin`, `PaywallPlugin`, your own) — owns a state slice and an action enum. Wires into your root types via keypath + action lifter + extractor.
 
 The decision rule: *does this need to know your action type?* If no, write a core plugin and use `willReduce` or `afterReduce`. If yes, write a domain plugin and use `reduce`.
@@ -53,20 +49,19 @@ The decision rule: *does this need to know your action type?* If no, write a cor
 
 Form inputs read from the store and dispatch on write. Use ``Store/binding(_:sending:)`` for the common case (read one property, dispatch one action), and fall back to `Binding(get:set:)` when the read is a transformation (optional unwraps, derived values) or the setter wraps the dispatch in animation or branching. Don't buffer mutable form state in `@State` and write back on a button.
 
-Why: every mutation flows through the reducer, which means undo/redo, persistence, and any plugin that watches the dispatch cycle sees every keystroke (subject to coalescing). If you stash state in `@State`, those plugins are blind to it.
+Why: every mutation flows through the reducer, which means undo/redo and any plugin that watches the dispatch cycle sees every keystroke (subject to coalescing). If you stash state in `@State`, those plugins are blind to it.
 
 The trade-off is more dispatches per keystroke. Coalescing — see ``UndoPlugin`` — collapses bursts of the same action into a single undo step.
 
 ## 8. Registration order matters at the boundaries
 
-``UndoPlugin`` snapshots in `willReduce`, so it must run *before* any plugin or reducer mutates state — register it first. ``PersistencePlugin`` drains changelogs in `afterReduce`, so it wants the post-mutation state — register it after undo. Domain plugins use only `reduce`, so their relative order rarely matters.
+``UndoPlugin`` snapshots in `willReduce`, so it must run *before* any plugin or reducer mutates state — register it first. Domain plugins use only `reduce` (and `afterReduce` for observers like analytics), so their relative order rarely matters.
 
 The recommended order:
 
 ```swift
 plugins.register(undoPlugin)         // 1. snapshots first
-plugins.register(persistencePlugin)  // 2. drains after reducer
-plugins.register(killswitchPlugin)   // 3. domain plugins
+plugins.register(killswitchPlugin)   // 2. domain plugins
 plugins.register(paywallPlugin)
 plugins.register(parentalGatePlugin)
 ```
@@ -75,16 +70,16 @@ plugins.register(parentalGatePlugin)
 
 Swidux is built for `swiftLanguageMode(.v6)` and assumes Swift 6 strict concurrency throughout. State must be `Sendable`. The macros mark generated code carefully. Effects use explicit isolation (`@Sendable`, `@MainActor`, `@concurrent`).
 
-This is friction at first — you'll get warnings about `Sendable` types. Honour them. The result is a state-management layer that composes safely with `async/await` and SwiftData without the surprise data races you get from pre-Swift 6 designs.
+This is friction at first — you'll get warnings about `Sendable` types. Honour them. The result is a state-management layer that composes safely with `async/await` without the surprise data races you get from pre-Swift 6 designs.
 
 ## 10. The store is opinionated; your app is not
 
-Swidux gives you a `Store`, a reducer protocol, a plugin protocol, and optional plugin modules (`SwiduxAnalytics`, `SwiduxFeatureFlags`, `SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`, `SwiduxPersistence`, `SwiduxCloudKitSync`). It does not give you:
+Swidux gives you a `Store`, a reducer protocol, a plugin protocol, and optional plugin modules (`SwiduxAnalytics`, `SwiduxFeatureFlags`, `SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`, `SwiduxDevPaywallUI`). It does not give you:
 
 - A dependency-injection container (write your own `AppEnvironment`).
 - A navigation library (use SwiftUI navigation).
 - A network layer (use `URLSession`, structured concurrency, or whatever you want).
-- An opinion on database (SwiftData, GRDB, SQLite, Core Data — register a `StateWriter` and Swidux doesn't care).
+- An opinion on database (`GRDB`, `SQLiteData`, SwiftData, files — put it in `AppEnvironment` and drive it with `Effect`s).
 
 The store owns one job: take an action, produce a new state, run effects. Everything else is yours.
 
@@ -97,8 +92,8 @@ Swidux services deliberately come in two shapes, chosen by who supplies the impl
   (Mixpanel, Amplitude, console), `FeatureFlagsService` (any JSON host).
   A protocol gives conformers a stable, documented contract.
 - **Struct of closures** — when the library owns the shape and apps only
-  configure or mock it: `KillswitchService`, `ParentalChallengeSource`,
-  `SyncPreflightService`. Closures make the built-in `.live`/`.mock`
+  configure or mock it: `KillswitchService`, `ParentalChallengeSource`.
+  Closures make the built-in `.live`/`.mock`
   factories and per-test overrides trivial without a conformance ceremony.
 
 The split is a signal, not an accident: if you find yourself conforming to a
@@ -109,11 +104,11 @@ replaced.
 
 - ❌ `await` or `try` inside a reducer — return an effect instead.
 - ❌ Hand-writing the observer class when you could use `@Swidux`.
-- ❌ Calling `db.save()` from inside a reducer — use ``StateWriter``.
+- ❌ Calling `db.save()` from inside a reducer — perform disk I/O in an `Effect`.
 - ❌ Mutating state from inside an effect — effects dispatch actions; the reducer mutates.
 - ❌ Owning the store with `@StateObject` — use `@State` (`Store` is `@Observable`, not `ObservableObject`).
 - ❌ Buffering form state in `@State` and committing on submit — bind to the store directly.
-- ❌ Registering ``PersistencePlugin`` before ``UndoPlugin`` — snapshot must precede mutation.
+- ❌ Registering ``UndoPlugin`` after a plugin that mutates state — snapshot must precede mutation.
 
 ## See Also
 

@@ -20,8 +20,6 @@ extension SwiduxMacro: PeerMacro {
 
         let unsupported = unsupportedStructDiagnostics(
             of: structDecl,
-            macro: "Swidux",
-            allowsFileScopedAccess: context.lexicalContext.isEmpty,
             lexicalContext: context.lexicalContext
         )
         guard unsupported.isEmpty else {
@@ -29,7 +27,7 @@ extension SwiduxMacro: PeerMacro {
             return []
         }
 
-        diagnoseSkippedStoredProperties(of: structDecl, includesLetBindings: false, in: context)
+        diagnoseSkippedStoredProperties(of: structDecl, in: context)
         let properties = classifyProperties(of: structDecl)
 
         // Driven off the classified properties, not every member, so the
@@ -38,7 +36,6 @@ extension SwiduxMacro: PeerMacro {
             of: structDecl,
             in: properties.map(\.typeSyntax),
             defaultValues: properties.compactMap(\.defaultValue),
-            generatedDeclaration: "observer class",
             in: context
         )
 
@@ -90,8 +87,6 @@ extension SwiduxMacro: ExtensionMacro {
         guard let structDecl = declaration.as(StructDeclSyntax.self),
             unsupportedStructDiagnostics(
                 of: structDecl,
-                macro: "Swidux",
-                allowsFileScopedAccess: context.lexicalContext.isEmpty,
                 lexicalContext: context.lexicalContext
             ).isEmpty
         else {

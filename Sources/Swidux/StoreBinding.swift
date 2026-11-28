@@ -25,7 +25,7 @@ extension Store {
     /// This preserves per-property observation: SwiftUI only invalidates the
     /// view when the read property actually changes.
     ///
-    /// For transformed reads (optional unwraps, `EntityStore` lookups,
+    /// For transformed reads (optional unwraps, dictionary lookups,
     /// negated booleans) or setters that need extra work (animation, branching),
     /// fall back to `Binding(get:set:)`.
     ///

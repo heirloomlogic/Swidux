@@ -18,8 +18,6 @@ let package = Package(
         .library(name: "SwiduxParentalGate", targets: ["SwiduxParentalGate"]),
         .library(name: "SwiduxPaywall", targets: ["SwiduxPaywall"]),
         .library(name: "SwiduxDevPaywallUI", targets: ["SwiduxDevPaywallUI"]),
-        .library(name: "SwiduxPersistence", targets: ["SwiduxPersistence"]),
-        .library(name: "SwiduxCloudKitSync", targets: ["SwiduxCloudKitSync"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax", "600.0.0"..<"700.0.0")
@@ -41,8 +39,6 @@ let package = Package(
         .target(name: "SwiduxParentalGate", dependencies: ["Swidux"]),
         .target(name: "SwiduxPaywall", dependencies: ["Swidux"]),
         .target(name: "SwiduxDevPaywallUI", dependencies: ["SwiduxPaywall"]),
-        .target(name: "SwiduxPersistence", dependencies: ["Swidux", "SwiduxMacros"]),
-        .target(name: "SwiduxCloudKitSync", dependencies: ["SwiduxPersistence"]),
         .testTarget(name: "SwiduxTests", dependencies: ["Swidux"]),
         .testTarget(
             name: "SwiduxMacroAccessTests",
@@ -63,11 +59,6 @@ let package = Package(
         .testTarget(
             name: "SwiduxDevPaywallUITests",
             dependencies: ["SwiduxPaywall", "SwiduxDevPaywallUI"]
-        ),
-        .testTarget(name: "SwiduxPersistenceTests", dependencies: ["Swidux", "SwiduxPersistence"]),
-        .testTarget(
-            name: "SwiduxCloudKitSyncTests",
-            dependencies: ["Swidux", "SwiduxPersistence", "SwiduxCloudKitSync"]
         ),
     ]
 )

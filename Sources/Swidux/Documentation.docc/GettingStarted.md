@@ -1,6 +1,6 @@
 # Getting Started with Swidux
 
-Add Swidux to your project and wire up unidirectional data flow with automatic persistence.
+Add Swidux to your project and wire up unidirectional data flow.
 
 ## Overview
 
@@ -8,13 +8,13 @@ This guide walks through the four steps to integrate Swidux: add the package, de
 
 ## Add the Package
 
-**Xcode:** File > Add Package Dependencies, paste `https://github.com/heirloomlogic/Swidux`, set **Up to Next Major** from `1.0.0`.
+**Xcode:** File > Add Package Dependencies, paste `https://github.com/heirloomlogic/Swidux`, set **Up to Next Major** from `2.0.0`.
 
 **Package.swift:**
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/heirloomlogic/Swidux", from: "1.0.0"),
+    .package(url: "https://github.com/heirloomlogic/Swidux", from: "2.0.0"),
 ]
 ```
 
@@ -29,8 +29,8 @@ import Foundation
 
 @Swidux
 struct AppState: Equatable, Sendable {
-    var items: EntityStore<Item> = .init()
-    var tags: EntityStore<Tag> = .init()
+    var items: [Item] = []
+    var tags: [Tag] = []
     @Slice var ui: UIState = .init()
 }
 ```
@@ -86,7 +86,9 @@ struct ItemReducer: SwiduxReducer {
     func reduce(state: inout AppState, action: ItemAction, environment: AppEnvironment) -> Effect? {
         switch action {
         case .increment(let id):
-            state.items.modify(id) { $0.count += 1 }
+            if let i = state.items.firstIndex(where: { $0.id == id }) {
+                state.items[i].count += 1
+            }
         }
         return nil
     }
@@ -105,17 +107,8 @@ extension Store where State == AppState, Action == AppAction {
         let reducer = AppReducer()
         let environment = AppEnvironment.live()
 
-        let persistencePlugin = PersistencePlugin<AppState, AppAction>(
-            writers: [
-                StateWriter(keyPath: \.items) { writes, deletes in
-                    for item in writes { try await db.upsert(item) }
-                    for id in deletes  { try await db.delete(id: id) }
-                },
-            ]
-        )
-
         let plugins = PluginHost<AppState, AppAction>()
-        plugins.register(persistencePlugin)
+        // Register UndoPlugin and any domain plugins here.
 
         return Store(
             initialState: AppState(),
@@ -128,8 +121,6 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-Registering `persistencePlugin` on `plugins` is all the wiring it needs — `Store` finds it there for `store.mutate { … }` and undo/redo, the two paths that drain outside the plugin lifecycle, so you don't have to name it a second time as `persistencePlugin:`. That parameter still exists, for draining through a plugin you deliberately didn't register.
-
 `Store` handles the snapshot pattern internally — packing the observer tree into a struct, running the reducer, then unpacking only changed properties back. Views access state through `@dynamicMemberLookup`, which forwards to the generated observer class tree.
 
 ## Wire Views
@@ -141,7 +132,7 @@ struct ItemListView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        List(store.items.values) { item in
+        List(store.items) { item in
             Text(item.name)
         }
         .toolbar {
@@ -171,7 +162,7 @@ struct MyApp: App {
 
 ## Next Steps
 
-- <doc:EntityStoreGuide> — Learn the full ``EntityStore`` API
-- <doc:PersistenceMiddlewareGuide> — Configure persistence writers
+- <doc:HowToAddPersistence> — Persist domain data with your own database and `Effect`s
+- <doc:MacrosReference> — Learn `@Swidux` and `@Slice`
 - <doc:ArchitectureGuide> — Understand the snapshot pattern and performance considerations
 - `SwiduxObservable` — Hand-write observation bridging for advanced cases

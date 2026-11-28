@@ -23,7 +23,7 @@ struct CounterRow: View {
     let counterID: UUID
 
     var body: some View {
-        if let counter = store.counters[counterID] {
+        if let counter = store.counters.first(where: { $0.id == counterID }) {
             let celebrate = store.featureFlags.isEnabled(.showCelebrationEmoji)
             let buttonVariant = store.featureFlags.variant(of: .counterButtonStyle)
 

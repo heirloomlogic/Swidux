@@ -17,12 +17,11 @@
 /// plugins.willReduce(state:action:)   // undo snapshots here
 /// appReducer.reduce(state:action:...) // core business logic
 /// plugins.reduce(state:action:)       // plugin action handling
-/// plugins.afterReduce(state:action:)  // persistence drains here
+/// plugins.afterReduce(state:action:)  // post-reduce observation
 /// ```
 ///
 /// ## Built-in Plugins
 ///
-/// - ``PersistencePlugin``: Debounced persistence via `afterReduce` + `flush`.
 /// - ``UndoPlugin``: Snapshot-based undo/redo via `willReduce`.
 ///
 /// ## Creating a Plugin

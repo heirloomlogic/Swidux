@@ -19,13 +19,19 @@ struct TestReducer: SwiduxReducer {
     ) -> Effect<TestAction>? {
         switch action {
         case .insert(let entity):
-            state.items[entity.id] = entity
+            if let index = state.items.firstIndex(where: { $0.id == entity.id }) {
+                state.items[index] = entity
+            } else {
+                state.items.append(entity)
+            }
 
         case .delete(let id):
-            state.items[id] = nil
+            state.items.removeAll { $0.id == id }
 
         case .rename(let id, let newName):
-            state.items.modify(id) { $0.name = newName }
+            if let index = state.items.firstIndex(where: { $0.id == id }) {
+                state.items[index].name = newName
+            }
 
         case .noOp:
             break
@@ -56,7 +62,7 @@ struct SwiduxReducerTests {
 
         let effect = reducer.reduce(state: &state, action: .insert(entity), environment: TestEnvironment())
 
-        #expect(state.items[entity.id]?.name == "Hello")
+        #expect(state.items.first { $0.id == entity.id }?.name == "Hello")
         #expect(effect != nil)
 
         // Execute the effect and verify the dispatched action
@@ -72,11 +78,11 @@ struct SwiduxReducerTests {
         let reducer = TestReducer()
         let entity = TestEntity(name: "Doomed")
         var state = TestState()
-        state.items = EntityStore([entity])
+        state.items = [entity]
 
         let effect = reducer.reduce(state: &state, action: .delete(entity.id), environment: TestEnvironment())
 
-        #expect(state.items[entity.id] == nil)
+        #expect(!state.items.contains { $0.id == entity.id })
         #expect(effect == nil)
     }
 
@@ -85,7 +91,7 @@ struct SwiduxReducerTests {
         let reducer = TestReducer()
         let entity = TestEntity(name: "Old")
         var state = TestState()
-        state.items = EntityStore([entity])
+        state.items = [entity]
 
         let effect = reducer.reduce(
             state: &state,
@@ -93,7 +99,7 @@ struct SwiduxReducerTests {
             environment: TestEnvironment()
         )
 
-        #expect(state.items[entity.id]?.name == "New")
+        #expect(state.items.first { $0.id == entity.id }?.name == "New")
         #expect(effect == nil)
     }
 

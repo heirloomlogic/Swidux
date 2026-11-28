@@ -187,7 +187,6 @@ extension AnalyticsPlugin where RootState == AppState, RootAction == AppAction {
     ) -> AppAnalytics {
         AnalyticsPlugin(
             state: \.analytics,
-            action: AppAction.analytics,
             extractAction: { if case .analytics(let a) = $0 { return a }; return nil },
             service: service,
             mapper: mapper,        // Step 4
@@ -199,7 +198,7 @@ extension AnalyticsPlugin where RootState == AppState, RootAction == AppAction {
 extension Store where State == AppState, Action == AppAction {
     static func configured(analytics: AppAnalytics = .configured()) -> AppStore {
         let plugins = PluginHost<AppState, AppAction>()
-        // … register persistence and other plugins first
+        // … register undo and other plugins first
         plugins.register(analytics)
         return Store(initialState: AppState(), reducer: { … }, plugins: plugins)
     }
@@ -259,7 +258,6 @@ If your provider has a consent API, wire it through `onConsentChange` when you b
 ```swift
 AnalyticsPlugin(
     state: \.analytics,
-    action: AppAction.analytics,
     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
     service: mixpanel,
     onConsentChange: { optedOut in
@@ -360,7 +358,6 @@ import Testing
 let service = RecordingAnalyticsService()
 let plugin = AnalyticsPlugin(
     state: \.analytics,
-    action: AppAction.analytics,
     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
     service: service,
     onConsentChange: { await service.setOptedOut($0) }

@@ -17,7 +17,7 @@
 /// ```swift
 /// @Swidux
 /// nonisolated struct AppState: Equatable, Sendable {
-///     var counters: EntityStore<Counter> = .init()
+///     var counters: [Counter] = []
 ///     @Slice var ui: UIState = .init()
 /// }
 /// ```
@@ -47,8 +47,8 @@ public protocol SwiduxObservable: Equatable, Sendable {
     /// that actually changed.
     static func apply(_ snapshot: Self, to observer: Observer)
 
-    /// Restore: mutates `current` using `EntityStore.restore(from:)` for
-    /// change-tracked collections. Called during undo/redo before `apply()`.
+    /// Restore: applies `snapshot` onto `current`, honoring `restoresOnUndo` on
+    /// nested `SwiduxObservable` properties. Called during undo/redo before `apply()`.
     static func applyRestore(from snapshot: Self, to current: inout Self)
 
     /// Whether undo/redo restores a value of this type from its snapshot.

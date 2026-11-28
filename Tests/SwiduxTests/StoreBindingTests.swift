@@ -26,19 +26,19 @@ private final class TrackingFlag: Sendable {
 /// Two-property state so we can verify per-property observation: changing
 /// `extras` must not invalidate observation of `items`.
 private struct BindingTestState: Sendable, Equatable {
-    var items: EntityStore<TestEntity> = EntityStore()
-    var extras: EntityStore<TestEntity> = EntityStore()
+    var items: [TestEntity] = []
+    var extras: [TestEntity] = []
 }
 
 @Observable
 @MainActor
 private final class BindingTestStateObserver {
-    var items: EntityStore<TestEntity>
-    var extras: EntityStore<TestEntity>
+    var items: [TestEntity]
+    var extras: [TestEntity]
 
     init(
-        items: EntityStore<TestEntity> = EntityStore(),
-        extras: EntityStore<TestEntity> = EntityStore()
+        items: [TestEntity] = [],
+        extras: [TestEntity] = []
     ) {
         self.items = items
         self.extras = extras
@@ -67,14 +67,14 @@ extension BindingTestState: SwiduxObservable {
 
     @MainActor
     static func applyRestore(from snapshot: BindingTestState, to current: inout BindingTestState) {
-        current.items.restore(from: snapshot.items)
-        current.extras.restore(from: snapshot.extras)
+        current.items = snapshot.items
+        current.extras = snapshot.extras
     }
 }
 
 private enum BindingTestAction: Sendable, Equatable {
-    case replaceItems(EntityStore<TestEntity>)
-    case replaceExtras(EntityStore<TestEntity>)
+    case replaceItems([TestEntity])
+    case replaceExtras([TestEntity])
 }
 
 private func bindingTestReducer(
@@ -103,11 +103,11 @@ struct StoreBindingTests {
         )
 
         let entity = TestEntity(name: "Initial")
-        store.send(.replaceItems(EntityStore([entity])))
+        store.send(.replaceItems([entity]))
 
         let binding = store.binding(\.items) { .replaceItems($0) }
 
-        #expect(binding.wrappedValue[entity.id]?.name == "Initial")
+        #expect(binding.wrappedValue.first { $0.id == entity.id }?.name == "Initial")
     }
 
     @Test("set dispatches the constructed action")
@@ -121,9 +121,9 @@ struct StoreBindingTests {
         let binding = store.binding(\.items) { .replaceItems($0) }
 
         let entity = TestEntity(name: "FromBinding")
-        binding.wrappedValue = EntityStore([entity])
+        binding.wrappedValue = [entity]
 
-        #expect(store.items[entity.id]?.name == "FromBinding")
+        #expect(store.items.first { $0.id == entity.id }?.name == "FromBinding")
     }
 
     @Test("get sees updates after subsequent dispatches")
@@ -137,11 +137,11 @@ struct StoreBindingTests {
         let binding = store.binding(\.items) { .replaceItems($0) }
 
         let first = TestEntity(name: "First")
-        store.send(.replaceItems(EntityStore([first])))
+        store.send(.replaceItems([first]))
         #expect(binding.wrappedValue.count == 1)
 
         let second = TestEntity(name: "Second")
-        store.send(.replaceItems(EntityStore([first, second])))
+        store.send(.replaceItems([first, second]))
         #expect(binding.wrappedValue.count == 2)
     }
 
@@ -163,7 +163,7 @@ struct StoreBindingTests {
         }
 
         let entity = TestEntity(name: "Tracked")
-        store.send(.replaceItems(EntityStore([entity])))
+        store.send(.replaceItems([entity]))
 
         // Observation callbacks fire asynchronously on the next runloop tick.
         await Task.yield()
@@ -189,7 +189,7 @@ struct StoreBindingTests {
 
         // Mutate the *other* property. Per-property observation means the
         // tracker registered for `items` should NOT fire.
-        store.send(.replaceExtras(EntityStore([TestEntity(name: "Unrelated")])))
+        store.send(.replaceExtras([TestEntity(name: "Unrelated")]))
 
         await Task.yield()
         #expect(!trackingFired.fired)

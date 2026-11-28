@@ -80,7 +80,7 @@ import SwiduxKillswitch
 
 extension Store where State == AppState, Action == AppAction {
     static func configured(environment: AppEnvironment = .live()) -> AppStore {
-        // ... existing reducer / undo / persistence setup
+        // ... existing reducer / undo setup
 
         let killswitchPlugin = KillswitchPlugin<AppState, AppAction>(
             state: \.killswitch,
@@ -99,7 +99,6 @@ extension Store where State == AppState, Action == AppAction {
 
         let plugins = PluginHost<AppState, AppAction>()
         plugins.register(undoPlugin)
-        plugins.register(persistencePlugin)
         plugins.register(killswitchPlugin)
 
         return Store(

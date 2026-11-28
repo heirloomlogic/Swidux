@@ -21,16 +21,20 @@ struct CounterReducer: SwiduxReducer {
             let cap = state.featureFlags.value(of: .maxCounters)
             guard state.counters.count < cap else { break }
             let counter = Counter(name: "Counter \(state.counters.count + 1)")
-            state.counters[counter.id] = counter
+            state.counters.append(counter)
 
         case .remove(let id):
-            state.counters[id] = nil
+            state.counters.removeAll { $0.id == id }
 
         case .increment(let id):
-            state.counters.modify(id) { $0.count += 1 }
+            if let i = state.counters.firstIndex(where: { $0.id == id }) {
+                state.counters[i].count += 1
+            }
 
         case .decrement(let id):
-            state.counters.modify(id) { $0.count = max(0, $0.count - 1) }
+            if let i = state.counters.firstIndex(where: { $0.id == id }) {
+                state.counters[i].count = max(0, state.counters[i].count - 1)
+            }
 
         case .incrementAsync(let id):
             // Capture the user-tunable delay by value: the slider position at
@@ -43,7 +47,9 @@ struct CounterReducer: SwiduxReducer {
             }
 
         case .setName(let id, let name):
-            state.counters.modify(id) { $0.name = name }
+            if let i = state.counters.firstIndex(where: { $0.id == id }) {
+                state.counters[i].name = name
+            }
         }
 
         return nil

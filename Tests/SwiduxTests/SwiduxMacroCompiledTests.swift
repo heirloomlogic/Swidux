@@ -15,15 +15,16 @@ import Testing
 
 // MARK: - Fixtures
 
-typealias RestoreProbeItems = EntityStore<TestEntity>
+typealias AliasedPinnedState = PinnedState
 
-/// The same `EntityStore` spelled three ways. Only the resolved type may decide
-/// how undo restores it: an alias or a module qualifier is still an entity store.
+/// The same opted-out `SwiduxObservable` type spelled with and without an alias.
+/// Only the resolved type may decide how undo restores it.
 @Swidux
 nonisolated struct RestoreSpellingState: Equatable, Sendable {
-    var direct: EntityStore<TestEntity> = .init()
-    var aliased: RestoreProbeItems = .init()
-    var qualified: Swidux.EntityStore<TestEntity> = .init()
+    var direct: PinnedState = .init()
+    var aliased: AliasedPinnedState = .init()
+    var aliasedOptional: AliasedPinnedState? = nil
+    var aliasedArray: [AliasedPinnedState] = []
 }
 
 /// A stored property with an observer is still stored, and must survive a pack.
@@ -154,32 +155,27 @@ struct Clamped: Equatable, Sendable {
 @Suite("@Swidux compiled expansion")
 @MainActor
 struct SwiduxMacroCompiledTests {
-    /// A store populated with `entity` whose change set has already been drained,
-    /// as every snapshot's is by the time undo hands it back.
-    private func drainedStore(holding entity: TestEntity) -> EntityStore<TestEntity> {
-        var store = EntityStore<TestEntity>()
-        store[entity.id] = entity
-        store.resetChanges()
-        return store
-    }
-
-    @Test("applyRestore records an EntityStore's changes however its type is spelled")
-    func entityStoreRestoreIgnoresSpelling() {
-        let item = TestEntity(name: "a")
+    @Test("applyRestore honors restoresOnUndo however the type is spelled")
+    func observableRestoreIgnoresSpelling() {
         let snapshot = RestoreSpellingState(
-            direct: drainedStore(holding: item),
-            aliased: drainedStore(holding: item),
-            qualified: drainedStore(holding: item)
+            direct: .init(value: 1),
+            aliased: .init(value: 1),
+            aliasedOptional: .init(value: 1),
+            aliasedArray: [.init(value: 1)]
         )
-        var current = RestoreSpellingState()
+        var current = RestoreSpellingState(
+            direct: .init(value: 2),
+            aliased: .init(value: 2),
+            aliasedOptional: .init(value: 2),
+            aliasedArray: [.init(value: 2)]
+        )
 
         RestoreSpellingState.applyRestore(from: snapshot, to: &current)
 
-        // A plain assignment would adopt the snapshot's drained change set, so
-        // the restored row would never reach the persistence plugin.
-        #expect(current.direct.changes.upserts == [item.id])
-        #expect(current.aliased.changes.upserts == [item.id])
-        #expect(current.qualified.changes.upserts == [item.id])
+        #expect(current.direct.value == 2)
+        #expect(current.aliased.value == 2)
+        #expect(current.aliasedOptional?.value == 2)
+        #expect(current.aliasedArray == [.init(value: 2)])
     }
 
     @Test("applyRestore keeps a type that opts out, @Slice or not, and restores the rest")

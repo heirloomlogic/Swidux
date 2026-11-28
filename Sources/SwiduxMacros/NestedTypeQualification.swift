@@ -5,11 +5,10 @@ import SwiftSyntaxMacros
 /// Diagnoses properties typed with one of the struct's *own* nested types spelled
 /// by their bare name, and default values that name one of them or `Self`.
 ///
-/// Both `@Swidux` and `@Persisted` are peer macros: the observer class and the
-/// `@Model` shadow class are emitted alongside the annotated struct, outside its
-/// body, with each property's type annotation — and, where the peer needs it, its
-/// default value — copied verbatim. A nested name resolves inside the struct body
-/// but not out there, and `Self` there means the peer class, so the compiler
+/// `@Swidux` is a peer macro: the observer class is emitted alongside the
+/// annotated struct, outside its body, with each property's type annotation and
+/// default value copied verbatim. A nested name resolves inside the struct body
+/// but not out there, and `Self` there means the observer class, so the compiler
 /// reports it against the macro expansion buffer rather than the property the
 /// author wrote. Naming the fix here is the whole point — the failure is
 /// otherwise a scavenger hunt through generated source.
@@ -17,7 +16,6 @@ func diagnoseUnqualifiedNestedTypes(
     of structDecl: StructDeclSyntax,
     in propertyTypes: [TypeSyntax],
     defaultValues: [ExprSyntax] = [],
-    generatedDeclaration: String,
     in context: some MacroExpansionContext
 ) {
     let structName = structDecl.name.text
@@ -35,8 +33,7 @@ func diagnoseUnqualifiedNestedTypes(
                 node: reference.node,
                 message: SwiduxDiagnostic.unqualifiedNestedType(
                     name: reference.name,
-                    enclosing: structName,
-                    generatedDeclaration: generatedDeclaration
+                    enclosing: structName
                 )
             ))
     }
@@ -45,8 +42,7 @@ func diagnoseUnqualifiedNestedTypes(
             Diagnostic(
                 node: reference,
                 message: SwiduxDiagnostic.selfInDefaultValue(
-                    enclosing: structName,
-                    generatedDeclaration: generatedDeclaration
+                    enclosing: structName
                 )
             ))
     }

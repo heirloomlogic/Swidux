@@ -35,7 +35,6 @@ struct AnalyticsPluginTests {
     ) -> AnalyticsPlugin<TestState, TestAction> {
         AnalyticsPlugin(
             state: \.analytics,
-            action: TestAction.analytics,
             extractAction: {
                 if case .analytics(let a) = $0 { return a }
                 return nil

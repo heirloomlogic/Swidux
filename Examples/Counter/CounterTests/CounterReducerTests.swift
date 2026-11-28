@@ -10,14 +10,14 @@ struct CounterReducerTests {
 
     // MARK: - Pure State Mutations
 
-    @Test("add inserts a new counter into the EntityStore")
+    @Test("add appends a new counter")
     func add() {
         var state = AppState()
         _ = reducer.reduce(state: &state, action: .add, environment: env)
 
         #expect(state.counters.count == 1)
-        #expect(state.counters.values.first?.count == 0)
-        #expect(state.counters.values.first?.name == "Counter 1")
+        #expect(state.counters.first?.count == 0)
+        #expect(state.counters.first?.name == "Counter 1")
     }
 
     @Test("add generates sequential names")
@@ -26,7 +26,7 @@ struct CounterReducerTests {
         _ = reducer.reduce(state: &state, action: .add, environment: env)
         _ = reducer.reduce(state: &state, action: .add, environment: env)
 
-        let names = state.counters.values.map(\.name)
+        let names = state.counters.map(\.name)
         #expect(names == ["Counter 1", "Counter 2"])
     }
 
@@ -44,11 +44,11 @@ struct CounterReducerTests {
         #expect(state.counters.count == 3)
     }
 
-    @Test("remove deletes the counter from the EntityStore")
+    @Test("remove deletes the counter")
     func remove() {
         var state = AppState()
         let counter = Counter(name: "Doomed")
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
         _ = reducer.reduce(state: &state, action: .remove(counter.id), environment: env)
 
@@ -59,33 +59,33 @@ struct CounterReducerTests {
     func increment() {
         var state = AppState()
         let counter = Counter(name: "Test", count: 5)
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
         _ = reducer.reduce(state: &state, action: .increment(counter.id), environment: env)
 
-        #expect(state.counters[counter.id]?.count == 6)
+        #expect(state.counters.first { $0.id == counter.id }?.count == 6)
     }
 
     @Test("decrement subtracts 1 but floors at zero")
     func decrement() {
         var state = AppState()
         let counter = Counter(name: "Test", count: 0)
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
         _ = reducer.reduce(state: &state, action: .decrement(counter.id), environment: env)
 
-        #expect(state.counters[counter.id]?.count == 0)
+        #expect(state.counters.first { $0.id == counter.id }?.count == 0)
     }
 
-    @Test("setName updates the counter name via modify")
+    @Test("setName updates the counter name")
     func setName() {
         var state = AppState()
         let counter = Counter(name: "Old")
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
         _ = reducer.reduce(state: &state, action: .setName(counter.id, "New"), environment: env)
 
-        #expect(state.counters[counter.id]?.name == "New")
+        #expect(state.counters.first { $0.id == counter.id }?.name == "New")
     }
 
     // MARK: - Effect Returns
@@ -94,7 +94,7 @@ struct CounterReducerTests {
     func syncActionsReturnNil() {
         var state = AppState()
         let counter = Counter()
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
         #expect(reducer.reduce(state: &state, action: .add, environment: env) == nil)
         #expect(reducer.reduce(state: &state, action: .increment(counter.id), environment: env) == nil)
@@ -107,7 +107,7 @@ struct CounterReducerTests {
     func incrementAsyncReturnsEffect() {
         var state = AppState()
         let counter = Counter()
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
         let effect = reducer.reduce(state: &state, action: .incrementAsync(counter.id), environment: env)
 
@@ -120,9 +120,11 @@ struct CounterReducerTests {
     func incrementAsyncDispatchesIncrement() async throws {
         var state = AppState()
         let counter = Counter()
-        state.counters[counter.id] = counter
+        state.counters.append(counter)
 
-        let effect = reducer.reduce(state: &state, action: .incrementAsync(counter.id), environment: env)!
+        let effect = try #require(
+            reducer.reduce(state: &state, action: .incrementAsync(counter.id), environment: env)
+        )
 
         // Execute the effect with a capturing send function
         var dispatched: [AppAction] = []
