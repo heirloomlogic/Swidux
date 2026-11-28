@@ -67,7 +67,7 @@ The plugin is a `final class` (not a struct) because it queues service calls off
 
 ```swift
 public struct AnalyticsState: Sendable, Equatable {
-    public var isOptedOut: Bool
+    public internal(set) var isOptedOut: Bool
     public var currentScreen: String?
     public internal(set) var lastIdentifiedUserID: String?
 
@@ -75,7 +75,7 @@ public struct AnalyticsState: Sendable, Equatable {
 }
 ```
 
-- `isOptedOut` — App-controlled privacy flag. While `true`, mapper events are dropped, explicit `track`/`identify`/`alias` actions become no-ops, and auto-identify is paused.
+- `isOptedOut` — Privacy flag owned by the plugin (read-only from outside the module; seed at launch via `init(isOptedOut:)` and change via `.setOptedOut(_:)` so the consent hook, queue purge, and `service.reset()` always run). While `true`, mapper events are dropped, explicit `track`/`identify`/`alias` actions become no-ops, and auto-identify is paused.
 - `currentScreen` — The most recent screen recorded via `.screenView(_:)`, auto-attached as the `screen` property on subsequent tracked events.
 - `lastIdentifiedUserID` — Set by the plugin (read-only from outside the module). Used to detect identity transitions.
 

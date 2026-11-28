@@ -44,7 +44,9 @@ struct AnalyticsSliceWiringTests {
 
         #expect(packed == original)
         // Spelled out, because `internal(set)` bookkeeping resetting to its default is
-        // the specific failure that would make the plugin re-fire `identify` forever.
+        // the specific failure that would make the plugin re-fire `identify` forever
+        // or drop persisted opt-out consent.
+        #expect(packed.analytics.isOptedOut == true)
         #expect(packed.analytics.lastIdentifiedUserID == "u-42")
         #expect(packed.analytics.lastIdentifiedProperties == ["plan": .string("pro")])
     }

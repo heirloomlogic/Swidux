@@ -17,7 +17,12 @@ public nonisolated struct AnalyticsState: Sendable, Equatable {
     /// `true` when the user has opted out of analytics. Mapper events are
     /// dropped, explicit `track`/`identify`/`alias` actions become no-ops,
     /// and auto-identify is paused while opted out.
-    public var isOptedOut: Bool = false
+    ///
+    /// `internal(set)` prevents host reducers from flipping consent directly
+    /// and bypassing ``AnalyticsAction/setOptedOut(_:)``'s consent hook, queue
+    /// purge, and `service.reset()`. Seed the initial value through
+    /// ``init(isOptedOut:currentScreen:)`` at launch.
+    public internal(set) var isOptedOut: Bool = false
 
     /// The most recent screen recorded via ``AnalyticsAction/screenView(_:properties:)``,
     /// auto-attached as the `screen` property on subsequent tracked events
