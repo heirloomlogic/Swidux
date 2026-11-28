@@ -73,6 +73,58 @@ func memberAccessPrefix(structAccess: String?, member: AccessLevel?) -> String {
     }
 }
 
+/// The narrowest effective file-scope visibility imposed by enclosing containers
+/// in `lexicalContext` (innermost first), or `nil` when no container restricts
+/// visibility below `public`.
+func enclosingContainerAccessCap(in lexicalContext: [Syntax]) -> AccessLevel? {
+    let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
+    guard !containers.isEmpty else { return nil }
+    var cap: AccessLevel = .public
+    for (index, container) in containers.enumerated() {
+        let isOutermost = index == containers.count - 1
+        if container.is(ExtensionDeclSyntax.self) {
+            guard let explicit = AccessLevel(container.modifiers) else {
+                // An unmarked `extension Outer` sets the default for unmarked
+                // members to `internal`, not a ceiling on explicit `public` ones.
+                continue
+            }
+            let effective: AccessLevel = (isOutermost && explicit == .private) ? .fileprivate : explicit
+            cap = min(cap, effective)
+            continue
+        }
+        let declared = AccessLevel(container.modifiers) ?? .internal
+        let effective: AccessLevel = (isOutermost && declared == .private) ? .fileprivate : declared
+        cap = min(cap, effective)
+    }
+    return cap
+}
+
+/// The access keyword for peer and conformance declarations generated for
+/// `structDecl`, capped at the narrowest enclosing container's effective
+/// file-scope visibility (`fileprivate` for top-level `private`/`fileprivate`
+/// containers).
+func peerAccessLevel(of structDecl: StructDeclSyntax, in lexicalContext: [Syntax]) -> String? {
+    let declared = AccessLevel(structDecl.modifiers)
+    let structEffective: AccessLevel =
+        switch declared {
+        case .private: .fileprivate
+        case nil: .internal
+        case let level?: level
+        }
+    let containerCap = enclosingContainerAccessCap(in: lexicalContext) ?? .public
+    let resolved = min(structEffective, containerCap)
+    switch resolved {
+    case .private, .fileprivate:
+        return "fileprivate"
+    case .internal:
+        return declared == .internal && containerCap >= .internal ? "internal" : nil
+    case .package:
+        return "package"
+    case .public:
+        return "public"
+    }
+}
+
 /// The generated memberwise initializer cannot be wider than its narrowest parameter property.
 func initializerAccessPrefix(structAccess: String?, members: [AccessLevel?]) -> String {
     guard let narrowest = members.map({ $0 ?? .internal }).min() else {

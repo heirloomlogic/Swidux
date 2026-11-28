@@ -91,6 +91,75 @@ struct SimulatedPaywallServiceTests {
         }
         #expect(elapsed >= .milliseconds(80))
     }
+
+    @Test("read-only getters reflect current simulation settings")
+    func simulationGettersReflectUpdates() async {
+        let service = SimulatedPaywallService()
+        #expect(await service.restoreShouldFail == false)
+        #expect(await service.refreshShouldFail == false)
+        #expect(await service.artificialDelay == .zero)
+
+        await service.setRestoreShouldFail(true)
+        await service.setRefreshShouldFail(true)
+        await service.setArtificialDelay(.milliseconds(250))
+
+        #expect(await service.restoreShouldFail == true)
+        #expect(await service.refreshShouldFail == true)
+        #expect(await service.artificialDelay == .milliseconds(250))
+    }
+
+    @Test("setPro and setPermanentLicense mutate single bits atomically without clobbering")
+    func atomicBitMutatorsPreserveSiblingBit() async throws {
+        let service = SimulatedPaywallService()
+
+        async let pro: Void = service.setPro(true)
+        async let license: Void = service.setPermanentLicense(true)
+        _ = await (pro, license)
+
+        #expect(try await service.customerInfo() == EntitlementSnapshot(isPro: true, hasPermanentLicense: true))
+
+        await service.setPro(false)
+        #expect(try await service.customerInfo() == EntitlementSnapshot(isPro: false, hasPermanentLicense: true))
+
+        await service.setPermanentLicense(false)
+        #expect(try await service.customerInfo() == EntitlementSnapshot())
+    }
+
+    @Test("SimulatedPaywallError provides human-readable LocalizedError descriptions")
+    func simulatedErrorsProvideDescriptions() {
+        #expect(SimulatedPaywallError.restoreFailed.errorDescription == "Simulated restore failure.")
+        #expect(SimulatedPaywallError.refreshFailed.errorDescription == "Simulated refresh failure.")
+        #expect(SimulatedPaywallError.restoreFailed.localizedDescription == "Simulated restore failure.")
+        #expect(SimulatedPaywallError.refreshFailed.localizedDescription == "Simulated refresh failure.")
+    }
+
+    @Test("cancelling stream immediately before registration does not break subsequent streams")
+    func immediateStreamCancellationDoesNotLeak() async throws {
+        let service = SimulatedPaywallService()
+
+        // Create and drop streams immediately before registration runs on the actor.
+        for _ in 0..<20 {
+            _ = service.customerInfoStream()
+        }
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        #expect(await iterator.next() == EntitlementSnapshot())
+
+        await service.grantPro()
+        #expect(await iterator.next() == EntitlementSnapshot(isPro: true))
+    }
+
+    @Test("deinit finishes active customerInfoStream subscribers")
+    func deinitFinishesStreams() async throws {
+        var service: SimulatedPaywallService? = SimulatedPaywallService(isPro: true)
+        let stream = try #require(service?.customerInfoStream())
+        var iterator = stream.makeAsyncIterator()
+        #expect(await iterator.next() == EntitlementSnapshot(isPro: true))
+
+        service = nil
+        let next = await iterator.next()
+        #expect(next == nil)
+    }
 }
 
 @Suite("SimulatedPaywallService + PaywallPlugin integration")

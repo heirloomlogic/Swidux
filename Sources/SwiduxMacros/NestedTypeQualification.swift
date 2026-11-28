@@ -62,11 +62,11 @@ private func nestedTypeNames(of structDecl: StructDeclSyntax) -> Set<String> {
     Set(
         structDecl.memberBlock.members.compactMap { member -> String? in
             switch member.decl.as(DeclSyntaxEnum.self) {
-            case .structDecl(let decl): return decl.name.text
-            case .enumDecl(let decl): return decl.name.text
-            case .classDecl(let decl): return decl.name.text
-            case .actorDecl(let decl): return decl.name.text
-            case .typeAliasDecl(let decl): return decl.name.text
+            case .structDecl(let decl): return unquotedIdentifier(decl.name.text)
+            case .enumDecl(let decl): return unquotedIdentifier(decl.name.text)
+            case .classDecl(let decl): return unquotedIdentifier(decl.name.text)
+            case .actorDecl(let decl): return unquotedIdentifier(decl.name.text)
+            case .typeAliasDecl(let decl): return unquotedIdentifier(decl.name.text)
             default: return nil
             }
         })
@@ -113,8 +113,11 @@ private final class UnqualifiedNestedTypeFinder: SyntaxVisitor {
     private func record(_ name: TokenSyntax, at node: Syntax) {
         if name.tokenKind == .keyword(.Self) {
             selfReferences.append(node)
-        } else if nestedTypeNames.contains(name.text) {
-            references.append((node, name.text))
+        } else {
+            let unquoted = unquotedIdentifier(name.text)
+            if nestedTypeNames.contains(unquoted) {
+                references.append((node, unquoted))
+            }
         }
     }
 }

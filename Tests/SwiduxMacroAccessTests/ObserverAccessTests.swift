@@ -27,4 +27,37 @@ struct ObserverAccessTests {
         #expect(defaultObserver.child.value == 0)
         #expect(customObserver.child.value == 19)
     }
+
+    @Test("A module-qualified slice preserves custom defaults for a non-defaulted child")
+    func customSliceDefaultPreservesValue() {
+        let observer = PublicCustomSliceParentStateObserver()
+
+        #expect(observer.child.value == 42)
+    }
+
+    @Test("An undefaulted slice requires the child observer in its memberwise initializer")
+    func requiredSliceInitializesFromChildObserver() {
+        let observer = PublicRequiredSliceParentStateObserver(
+            child: PublicCustomDefaultChildStateObserver(value: 99)
+        )
+
+        #expect(observer.child.value == 99)
+    }
+
+    @Test("Backticked keyword type and slice property names compile across modules")
+    func backtickedKeywordIdentifiersRoundTrip() {
+        let observer = BacktickSliceParentStateObserver()
+        #expect(observer.switch.value == 12)
+
+        let packed = BacktickSliceParentState(observer: observer)
+        #expect(packed.switch.value == 12)
+    }
+
+    @Test("Container-capped public states inside private and internal enums compile and observe")
+    func containerCappedStatesCompile() {
+        let counts = makeContainerCappedObserverCounts()
+
+        #expect(counts.privateCapped == 5)
+        #expect(counts.internalCapped == 6)
+    }
 }

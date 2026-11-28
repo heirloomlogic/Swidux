@@ -33,4 +33,24 @@ struct DevPaywallUITests {
             onAction: { _ in }
         )
     }
+
+    @Test("DevPaywallView and .devPaywall accept PaywallStateObserver from a @Slice store")
+    func devPaywallSupportsPaywallStateObserver() {
+        let service = SimulatedPaywallService()
+        let observer = PaywallState.makeObserver(
+            from: PaywallState(isPro: true, isPresented: true)
+        )
+
+        #expect(observer.isGateSatisfied == true)
+        _ = DevPaywallView(
+            state: observer,
+            service: service,
+            onAction: { _ in }
+        )
+        _ = Color.clear.devPaywall(
+            state: observer,
+            service: service,
+            onAction: { _ in }
+        )
+    }
 }

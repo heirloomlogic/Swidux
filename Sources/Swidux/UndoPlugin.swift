@@ -90,7 +90,10 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
             return
         }
 
-        if coalescing && lastWasCoalescing {
+        if maxDepth <= 0 {
+            // Undo is disabled: clear redo and track coalescing without
+            // keeping a snapshot or advancing `snapshotCount`.
+        } else if coalescing && lastWasCoalescing {
             // Skip — keep the original pre-coalesce snapshot
         } else {
             undoStack.append(state)

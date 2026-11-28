@@ -123,9 +123,28 @@ public final class Store<State: SwiduxObservable, Action> {
     @ObservationIgnored
     private var isDispatching = false
 
+    /// Set around each `onCancel` report delivery so `send(_:)` dispatches it
+    /// inline inside the active `perform` cycle without faulting or deferring again.
+    @ObservationIgnored
+    private var isAcceptingCancelReport = false
+
+    /// True between `willReduce` taking a snapshot and `registerPlatformStep`
+    /// filing it on `undoManager`, so a mid-dispatch `undo()` still defers to
+    /// `UndoManager` rather than popping `UndoPlugin` alone.
+    @ObservationIgnored
+    private var hasPendingPlatformStep = false
+
     /// Actions dispatched re-entrantly, run as full cycles after the current one.
     @ObservationIgnored
     private var pendingOperations: [@MainActor () -> Void] = []
+
+    /// Platform `UndoManager` steps deferred during dispatch until `isDispatching`
+    /// clears so `UndoManager` callbacks execute outside the active cycle.
+    @ObservationIgnored
+    private var pendingPostDispatch: [@MainActor () -> Void] = []
+
+    @ObservationIgnored
+    private var isDrainingPostDispatch = false
 
     // MARK: - Effect Lifecycle
 
@@ -226,6 +245,11 @@ public final class Store<State: SwiduxObservable, Action> {
     /// follow-up actions from an `Effect`; deferral is a safety net, and each
     /// occurrence logs a fault.
     public func send(_ action: Action) {
+        if isAcceptingCancelReport {
+            isAcceptingCancelReport = false
+            dispatch(action)
+            return
+        }
         if isDispatching {
             dispatchLogger.fault("Re-entrant Store.send — deferring until the current mutation completes.")
         }
@@ -240,14 +264,29 @@ public final class Store<State: SwiduxObservable, Action> {
             return
         }
         isDispatching = true
-        defer { isDispatching = false }
-        operation()
+        do {
+            defer { isDispatching = false }
+            operation()
+            var index = 0
+            while index < pendingOperations.count {
+                pendingOperations[index]()
+                index += 1
+            }
+            pendingOperations.removeAll()
+        }
+        drainPostDispatch()
+    }
+
+    private func drainPostDispatch() {
+        guard !isDrainingPostDispatch else { return }
+        isDrainingPostDispatch = true
+        defer { isDrainingPostDispatch = false }
         var index = 0
-        while index < pendingOperations.count {
-            pendingOperations[index]()
+        while index < pendingPostDispatch.count {
+            pendingPostDispatch[index]()
             index += 1
         }
-        pendingOperations.removeAll()
+        pendingPostDispatch.removeAll()
     }
 
     /// Runs async work that must not hold state across its suspensions, then
@@ -315,8 +354,22 @@ public final class Store<State: SwiduxObservable, Action> {
         let snapshotsBefore = undoPlugin?.snapshotCount
 
         plugins.willReduce(state: state, action: action)
+        if let undoPlugin, undoPlugin.snapshotCount != snapshotsBefore {
+            hasPendingPlatformStep = true
+        }
+        defer { hasPendingPlatformStep = false }
+
         let effect = reduce(&state, action)
-        let pluginEffects = plugins.reduce(state: &state, action: action)
+        var firstPluginEffect: Effect<Action>?
+        var extraPluginEffects: [Effect<Action>] = []
+        for plugin in plugins.plugins {
+            guard let pluginEffect = plugin.reduce(state: &state, action: action) else { continue }
+            if firstPluginEffect == nil {
+                firstPluginEffect = pluginEffect
+            } else {
+                extraPluginEffects.append(pluginEffect)
+            }
+        }
         plugins.afterReduce(state: &state, action: action)
 
         State.apply(state, to: observer)
@@ -329,46 +382,56 @@ public final class Store<State: SwiduxObservable, Action> {
         if let undoPlugin, undoPlugin.snapshotCount != snapshotsBefore {
             registerPlatformStep { $0.undo() }
         }
+        hasPendingPlatformStep = false
 
         let send: Send<Action> = { [weak self] action in
             self?.send(action)
         }
-        let allEffects = [effect].compactMap { $0 } + pluginEffects
-        for eff in allEffects {
-            if case .cancel(let key) = eff.cancellation {
-                cancelCancellable(id: key)
-                continue
-            }
-            // `send` is synchronous on the MainActor, so the task is registered
-            // before the completion hop below can possibly run.
-            let id = UUID()
-            var declared: (token: UUID, scope: ActiveScope)?
-            if case .scope(let key, let cancelInFlight) = eff.cancellation {
-                if cancelInFlight { cancelScopes(reporting: false) { scope, _ in scope.id == key } }
-                declared = (UUID(), eff.activeScope(id: key, send: send))
-            }
-            // Weak `registrar`, so binding the context does not retain the store.
-            let context = EffectContext(
-                registrar: self, taskID: id, enclosingScopes: declared.map { [$0.token] } ?? [])
-            let task = Task { @concurrent [weak self, declared] in
-                await EffectContext.$current.withValue(context) {
-                    do {
-                        try await eff.run(send, declaredScope: declared)
-                    } catch is CancellationError {
-                        // Expected on teardown / cancelEffects() / cancel(id:) — not an error.
-                    } catch {
-                        effectLogger.error("Unhandled effect error: \(String(describing: error))")
-                    }
-                }
-                await self?.effectFinished(id)
-            }
-            var handle = EffectHandle(task: task)
-            if let declared {
-                declared.scope.cancellation.attach(task)
-                handle.scopes[declared.token] = declared.scope
-            }
-            effectTasks[id] = handle
+        if let effect {
+            launchEffect(effect, send: send)
         }
+        if let firstPluginEffect {
+            launchEffect(firstPluginEffect, send: send)
+        }
+        for eff in extraPluginEffects {
+            launchEffect(eff, send: send)
+        }
+    }
+
+    private func launchEffect(_ eff: Effect<Action>, send: @escaping Send<Action>) {
+        if case .cancel(let key) = eff.cancellation {
+            cancelCancellable(id: key)
+            return
+        }
+        // `send` is synchronous on the MainActor, so the task is registered
+        // before the completion hop below can possibly run.
+        let id = UUID()
+        var declared: (token: UUID, scope: ActiveScope)?
+        if case .scope(let key, let cancelInFlight) = eff.cancellation {
+            if cancelInFlight { cancelScopes(reporting: false) { scope, _ in scope.id == key } }
+            declared = (UUID(), eff.activeScope(id: key, send: send))
+        }
+        // Weak `registrar`, so binding the context does not retain the store.
+        let context = EffectContext(
+            registrar: self, taskID: id, enclosingScopes: declared.map { [$0.token] } ?? [])
+        let task = Task { @concurrent [weak self, declared] in
+            await EffectContext.$current.withValue(context) {
+                do {
+                    try await eff.run(send, declaredScope: declared)
+                } catch is CancellationError {
+                    // Expected on teardown / cancelEffects() / cancel(id:) — not an error.
+                } catch {
+                    effectLogger.error("Unhandled effect error: \(String(describing: error))")
+                }
+            }
+            await self?.effectFinished(id)
+        }
+        var handle = EffectHandle(task: task)
+        if let declared {
+            declared.scope.cancellation.attach(task)
+            handle.scopes[declared.token] = declared.scope
+        }
+        effectTasks[id] = handle
     }
 
     private func effectFinished(_ id: UUID) {
@@ -431,8 +494,16 @@ public final class Store<State: SwiduxObservable, Action> {
     /// describes only the store's own history; enable a button that should
     /// match the Edit menu from the manager's `canUndo` instead.
     public func undo() {
-        if let undoManager, routesThroughUndoManager(undoManager, canStep: canUndo && undoManager.canUndo) {
-            return undoManager.undo()
+        if let undoManager,
+            routesThroughUndoManager(
+                undoManager, canStep: (canUndo && undoManager.canUndo) || hasPendingPlatformStep)
+        {
+            if isDispatching {
+                pendingPostDispatch.append { [weak self] in self?.undo() }
+            } else {
+                undoManager.undo()
+            }
+            return
         }
         perform {
             guard let undoPlugin = self.undoPlugin else { return }
@@ -455,7 +526,12 @@ public final class Store<State: SwiduxObservable, Action> {
     /// with the same one-history contract.
     public func redo() {
         if let undoManager, routesThroughUndoManager(undoManager, canStep: canRedo && undoManager.canRedo) {
-            return undoManager.redo()
+            if isDispatching {
+                pendingPostDispatch.append { [weak self] in self?.redo() }
+            } else {
+                undoManager.redo()
+            }
+            return
         }
         perform {
             guard let undoPlugin = self.undoPlugin else { return }
@@ -476,7 +552,7 @@ public final class Store<State: SwiduxObservable, Action> {
     /// Falls back to stepping the plugin alone, registering nothing, when the
     /// store or the manager has no step to take (the manager was attached
     /// after the edits, say), when
-    /// the call is the manager's own callback or arrives mid-dispatch, and when
+    /// the call is the manager's own callback, and when
     /// a group other than the current event's is open — `UndoManager` raises
     /// if asked to undo inside one.
     /// Registers `step` on the platform manager against ``undoTarget``, which
@@ -491,7 +567,7 @@ public final class Store<State: SwiduxObservable, Action> {
     }
 
     private func routesThroughUndoManager(_ undoManager: UndoManager, canStep: Bool) -> Bool {
-        guard canStep, !isDispatching, !undoManager.isUndoing, !undoManager.isRedoing else { return false }
+        guard canStep, !undoManager.isUndoing, !undoManager.isRedoing else { return false }
         return undoManager.groupingLevel == 0 || (undoManager.groupsByEvent && undoManager.groupingLevel == 1)
     }
 
@@ -513,6 +589,13 @@ public final class Store<State: SwiduxObservable, Action> {
     /// Immediately flushes all pending plugin work.
     public func flush() async {
         await plugins.flush()
+        if let explicitPersistencePlugin,
+            !plugins.plugins.contains(where: {
+                ($0 as? PersistencePlugin<State, Action>) === explicitPersistencePlugin
+            })
+        {
+            await explicitPersistencePlugin.flush()
+        }
     }
 }
 
@@ -592,7 +675,11 @@ extension Store: EffectCancellationRegistrar {
             // A nested scope reports through its enclosing scopes' guards,
             // which were just flagged along with it.
             ScopeCancellation.$isDeliveringReport.withValue(true) {
-                for report in reports { report() }
+                for report in reports {
+                    self.isAcceptingCancelReport = true
+                    defer { self.isAcceptingCancelReport = false }
+                    report()
+                }
             }
         }
     }

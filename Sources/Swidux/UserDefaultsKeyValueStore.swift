@@ -48,9 +48,15 @@ public struct UserDefaultsKeyValueStore: KeyValueStore, @unchecked Sendable {
     }
 
     /// Returns the decoded value, or `nil` if absent or undecodable as `Value`.
-    /// Decode failures are logged.
+    /// Decode failures and non-`Data` payloads are logged.
     public func value<Value>(_ key: KVKey<Value>) -> Value? {
-        guard let data = defaults.data(forKey: key.name) else { return nil }
+        guard let raw = defaults.object(forKey: key.name) else { return nil }
+        guard let data = raw as? Data else {
+            logger.error(
+                "Decode failed for key '\(key.name, privacy: .public)': stored value is not JSON Data"
+            )
+            return nil
+        }
         do {
             return try decoder.decode(Value.self, from: data)
         } catch {

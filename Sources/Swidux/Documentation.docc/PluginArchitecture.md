@@ -38,7 +38,7 @@ Because they don't touch actions, they work with any app that uses Swidux — no
 
 ### Domain Plugins
 
-Killswitch, parental gate, and paywall plugins are **domain-specific modules** that ship as separate library targets (`SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`). They own their own state slices and action enums, dispatch effects, and must be explicitly wired into the host app's root types.
+Analytics, feature flags, killswitch, parental gate, and paywall plugins are **domain-specific modules** that ship as separate library targets (`SwiduxAnalytics`, `SwiduxFeatureFlags`, `SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`). They own their own state slices and action enums, dispatch effects, and must be explicitly wired into the host app's root types.
 
 Each domain plugin stores three wiring pieces:
 

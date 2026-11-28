@@ -11,6 +11,12 @@ import Foundation
 import SwiduxPersistence
 import SwiftData
 
+/// Errors raised when building a CloudKit-backed container configuration.
+public enum CloudContainerFactoryError: Error, Equatable, Sendable {
+    /// A non-`nil` `cloudKitContainerID` was empty or contained only whitespace.
+    case emptyCloudKitContainerID
+}
+
 /// Builds local-only or CloudKit-mirrored containers for a fixed schema.
 public enum CloudContainerFactory {
     /// Builds a container for the given models in the requested ``/SwiduxPersistence/SyncMode``.
@@ -23,7 +29,9 @@ public enum CloudContainerFactory {
     ///   - cloudKitContainerID: Optional explicit CloudKit container id; `nil`
     ///     uses `.automatic`.
     /// - Returns: A `ModelContainer` in the requested `SyncMode`.
-    /// - Throws: Any error thrown by `ContainerFactory.makeContainer`.
+    /// - Throws: ``CloudContainerFactoryError/emptyCloudKitContainerID`` if a
+    ///   non-`nil` container identifier is empty or whitespace-only in `.iCloud`
+    ///   mode, or any error thrown by `ContainerFactory.makeContainer`.
     public static func makeContainer(
         models: [any PersistentModel.Type],
         mode: SyncMode,
@@ -35,7 +43,13 @@ public enum CloudContainerFactory {
         case .localOnly:
             database = .none
         case .iCloud:
-            database = cloudKitContainerID.map { .private($0) } ?? .automatic
+            if let cloudKitContainerID {
+                let trimmed = cloudKitContainerID.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw CloudContainerFactoryError.emptyCloudKitContainerID }
+                database = .private(cloudKitContainerID)
+            } else {
+                database = .automatic
+            }
         }
         // Container/configuration construction lives in one place.
         return try ContainerFactory.makeContainer(models: models, cloudKitDatabase: database, url: url)

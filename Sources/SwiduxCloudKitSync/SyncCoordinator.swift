@@ -67,7 +67,9 @@ public final class SyncCoordinator<State, Action> {
         // trusting a second copy of its URL. A mismatch would fork the store:
         // everything written after the toggle would be gone next launch.
         let runningStore = Self.onDiskStoreURL(of: persistence.handle.db.modelContainer)
-        if let storeURL, let runningStore, storeURL.standardizedFileURL != runningStore.standardizedFileURL {
+        if let storeURL, let runningStore,
+            DatabaseHandle.canonicalFileURL(storeURL) != DatabaseHandle.canonicalFileURL(runningStore)
+        {
             logger.fault("storeURL doesn't match the running store; rebuilding over the running store instead.")
             assertionFailure("SwiduxCloudKitSync: storeURL \(storeURL) is not the running store \(runningStore).")
         }
@@ -103,7 +105,7 @@ public final class SyncCoordinator<State, Action> {
     private enum TogglePreparation {
         case rebuildFailed
         case superseded
-        case ready(SyncStatus, revision: UInt64)
+        case ready(SyncStatus, revision: UInt64, rebuiltGeneration: Int?)
     }
 
     /// Flush, preflight, container rebuild, preference write — the whole
@@ -127,41 +129,59 @@ public final class SyncCoordinator<State, Action> {
         // or CloudKit rejecting them — never a user's device settings.
         if status == .misconfiguredNoEntitlement {
             logger.error("iCloud sync requested but the app is not entitled; staying local-only.")
-            assertionFailure("SwiduxCloudKitSync: iCloud requested but no iCloud entitlement is present.")
+            guard mode != .localOnly else {
+                return .ready(.misconfiguredNoEntitlement, revision: revision, rebuiltGeneration: nil)
+            }
+            await persistence.corePlugin.flush()
+            guard revision == toggleRevision else { return .superseded }
+            guard let rebuiltGeneration = rebuildDatabase(mode: .localOnly) else {
+                return .rebuildFailed
+            }
+            mode = .localOnly
+            return .ready(.misconfiguredNoEntitlement, revision: revision, rebuiltGeneration: rebuiltGeneration)
         }
 
-        // 3. Attach the mirror for `.iCloud` unless the build can't have one —
-        //    the same container launch builds from the same preference. A
-        //    mirrored container tolerates a missing account and starts syncing
-        //    on sign-in; a local fallback would stay local until relaunch while
-        //    `currentStatus()` reported `.syncing` over it.
-        let mirrored = target == .iCloud && status != .misconfiguredNoEntitlement
-        guard rebuildDatabase(mode: mirrored ? .iCloud : .localOnly) else {
+        // 3. Flush again after preflight so writes made while preflight was in
+        //    flight reach the outgoing store before opening the new container.
+        await persistence.corePlugin.flush()
+        guard revision == toggleRevision else { return .superseded }
+
+        // 4. Attach the mirror for `.iCloud` — the same container launch builds
+        //    from the same preference. A mirrored container tolerates a missing
+        //    account and starts syncing on sign-in; a local fallback would stay
+        //    local until relaunch while `currentStatus()` reported `.syncing`.
+        guard let rebuiltGeneration = rebuildDatabase(mode: target) else {
             // The old database stays active. Don't persist the choice or
             // report the preflight status — the toggle did not take effect.
             return .rebuildFailed
         }
 
-        // 4. Persist the user's *choice* (not the fallback) for next launch.
-        keyValue.setValue(target, for: .syncMode)
+        // 5. Persist the user's choice for next launch.
+        if !keyValue.setValue(target, for: .syncMode) {
+            logger.warning(
+                "Failed to persist sync mode \(String(describing: target), privacy: .public) to KeyValueStore."
+            )
+        }
         mode = target
 
-        return .ready(enabled ? status : .localOnlyByChoice, revision: revision)
+        return .ready(enabled ? status : .localOnlyByChoice, revision: revision, rebuiltGeneration: rebuiltGeneration)
     }
 
     /// Swaps the active database to a freshly built container.
     ///
-    /// Returns `false` (leaving the previous database active) when the
-    /// container cannot be built.
-    private func rebuildDatabase(mode: SyncMode) -> Bool {
+    /// Returns the new database generation, or `nil` (leaving the previous
+    /// database active) when the container cannot be built.
+    private func rebuildDatabase(mode: SyncMode) -> Int? {
         do {
             persistence.handle.db = EntityDB(modelContainer: try makeContainer(mode))
-            return true
+            let generation = persistence.handle.currentGeneration
+            persistence.pendingRebuildAdditiveGeneration = generation
+            return generation
         } catch {
             logger.error(
                 "Failed to rebuild \(String(describing: mode)) container: \(error.localizedDescription, privacy: .public)"
             )
-            return false
+            return nil
         }
     }
 }
@@ -191,14 +211,23 @@ extension SyncCoordinator where State: SwiduxObservable {
     public func setSyncEnabled(_ enabled: Bool, into store: Store<State, Action>) async -> SyncStatus {
         let status: SyncStatus
         let revision: UInt64
+        let rebuiltGeneration: Int?
         switch await prepareToggle(enabled) {
         case .rebuildFailed:
             return .unavailableRebuildFailed
         case .superseded:
             return await currentStatus()
-        case .ready(let preparedStatus, let preparedRevision):
+        case .ready(let preparedStatus, let preparedRevision, let preparedGeneration):
             status = preparedStatus
             revision = preparedRevision
+            rebuiltGeneration = preparedGeneration
+        }
+
+        guard let rebuiltGeneration else { return status }
+        defer {
+            if persistence.pendingRebuildAdditiveGeneration == rebuiltGeneration {
+                persistence.pendingRebuildAdditiveGeneration = nil
+            }
         }
 
         // Absorb anything the rebuilt store has without clobbering live edits.

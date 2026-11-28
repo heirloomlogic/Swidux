@@ -135,7 +135,7 @@ enum FlagEvaluator {
             return nil
         }
         let bucket = Bucketing.bucket(id: bucketingID, flagKey: flag.key)
-        let index = Bucketing.variantIndex(bucket: bucket, weights: variants.map(\.weight))
+        let index = Bucketing.variantIndex(bucket: bucket, variantWeights: variants.lazy.map { $0.weight })
         return Variant(rawValue: variants[index].value)
     }
 

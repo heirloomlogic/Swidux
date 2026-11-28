@@ -1186,4 +1186,50 @@ struct EntityStoreTests {
         #expect(!reconciled.remoteArrivals.isEmpty)
         #expect(reconciled == EntityStore([remote]), "transient metadata is not semantic state")
     }
+
+    @Test("partial reconcile clears remoteArrivals when observing a tombstone for a locally deleted row")
+    func partialReconcileClearsRemoteArrivalOnObservedTombstone() {
+        let remote = TestEntity(name: "remote")
+        var store = EntityStore<TestEntity>()
+        store.reconcile(with: EntityStore([remote]), preserving: [], removingMissing: true)
+        #expect(store.remoteArrivals[remote.id] != nil)
+
+        store[remote.id] = nil
+        store.resetChanges()
+        store.reconcile(with: EntityStore<TestEntity>(), deleting: [remote.id], preserving: [])
+
+        #expect(store.remotelyRemovedIDs.contains(remote.id))
+        #expect(store.remoteArrivals[remote.id] == nil)
+    }
+
+    @Test("restore after sort records upserts for reordered entities")
+    func restoreAfterSortRecordsUpserts() {
+        let banana = TestEntity(name: "Banana")
+        let apple = TestEntity(name: "Apple")
+        var store = EntityStore([banana, apple])
+        let snapshot = store
+        store.resetChanges()
+
+        store.sort { $0.name < $1.name }
+        #expect(store.values == [apple, banana])
+        store.resetChanges()
+
+        store.restore(from: snapshot)
+        #expect(store.values == [banana, apple])
+        #expect(store.changes.upserts == [banana.id, apple.id])
+        #expect(store.changes.deletions.isEmpty)
+    }
+
+    @Test("restore after head deletion does not mark shifted untouched survivors as upserts")
+    func restoreDoesNotMarkIndexShiftedSurvivorsAsUpserts() {
+        let removed = TestEntity(name: "Removed")
+        let kept = TestEntity(name: "Kept")
+        var store = EntityStore([removed, kept])
+        store.resetChanges()
+
+        store.restore(from: EntityStore([kept]))
+        #expect(store.values == [kept])
+        #expect(store.changes.deletions == [removed.id])
+        #expect(store.changes.upserts.isEmpty)
+    }
 }

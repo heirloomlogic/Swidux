@@ -9,13 +9,15 @@ func generatePersistedModelClass(
     properties: [PersistedProperty],
     accessLevel: String?
 ) -> DeclSyntax {
-    let modelName = "\(structName)Model"
+    let modelName = "\(unquotedIdentifier(structName))Model"
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
+    let referenceAccessPrefix = (accessLevel == "fileprivate" || accessLevel == "private") ? "fileprivate " : ""
 
     let memberLines = properties.compactMap {
         modelMemberLines(
             for: $0,
             accessPrefix: memberAccessPrefix(structAccess: accessLevel, member: $0.accessLevel),
+            referenceAccessPrefix: referenceAccessPrefix,
             modelName: modelName
         )
     }
@@ -40,11 +42,12 @@ func generatePersistedModelClass(
         associationMembers = ""
     } else {
         let descriptors = associationProperties.map { prop -> String in
-            guard case .association(let toMany, let destination, let inverse) = prop.kind else { fatalError() }
+            guard case .association(let toMany, let destination, _, let inverse) = prop.kind else { fatalError() }
             let constructor = toMany ? "hasMany" : "belongsTo"
             let idArgument = toMany ? "ids" : "id"
+            let rawName = unquotedIdentifier(prop.name)
             return
-                "            .\(constructor)(property: \"\(prop.name)\", inverse: \"\(inverse)\", destination: \(destination).self, \(idArgument): \\\(modelName).\(prop.name), reference: \\\(modelName)._swidux_\(prop.name)Reference)"
+                "            .\(constructor)(property: \"\(rawName)\", inverse: \"\(inverse)\", destination: \(destination).self, \(idArgument): \\\(modelName).\(prop.name), reference: \\\(modelName)._swidux_\(rawName)Reference)"
         }.joined(separator: ",\n")
         associationMembers = """
 
@@ -104,14 +107,16 @@ func generatePersistableEntityExtension(
     accessLevel: String?,
     properties: [PersistedProperty] = []
 ) -> ExtensionDeclSyntax {
+    let modelTypeName = suffixedTypeName(typeName, suffix: "Model")
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
     let associations = properties.filter { if case .association = $0.kind { true } else { false } }
     let inverseMember: String
     if associations.isEmpty {
         inverseMember = ""
     } else {
-        let cases = associations.map {
-            "            case \"\($0.name)\": return \\\(typeName)Model._swidux_\($0.name)Reference"
+        let cases = associations.map { prop -> String in
+            let rawName = unquotedIdentifier(prop.name)
+            return "        case \"\(rawName)\": return \\\(modelTypeName)._swidux_\(rawName)Reference"
         }.joined(separator: "\n")
         inverseMember = """
 
@@ -125,7 +130,7 @@ func generatePersistableEntityExtension(
     }
     let source = """
         extension \(typeName): PersistableEntity {
-            \(accessPrefix)typealias Model = \(typeName)Model\(inverseMember)
+            \(accessPrefix)typealias Model = \(modelTypeName)\(inverseMember)
         }
         """
     let sourceFile = Parser.parse(source: source)
@@ -153,16 +158,52 @@ enum MirrorDefault: Equatable {
 /// macro can default without knowing the concrete type. Anything not listed
 /// (custom `Codable` types, `URL`, enums) must be optional, carry a user
 /// default, or use `@Inline`.
-private let primitiveDefaults: [String: String] = [
+private let swiftPrimitiveDefaults: [String: String] = [
     "String": "\"\"",
     "Bool": "false",
     "Int": "0", "Int8": "0", "Int16": "0", "Int32": "0", "Int64": "0",
     "UInt": "0", "UInt8": "0", "UInt16": "0", "UInt32": "0", "UInt64": "0",
-    "Double": "0", "Float": "0", "CGFloat": "0",
+    "Double": "0", "Float": "0",
+]
+
+private let foundationPrimitiveDefaults: [String: String] = [
     "Date": "Date.distantPast",
     "Data": "Data()",
     "UUID": "UUID()",
 ]
+
+private func primitiveDefault(for type: TypeSyntax) -> String? {
+    let moduleName: String?
+    let typeName: String
+    if let identifier = type.as(IdentifierTypeSyntax.self), identifier.genericArgumentClause == nil {
+        moduleName = nil
+        typeName = unquotedIdentifier(identifier.name.text)
+    } else if let member = type.as(MemberTypeSyntax.self),
+        member.genericArgumentClause == nil,
+        let base = member.baseType.as(IdentifierTypeSyntax.self),
+        base.genericArgumentClause == nil
+    {
+        moduleName = unquotedIdentifier(base.name.text)
+        typeName = unquotedIdentifier(member.name.text)
+    } else {
+        return nil
+    }
+
+    switch moduleName {
+    case nil:
+        return swiftPrimitiveDefaults[typeName]
+            ?? foundationPrimitiveDefaults[typeName]
+            ?? (typeName == "CGFloat" ? "0" : nil)
+    case "Swift":
+        return swiftPrimitiveDefaults[typeName]
+    case "Foundation":
+        return foundationPrimitiveDefaults[typeName] ?? (typeName == "CGFloat" ? "0" : nil)
+    case "CoreFoundation", "CoreGraphics":
+        return typeName == "CGFloat" ? "0" : nil
+    default:
+        return nil
+    }
+}
 
 /// Resolves the CloudKit-safe default for a mirrored property. Shared by the
 /// generator (which emits the `= …`) and the macro (which diagnoses `.missing`)
@@ -170,7 +211,7 @@ private let primitiveDefaults: [String: String] = [
 func cloudKitMirrorDefault(for prop: PersistedProperty) -> MirrorDefault {
     if let userDefault = prop.defaultExpr { return .explicit(userDefault) }
     if prop.isOptional { return .notNeeded }
-    if let primitive = primitiveDefaults[prop.typeSyntax.trimmedDescription] { return .explicit(primitive) }
+    if let primitive = primitiveDefault(for: prop.typeSyntax) { return .explicit(primitive) }
     return .missing
 }
 
@@ -187,12 +228,33 @@ private func identityAttribute(for prop: PersistedProperty) -> String {
     prop.isIdentity ? "@Attribute(.preserveValueOnDeletion) " : ""
 }
 
+private func parenthesizedFallback(_ expr: ExprSyntax) -> String {
+    let text = expr.trimmedDescription
+    if expr.is(SequenceExprSyntax.self)
+        || expr.is(TernaryExprSyntax.self)
+        || expr.is(InfixOperatorExprSyntax.self)
+        || expr.is(AsExprSyntax.self)
+        || expr.is(IsExprSyntax.self)
+        || expr.is(IfExprSyntax.self)
+        || expr.is(SwitchExprSyntax.self)
+        || expr.is(TryExprSyntax.self)
+        || expr.is(AwaitExprSyntax.self)
+        || expr.is(UnsafeExprSyntax.self)
+        || expr.is(ClosureExprSyntax.self)
+    {
+        return "(\(text))"
+    }
+    return text
+}
+
 private func modelMemberLines(
     for prop: PersistedProperty,
     accessPrefix: String,
+    referenceAccessPrefix: String,
     modelName: String
 ) -> String? {
     let type = prop.typeSyntax.trimmedDescription
+    let rawName = unquotedIdentifier(prop.name)
     switch prop.kind {
     case .mirror, .association:
         let suffix: String
@@ -201,23 +263,24 @@ private func modelMemberLines(
         case .notNeeded, .missing: suffix = ""
         }
         let scalar = "    \(identityAttribute(for: prop))\(accessPrefix)var \(prop.name): \(type)\(suffix)"
-        if case .association(let toMany, let destination, let inverse) = prop.kind {
-            let referenceType = toMany ? "[\(destination)Model]?" : "\(destination)Model?"
+        if case .association(let toMany, let destination, _, let inverse) = prop.kind {
+            let destinationModel = suffixedTypeName(destination, suffix: "Model")
+            let referenceType = toMany ? "[\(destinationModel)]?" : "\(destinationModel)?"
             return scalar
-                + "\n    @Relationship(deleteRule: .nullify, inverse: associationInverse(\(destination).self, \"\(inverse)\")) \(accessPrefix)var _swidux_\(prop.name)Reference: \(referenceType) = nil"
+                + "\n    @Relationship(deleteRule: .nullify, inverse: associationInverse(\(destination).self, \"\(inverse)\")) \(referenceAccessPrefix)var _swidux_\(rawName)Reference: \(referenceType) = nil"
         }
         return scalar
     case .inlineBlob:
         // Empty columns are CloudKit defaults. Non-empty invalid payloads
         // throw so a read cannot turn corruption into a successful default.
-        let fallback = prop.isOptional ? "nil" : prop.defaultExpr
+        let fallback = prop.defaultValue.map(parenthesizedFallback) ?? (prop.isOptional ? "nil" : nil)
         let decode =
-            "try SwiduxInlineCodec.decode(\(type).self, from: _swidux_\(prop.name)Data, decoder: Self.swiduxInlineDecoder, model: \"\(modelName)\", property: \"\(prop.name)\")"
+            "try SwiduxInlineCodec.decode(\(type).self, from: _swidux_\(rawName)Data, decoder: Self.swiduxInlineDecoder, model: \"\(modelName)\", property: \"\(rawName)\")"
         let getter =
             fallback.map { "\(decode) ?? \($0)" }
-            ?? "try Self.swiduxInlineDecoder.decode(\(type).self, from: _swidux_\(prop.name)Data)"
+            ?? "try Self.swiduxInlineDecoder.decode(\(type).self, from: _swidux_\(rawName)Data)"
         return """
-                private var _swidux_\(prop.name)Data: Data = Data()
+                private var _swidux_\(rawName)Data: Data = Data()
                 \(accessPrefix)var \(prop.name): \(type) {
                     get throws { \(getter) }
                 }
@@ -228,11 +291,12 @@ private func modelMemberLines(
 }
 
 private func initLine(for prop: PersistedProperty) -> String? {
+    let rawName = unquotedIdentifier(prop.name)
     switch prop.kind {
     case .mirror, .association:
         return "        self.\(prop.name) = domain.\(prop.name)"
     case .inlineBlob:
-        return "        self._swidux_\(prop.name)Data = try Self.swiduxInlineEncoder.encode(domain.\(prop.name))"
+        return "        self._swidux_\(rawName)Data = try Self.swiduxInlineEncoder.encode(domain.\(prop.name))"
     case .ignored:
         return nil
     }
@@ -252,11 +316,12 @@ private func toDomainArgument(for prop: PersistedProperty) -> String {
 private func updateLine(for prop: PersistedProperty) -> String? {
     // Identity is stable; never reassign it on update.
     if prop.isIdentity { return nil }
+    let rawName = unquotedIdentifier(prop.name)
     switch prop.kind {
     case .mirror, .association:
         return "        self.\(prop.name) = domain.\(prop.name)"
     case .inlineBlob:
-        return "        self._swidux_\(prop.name)Data = try Self.swiduxInlineEncoder.encode(domain.\(prop.name))"
+        return "        self._swidux_\(rawName)Data = try Self.swiduxInlineEncoder.encode(domain.\(prop.name))"
     case .ignored:
         return nil
     }

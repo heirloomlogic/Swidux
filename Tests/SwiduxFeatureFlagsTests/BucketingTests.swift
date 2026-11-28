@@ -80,6 +80,24 @@ struct BucketingTests {
         #expect(Bucketing.isInRollout(bucket: 9_999, rollout: .max))
     }
 
+    @Test("isInRollout rejects negative buckets")
+    func rolloutRejectsNegativeBuckets() {
+        #expect(!Bucketing.isInRollout(bucket: -1, rollout: 0))
+        #expect(!Bucketing.isInRollout(bucket: -1, rollout: 100))
+        #expect(!Bucketing.isInRollout(bucket: .min, rollout: 100))
+    }
+
+    @Test("variantIndex handles integer overflow and negative weights safely")
+    func variantIndexOverflowAndNegativeWeights() {
+        #expect(Bucketing.variantIndex(bucket: 0, weights: [.max, 1]) == 0)
+        #expect(Bucketing.variantIndex(bucket: 5_000, weights: [10, .max]) == 1)
+        #expect(Bucketing.variantIndex(bucket: 0, weights: [-50, 100]) == 1)
+        #expect(Bucketing.variantIndex(bucket: 0, weights: [.min, 100]) == 1)
+        #expect(Bucketing.variantIndex(bucket: 0, weights: []) == -1)
+        #expect(Bucketing.variantIndex(bucket: 0, variantWeights: [25, 75].lazy.map { $0 }) == 0)
+        #expect(Bucketing.variantIndex(bucket: 2_500, variantWeights: [25, 75].lazy.map { $0 }) == 1)
+    }
+
     @Test("variantIndex scales percent weights onto 10,000 buckets")
     func variantAssignment() {
         let weights = [50, 25, 25]

@@ -109,8 +109,8 @@ In `Store.configured()`, build a local container, create a `PersistenceCoordinat
 import SwiduxPersistence
 
 extension Store where State == AppState, Action == AppAction {
-    static func configured() async -> AppStore {
-        let container = try! ContainerFactory.makeLocalContainer(models: [CardModel.self])
+    static func configured() async throws -> AppStore {
+        let container = try ContainerFactory.makeLocalContainer(models: [CardModel.self])
 
         let persistence = PersistenceCoordinator<AppState, AppAction>(
             entities: [.entity(\.cards)],
@@ -269,7 +269,7 @@ Register one `.entity(\.keyPath)` per ``EntityStore``:
 ```swift
 let persistence = PersistenceCoordinator<AppState, AppAction>(
     entities: [.entity(\.decks), .entity(\.cards), .entity(\.tags)],
-    container: try! ContainerFactory.makeLocalContainer(
+    container: try ContainerFactory.makeLocalContainer(
         models: [DeckModel.self, CardModel.self, TagModel.self]
     )
 )

@@ -310,6 +310,7 @@ public actor EntityDB {
         as type: M.Type,
         fromState: Bool
     ) throws -> [(id: UUID, error: any Error)] {
+        guard !writes.isEmpty || !deletions.isEmpty else { return [] }
         do {
             let touchedIDs = Set(writes.map(\.id)).union(deletions)
             var existingByID = try rowsByID(touchedIDs, as: M.self)
@@ -340,7 +341,7 @@ public actor EntityDB {
                     modelContext.delete(row)
                 }
             }
-            try SwiduxAssociationGraph.reconcile(models: [M.self], in: modelContext)
+            try SwiduxAssociationGraph.reconcile(models: [M.self], in: modelContext, strictDuplicates: false)
             modelContext.author = fromState ? transactionAuthor : nil
             try modelContext.save()
             return []
@@ -404,12 +405,16 @@ public actor EntityDB {
     /// from running.
     func collapsingDuplicates<M: PersistableModel>(
         as type: M.Type,
-        using collapse: @Sendable ([M.Domain]) -> [M.Domain]
+        using collapse: @Sendable ([M.Domain]) -> [M.Domain],
+        readOnlyWhenGrouped: Bool = false
     ) throws -> (outcome: CollapseOutcome<M.Domain>, undecodable: UndecodableRows) {
         let gate = EntityPersistenceGate.forContainer(modelContainer)
         gate.lock.lock()
         defer { gate.lock.unlock() }
-        guard !gate.requiresGroups else { throw EntityPersistenceGroupError.groupedWritesRequired }
+        guard !gate.requiresGroups || readOnlyWhenGrouped else {
+            throw EntityPersistenceGroupError.groupedWritesRequired
+        }
+        try consumeInjectedFetchFailure()
         do {
             let rows = try modelContext.fetch(FetchDescriptor<M>())
             // Convert once and keep the domain value beside its row: the
@@ -447,6 +452,17 @@ public actor EntityDB {
                 """
             )
 
+            // When EntityEditPersistence owns writes for this container, reads
+            // still collapse duplicates in memory without mutating disk.
+            if gate.requiresGroups {
+                let outcome = CollapseOutcome(
+                    survivors: survivors,
+                    removedIDs: [],
+                    duplicateRowCount: rows.count - byID.count
+                )
+                return (outcome, undecodable)
+            }
+
             let removedIDs = Set(byID.keys).subtracting(survivingIDs)
             for id in removedIDs {
                 for entry in byID[id] ?? [] { modelContext.delete(entry.row) }
@@ -464,7 +480,7 @@ public actor EntityDB {
                 }
             }
 
-            try SwiduxAssociationGraph.reconcile(models: [M.self], in: modelContext)
+            try SwiduxAssociationGraph.reconcile(models: [M.self], in: modelContext, strictDuplicates: false)
             // Survivors are chosen from disk, not from state: a foreign write.
             modelContext.author = nil
             try modelContext.save()

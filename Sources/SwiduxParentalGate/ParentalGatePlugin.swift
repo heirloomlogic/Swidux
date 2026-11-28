@@ -37,6 +37,9 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
     private let now: @Sendable () -> Date
     private let lockoutWriter: LockoutWriter?
     private let cooldownClock = CooldownClock()
+    private let expiryID = UUID()
+
+    private static var maxRemainingSeconds: TimeInterval { TimeInterval(Int64.max / 2) }
 
     /// Creates a parental-gate plugin wired into the host app.
     ///
@@ -90,6 +93,14 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
         }
     }
 
+    /// Flushes any pending lockout persistence to the configured key-value store.
+    public func flush() async {
+        let writer = self.lockoutWriter
+        await Task.detached {
+            writer?.flush()
+        }.value
+    }
+
     private func reduceLocal(
         state: inout ParentalGateState,
         action: ParentalGateAction
@@ -134,7 +145,7 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
 
             // Commit the attempt synchronously. A delayed notification must
             // neither validate a different challenge nor bypass the limit.
-            state.attempts += 1
+            state.attempts = state.attempts == .max ? .max : state.attempts + 1
             state.challenge = challengeSource.generate()
             var deadline: ContinuousClock.Instant?
             if state.attempts >= attemptLimit {
@@ -143,12 +154,10 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
                 state.cooldownUntil = until
                 deadline = cooldownClock.pin(until, remaining: cooldown)
             }
-            return Effect { [deadline] send in
+            let expiryEffect = deadline.map { expiry(at: $0) }
+            return Effect { send in
                 await send(.answerRejected)
-                if let deadline {
-                    try await Task.sleep(until: deadline, clock: .continuous)
-                    await send(.cooldownExpired)
-                }
+                try await expiryEffect?(send)
             }
 
         case .answerAccepted, .answerRejected:
@@ -157,11 +166,13 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
             break
 
         case .cooldownExpired:
-            guard let deadline = cooldownDeadline(&state) else { return nil }
-            // Early — a stale expiry from an earlier cooldown, or a deadline
-            // re-pinned since this timer was armed. Wait out the rest rather
-            // than drop it: nothing else may be left to send it.
-            guard ContinuousClock.now >= deadline else { return expiry(at: deadline) }
+            guard state.cooldownUntil != nil else { return nil }
+            if let deadline = cooldownDeadline(&state), ContinuousClock.now < deadline {
+                // Early — a stale expiry from an earlier cooldown, or a deadline
+                // re-pinned since this timer was armed. Wait out the rest rather
+                // than drop it: nothing else may be left to send it.
+                return expiry(at: deadline)
+            }
             state.cooldownUntil = nil
             if state.pendingReason != nil { state.challenge = challengeSource.generate() }
         }
@@ -174,23 +185,35 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
     /// A deadline this process set, or has already seen, keeps the instant it
     /// was pinned to, whatever the wall clock has done since. One seen for the
     /// first time — hydrated from a previous launch, or written by the host —
-    /// is held to at most one cooldown from now, so a clock that has moved
-    /// backward (or an edited store) can't lock the gate for longer.
+    /// is cleared immediately if already elapsed, or otherwise held to at most
+    /// one cooldown from now, so a clock that has moved backward (or an edited
+    /// store) can't lock the gate for longer.
     private func cooldownDeadline(_ state: inout ParentalGateState) -> ContinuousClock.Instant? {
         guard var until = state.cooldownUntil else { return nil }
         if let pinned = cooldownClock.deadline(for: until) { return pinned }
         let now = self.now()
+        guard until > now else {
+            state.cooldownUntil = nil
+            return nil
+        }
         let latest = now.addingTimeInterval(cooldownInterval)
         if until > latest {
             until = latest
             state.cooldownUntil = latest
         }
-        return cooldownClock.pin(until, remaining: .seconds(max(0, until.timeIntervalSince(now))))
+        let rawRemaining = until.timeIntervalSince(now)
+        let boundedRemaining =
+            rawRemaining.isFinite
+            ? min(max(0, rawRemaining), Self.maxRemainingSeconds)
+            : Self.maxRemainingSeconds
+        return cooldownClock.pin(until, remaining: .seconds(boundedRemaining))
     }
 
     /// Sleeps until `deadline`, then reports the cooldown as expired.
+    /// Keyed on `expiryID` with `cancelInFlight: true` so repeated `.request`
+    /// calls during a cooldown replace the previous timer instead of stacking.
     private func expiry(at deadline: ContinuousClock.Instant) -> Effect<ParentalGateAction> {
-        Effect { send in
+        cancellable(id: expiryID, cancelInFlight: true) { send in
             try await Task.sleep(until: deadline, clock: .continuous)
             await send(.cooldownExpired)
         }
@@ -218,7 +241,8 @@ private final class CooldownClock {
     }
 
     func pin(_ until: Date, remaining: Duration) -> ContinuousClock.Instant {
-        let deadline = ContinuousClock.now.advanced(by: remaining)
+        let clamped = min(max(.zero, remaining), .seconds(Int64.max / 2))
+        let deadline = ContinuousClock.now.advanced(by: clamped)
         pinned = (until, deadline)
         return deadline
     }
@@ -247,7 +271,8 @@ private final class LockoutWriter: Sendable {
 
     func flush() {
         writing.withLock { _ in
-            _ = store.setValue(latest.withLock { $0 }, for: .parentalGateLockout)
+            guard let lockout = latest.withLock({ $0 }) else { return }
+            _ = store.setValue(lockout, for: .parentalGateLockout)
         }
     }
 }

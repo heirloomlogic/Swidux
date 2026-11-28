@@ -89,7 +89,7 @@ actor StallingAnalyticsService: AnalyticsService {
 /// A service whose calls never return, for exercising flush timeouts.
 actor HangingAnalyticsService: AnalyticsService {
     private func hang() async {
-        while true {
+        while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(3600))
         }
     }

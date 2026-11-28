@@ -16,7 +16,7 @@ import Swidux
 /// disk; a fetch that fails leaves the corresponding `EntityStore` untouched.
 public struct PersistenceFailure: Sendable {
     /// Which kind of operation failed.
-    public enum Operation: Sendable {
+    public enum Operation: Sendable, Equatable, Hashable {
         /// A debounced flush batch (upserts and/or deletions) failed to save.
         case save
         /// A hydration / re-hydration fetch failed.

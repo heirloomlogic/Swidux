@@ -369,6 +369,74 @@ struct KillswitchPluginTests {
         try await driveBoundedFetch(honorsCancellation: false)
     }
 
+    @Test("cancelling an uncooperative fetch cancels work and timer without waiting for fetchTimeout")
+    func cancelledUncooperativeFetchCompletesImmediately() async throws {
+        let pending = PendingKillswitchFetch(honorsCancellation: false)
+        defer { pending.release() }
+        let service = KillswitchService(
+            fetch: { try await pending.fetch() }, loadCached: { nil }, saveCached: { _ in },
+            cacheLifetime: 3_600, fetchTimeout: 30)
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.forceFetch)))
+        var dispatched: [TestAction] = []
+        let clock = ContinuousClock()
+        let started = clock.now
+        let run = Task { @MainActor in
+            try? await effect { dispatched.append($0) }
+        }
+        for await _ in pending.started { break }
+        run.cancel()
+        await run.value
+
+        #expect(clock.now - started < .seconds(5), "cancellation waited on fetchTimeout")
+        #expect(pending.wasCancelled)
+        #expect(plugin.failureLog.lastLogged == nil)
+        #expect(dispatched.count == 1)
+        if case .killswitch(.fetchFailed(let message)) = dispatched.first {
+            #expect(message != URLError(.timedOut).localizedDescription)
+        } else {
+            Issue.record("Expected fetchFailed with CancellationError, got \(dispatched)")
+        }
+        for action in dispatched { _ = plugin.reduce(state: &state, action: action) }
+        #expect(state.killswitch.isFetching == false)
+    }
+
+    @Test("Store.cancelEffects() cancels a hanging killswitch fetch without waiting for fetchTimeout")
+    func storeCancelEffectsAbortsHangingFetchImmediately() async throws {
+        let pending = PendingKillswitchFetch(honorsCancellation: false)
+        defer { pending.release() }
+        defer { pending.release() }
+        let service = KillswitchService(
+            fetch: { try await pending.fetch() }, loadCached: { nil }, saveCached: { _ in },
+            cacheLifetime: 3_600, fetchTimeout: 30)
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: service,
+            appVersion: { "1.0.0" },
+            openURL: { _ in }
+        )
+        let plugins = PluginHost<KillswitchSliceRoot, KillswitchUndoAction>()
+        plugins.register(plugin)
+        let store = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: plugins)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        store.send(.killswitch(.forceFetch))
+        for await _ in pending.started { break }
+        store.cancelEffects()
+
+        for _ in 0..<500 where !pending.wasCancelled || store.killswitch.isFetching {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(clock.now - started < .seconds(5))
+        #expect(pending.wasCancelled)
+        #expect(store.killswitch.isFetching == false)
+        #expect(plugin.failureLog.lastLogged == nil)
+    }
+
     // MARK: - Cold launch
 
     @Test("a cold-launch fetch shows the cached verdict before the network answers")

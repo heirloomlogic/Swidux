@@ -86,29 +86,56 @@ package final class FetchFailureLog: Sendable {
         return parts.string ?? "(unparseable URL)"
     }
 
-    /// A one-line description of `error` that names the cause.
+    /// A one-line description of `error` that names the cause without exposing
+    /// `NSError.userInfo` (which can hold failing URLs, queries, or credentials)
+    /// or multi-line / control-character log injections.
     ///
     /// A decoding failure reports its key path and reason; the stock
     /// `localizedDescription` says only that the data isn't in the correct
     /// format. A `URLError` reports its message and code; its `description`
-    /// includes the failing URL, query and all. A decoding reason may quote a
-    /// value from the config, such as an unknown flag type.
+    /// includes the failing URL, query and all. Any other error reports only its
+    /// domain and code (`"<domain> error <code>"`).
     static func summary(of error: any Error) -> String {
+        let raw: String
         if let error = error as? DecodingError {
             let context: DecodingError.Context
             switch error {
             case .typeMismatch(_, let found), .valueNotFound(_, let found), .keyNotFound(_, let found),
                 .dataCorrupted(let found):
                 context = found
+                let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+                raw = "decoding failed\(path.isEmpty ? "" : " at \(path)"): \(context.debugDescription)"
             @unknown default:
-                return error.localizedDescription
+                raw = error.localizedDescription
             }
-            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
-            return "decoding failed\(path.isEmpty ? "" : " at \(path)"): \(context.debugDescription)"
+        } else if let error = error as? URLError {
+            raw = "\(error.localizedDescription) (URLError \(error.code.rawValue))"
+        } else if let localized = error as? any LocalizedError,
+            let description = localized.errorDescription,
+            !description.isEmpty
+        {
+            raw = description
+        } else {
+            let nsError = error as NSError
+            raw = "\(nsError.domain) error \(nsError.code)"
         }
-        if let error = error as? URLError {
-            return "\(error.localizedDescription) (URLError \(error.code.rawValue))"
+        return sanitize(raw)
+    }
+
+    private static let forbiddenLogScalars = CharacterSet.controlCharacters.union(.newlines)
+
+    /// Replaces newlines and control characters with spaces so error summaries
+    /// cannot inject forged log lines or terminal escapes.
+    private static func sanitize(_ string: String) -> String {
+        var result = String.UnicodeScalarView()
+        result.reserveCapacity(string.unicodeScalars.count)
+        for scalar in string.unicodeScalars {
+            if forbiddenLogScalars.contains(scalar) {
+                result.append(" ")
+            } else {
+                result.append(scalar)
+            }
         }
-        return String(describing: error)
+        return String(result)
     }
 }

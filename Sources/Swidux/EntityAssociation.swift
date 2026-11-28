@@ -115,17 +115,65 @@ where
         return AnyEntityAssociation(
             identity: identity, parentStore: parents, childStore: children, ownerField: owner,
             parentDeletion: parentDeletion,
-            linkedChildIDs: { parentID, state in
-                state[keyPath: children].values.filter { $0[keyPath: owner] == parentID }.map(\.id)
+            ownerID: { childID, state in
+                state[keyPath: children][childID]?[keyPath: owner]
             },
-            makeParentDeletion: { parentID, baseline in
+            containsParent: { parentID, state in
+                state[keyPath: parents][parentID] != nil
+            },
+            detachChildDraft: { childID, session in
+                try session.updateAssociationDraft(childID, store: children) { $0[keyPath: owner] = nil }
+            },
+            makeChildDeletionGuard: { childID, upstreamParentID, baseline in
+                let baselineHadParent = baseline[keyPath: parents][upstreamParentID] != nil
+                let childIdentity = EntityEditEntityIdentity(Child.self, id: childID)
+                let parentIdentity = EntityEditEntityIdentity(Parent.self, id: upstreamParentID)
+                let field = name
+                let policy = removal
+                return EntityEditOperation(
+                    key: "incoming-delete:\(identity):\(childID)",
+                    validate: { state in
+                        if baselineHadParent, state[keyPath: parents][upstreamParentID] == nil {
+                            return [
+                                EntityEditConflict(
+                                    entity: parentIdentity, field: field, kind: .missingEntity,
+                                    original: EntityEditValue(upstreamParentID), current: nil, proposed: nil)
+                            ]
+                        }
+                        guard let currentChild = state[keyPath: children][childID] else { return [] }
+                        let currentOwner = currentChild[keyPath: owner]
+                        guard currentOwner == upstreamParentID else {
+                            return [
+                                EntityEditConflict(
+                                    entity: childIdentity, field: field, kind: .associationChanged,
+                                    original: EntityEditValue(Optional(upstreamParentID)),
+                                    current: EntityEditValue(currentOwner),
+                                    proposed: EntityEditValue(EntityEditDeletion()))
+                            ]
+                        }
+                        guard policy != .restrict else {
+                            return [
+                                EntityEditConflict(
+                                    entity: childIdentity, field: field, kind: .restrictedAssociation,
+                                    original: EntityEditValue(upstreamParentID),
+                                    current: EntityEditValue(upstreamParentID),
+                                    proposed: EntityEditValue(EntityEditDeletion()))
+                            ]
+                        }
+                        return []
+                    },
+                    mutate: { _ in })
+            },
+            prepareParentDeletion: { parentID, baseline in
                 guard let originalParent = baseline[keyPath: parents][parentID] else {
                     throw EntityEditDefinitionError.missingEntity
                 }
                 let originalChildren = baseline[keyPath: children].values.filter { $0[keyPath: owner] == parentID }
+                let originalIDs = originalChildren.map(\.id)
+                let originalByID = Dictionary(uniqueKeysWithValues: originalChildren.map { ($0.id, $0) })
                 let parentIdentity = EntityEditEntityIdentity(Parent.self, id: parentID)
                 let field = name
-                return EntityEditOperation(
+                let operation = EntityEditOperation<State>(
                     key: "parent-delete:\(identity):\(parentID)",
                     validate: { state in
                         guard let currentParent = state[keyPath: parents][parentID] else {
@@ -145,7 +193,6 @@ where
                             ]
                         }
                         let currentChildren = state[keyPath: children].values.filter { $0[keyPath: owner] == parentID }
-                        let originalByID = Dictionary(uniqueKeysWithValues: originalChildren.map { ($0.id, $0) })
                         let currentByID = Dictionary(uniqueKeysWithValues: currentChildren.map { ($0.id, $0) })
                         let graphMatches =
                             originalByID.keys == currentByID.keys
@@ -173,17 +220,16 @@ where
                     mutate: { state in
                         switch parentDeletion {
                         case .detach:
-                            for child in originalChildren {
-                                state[keyPath: children].modify(child.id) { $0[keyPath: owner] = nil }
+                            for id in originalIDs {
+                                state[keyPath: children].modify(id) { $0[keyPath: owner] = nil }
                             }
                         case .delete:
-                            for child in originalChildren {
-                                state[keyPath: children][child.id] = nil
-                            }
+                            state[keyPath: children].remove(ids: originalIDs)
                         case .restrict:
                             break
                         }
                     })
+                return (originalIDs, operation)
             })
     }
 }
@@ -195,8 +241,11 @@ struct AnyEntityAssociation<State> where State: Sendable {
     let childStore: AnyKeyPath
     let ownerField: AnyKeyPath
     let parentDeletion: EntityAssociationPolicy
-    let linkedChildIDs: (UUID, State) -> [UUID]
-    let makeParentDeletion: (UUID, State) throws -> EntityEditOperation<State>
+    let ownerID: (UUID, State) -> UUID?
+    let containsParent: (UUID, State) -> Bool
+    let detachChildDraft: (UUID, EntityEditSession<State>) throws -> Void
+    let makeChildDeletionGuard: (UUID, UUID, State) -> EntityEditOperation<State>
+    let prepareParentDeletion: (UUID, State) throws -> (linkedChildIDs: [UUID], operation: EntityEditOperation<State>)
 }
 
 /// The complete set of named associations an edit session may modify.
@@ -238,56 +287,84 @@ public struct EntityAssociationCatalog<State> where State: Sendable {
         }
         undoEdges.append { before, after in
             var operations: [EntityEditOperation<State>] = []
-            for child in before[keyPath: association.children].values {
-                let operation = fieldUndo(
-                    before: before, after: after, store: association.children,
-                    id: child.id, field: association.owner, name: association.name)
-                let restoresChild = after[keyPath: association.children][child.id] == nil
-                guard operation != nil || restoresChild else { continue }
-                if let operation { operations.append(operation) }
-                if let parentID = child[keyPath: association.owner],
-                    after[keyPath: association.parents][parentID] != nil
-                {
-                    operations.append(
-                        EntityEditOperation(
-                            key: "undo-parent:\(association.name):\(parentID)",
-                            validate: { state in
-                                guard state[keyPath: association.parents][parentID] == nil else { return [] }
-                                return [
-                                    EntityEditConflict(
-                                        entity: EntityEditEntityIdentity(Parent.self, id: parentID),
-                                        field: association.name, kind: .missingEntity,
-                                        original: EntityEditValue(parentID), current: nil, proposed: nil)
-                                ]
-                            }, mutate: { _ in }))
+            if before[keyPath: association.children] != after[keyPath: association.children] {
+                var guardedParents: Set<UUID> = []
+                for child in before[keyPath: association.children].values {
+                    let operation = fieldUndo(
+                        before: before, after: after, store: association.children,
+                        id: child.id, field: association.owner, name: association.name)
+                    let restoresChild = after[keyPath: association.children][child.id] == nil
+                    guard operation != nil || restoresChild else { continue }
+                    if let operation { operations.append(operation) }
+                    if let parentID = child[keyPath: association.owner],
+                        after[keyPath: association.parents][parentID] != nil,
+                        guardedParents.insert(parentID).inserted
+                    {
+                        operations.append(
+                            EntityEditOperation(
+                                key: "undo-parent:\(association.name):\(parentID)",
+                                validate: { state in
+                                    guard state[keyPath: association.parents][parentID] == nil else { return [] }
+                                    return [
+                                        EntityEditConflict(
+                                            entity: EntityEditEntityIdentity(Parent.self, id: parentID),
+                                            field: association.name, kind: .missingEntity,
+                                            original: EntityEditValue(parentID), current: nil, proposed: nil)
+                                    ]
+                                }, mutate: { _ in }))
+                    }
                 }
             }
-            for parent in after[keyPath: association.parents].values
-            where before[keyPath: association.parents][parent.id] == nil {
-                let expectedChildren = Set(association.children(of: parent.id, in: after).map(\.id))
-                operations.append(
-                    EntityEditOperation(
-                        key: "undo-dependents:\(association.name):\(parent.id)",
-                        validate: { state in
-                            let currentChildren = Set(association.children(of: parent.id, in: state).map(\.id))
-                            guard currentChildren != expectedChildren else { return [] }
-                            return [
-                                EntityEditConflict(
-                                    entity: EntityEditEntityIdentity(Parent.self, id: parent.id),
-                                    field: association.name, kind: .associationChanged,
-                                    original: EntityEditValue(expectedChildren),
-                                    current: EntityEditValue(currentChildren),
-                                    proposed: EntityEditValue(EntityEditDeletion()))
-                            ]
-                        }, mutate: { _ in }))
+            if before[keyPath: association.parents] != after[keyPath: association.parents] {
+                var createdParentIDs: Set<UUID> = []
+                for parent in after[keyPath: association.parents].values
+                where before[keyPath: association.parents][parent.id] == nil {
+                    createdParentIDs.insert(parent.id)
+                }
+                if !createdParentIDs.isEmpty {
+                    var expectedByParent: [UUID: Set<UUID>] = [:]
+                    for child in after[keyPath: association.children].values {
+                        if let ownerID = child[keyPath: association.owner], createdParentIDs.contains(ownerID) {
+                            expectedByParent[ownerID, default: []].insert(child.id)
+                        }
+                    }
+                    for parentID in createdParentIDs {
+                        let expectedChildren = expectedByParent[parentID] ?? []
+                        operations.append(
+                            EntityEditOperation(
+                                key: "undo-dependents:\(association.name):\(parentID)",
+                                validate: { state in
+                                    var currentChildren: Set<UUID> = []
+                                    for child in state[keyPath: association.children].values
+                                    where child[keyPath: association.owner] == parentID {
+                                        currentChildren.insert(child.id)
+                                    }
+                                    guard currentChildren != expectedChildren else { return [] }
+                                    return [
+                                        EntityEditConflict(
+                                            entity: EntityEditEntityIdentity(Parent.self, id: parentID),
+                                            field: association.name, kind: .associationChanged,
+                                            original: EntityEditValue(expectedChildren),
+                                            current: EntityEditValue(currentChildren),
+                                            proposed: EntityEditValue(EntityEditDeletion()))
+                                    ]
+                                }, mutate: { _ in }))
+                    }
+                }
             }
             return operations
         }
         entries.append(candidate)
     }
 
-    func undoOperations(before: State, after: State) -> [EntityEditOperation<State>] {
-        undoStores.values.flatMap { $0(before, after) } + undoEdges.flatMap { $0(before, after) }
+    func undoOperations(
+        before: State, after: State, affectedStores: Set<AnyKeyPath>? = nil
+    ) -> [EntityEditOperation<State>] {
+        let storeOperations = undoStores.flatMap { keyPath, build -> [EntityEditOperation<State>] in
+            if let affectedStores, !affectedStores.contains(keyPath) { return [] }
+            return build(before, after)
+        }
+        return storeOperations + undoEdges.flatMap { $0(before, after) }
     }
 
     func contains<Parent, Child>(_ association: EntityAssociation<State, Parent, Child>) -> Bool
@@ -309,6 +386,12 @@ public struct EntityAssociationCatalog<State> where State: Sendable {
     func associations<Parent>(for store: WritableKeyPath<State, EntityStore<Parent>>) -> [AnyEntityAssociation<State>]
     where Parent: Identifiable & Equatable & Sendable, Parent.ID == UUID {
         entries.filter { $0.identity.parentType == ObjectIdentifier(Parent.self) && $0.parentStore == store }
+    }
+
+    func incomingAssociations(
+        for childStore: AnyKeyPath, childType: ObjectIdentifier
+    ) -> [AnyEntityAssociation<State>] {
+        entries.filter { $0.identity.childType == childType && $0.childStore == childStore }
     }
 
     func hasAssociations<Parent>(parentStore: WritableKeyPath<State, EntityStore<Parent>>) -> Bool
@@ -429,7 +512,8 @@ extension EntityEditSession {
                             return [
                                 EntityEditConflict(
                                     entity: EntityEditEntityIdentity(Parent.self, id: parentID),
-                                    field: association.name, kind: .missingEntity, original: nil, current: nil,
+                                    field: association.name, kind: .missingEntity,
+                                    original: EntityEditValue(parentID), current: nil,
                                     proposed: nil)
                             ]
                         }
@@ -512,15 +596,27 @@ extension EntityEditSession {
                 EntityEditOperation(
                     key: "reparent:\(association.identity):\(childID)",
                     validate: { state in
-                        guard state[keyPath: association.parents][sourceParentID] != nil,
-                            state[keyPath: association.parents][destinationParentID] != nil
-                        else {
-                            return [
+                        var missingParents: [EntityEditConflict] = []
+                        if state[keyPath: association.parents][sourceParentID] == nil {
+                            missingParents.append(
                                 EntityEditConflict(
-                                    entity: identity, field: association.name, kind: .missingEntity,
+                                    entity: EntityEditEntityIdentity(Parent.self, id: sourceParentID),
+                                    field: association.name, kind: .missingEntity,
                                     original: EntityEditValue(sourceParentID), current: nil,
-                                    proposed: EntityEditValue(destinationParentID))
-                            ]
+                                    proposed: EntityEditValue(destinationParentID)))
+                        }
+                        if destinationParentID != sourceParentID,
+                            state[keyPath: association.parents][destinationParentID] == nil
+                        {
+                            missingParents.append(
+                                EntityEditConflict(
+                                    entity: EntityEditEntityIdentity(Parent.self, id: destinationParentID),
+                                    field: association.name, kind: .missingEntity,
+                                    original: EntityEditValue(sourceParentID), current: nil,
+                                    proposed: EntityEditValue(destinationParentID)))
+                        }
+                        if !missingParents.isEmpty {
+                            return missingParents
                         }
                         guard let current = state[keyPath: association.children][childID] else {
                             return [
@@ -559,27 +655,55 @@ extension EntityEditSession {
             guard let original = baseline[keyPath: store][parentID] else {
                 throw EntityEditDefinitionError.missingEntity
             }
-            if registered.contains(where: {
-                $0.parentDeletion == .delete && !$0.linkedChildIDs(parentID, baseline).isEmpty
-                    && hasAssociations(parentStore: $0.childStore, parentType: $0.identity.childType)
+            let prepared = try registered.map { association in
+                try (association: association, prepared: association.prepareParentDeletion(parentID, baseline))
+            }
+            if prepared.contains(where: {
+                $0.association.parentDeletion == .delete && !$0.prepared.linkedChildIDs.isEmpty
+                    && hasAssociations(
+                        parentStore: $0.association.childStore, parentType: $0.association.identity.childType)
             }) {
                 throw EntityEditDefinitionError.nestedAssociationDeletionUnsupported
             }
             try registerDestructiveEntity(parentID, type: ObjectIdentifier(Parent.self), store: store)
-            for association in registered {
-                if association.parentDeletion != .restrict,
-                    !association.linkedChildIDs(parentID, baseline).isEmpty
-                {
+            markDeletedDraft(parentID, store: store)
+            for incoming in incomingAssociations(for: store, childType: ObjectIdentifier(Parent.self)) {
+                guard let upstreamParentID = incoming.ownerID(parentID, baseline),
+                    !isDestructiveEntity(
+                        upstreamParentID, type: incoming.identity.parentType, store: incoming.parentStore)
+                else { continue }
+                if incoming.containsParent(upstreamParentID, baseline) {
+                    try registerAssociationParent(
+                        upstreamParentID, association: incoming.identity, store: incoming.parentStore)
+                }
+                try append(incoming.makeChildDeletionGuard(parentID, upstreamParentID, baseline))
+            }
+            for item in prepared {
+                let association = item.association
+                let linked = item.prepared.linkedChildIDs
+                if association.parentDeletion != .restrict, !linked.isEmpty {
                     markAffectedAssociationStore(association.childStore)
                 }
-                if association.parentDeletion == .delete {
-                    for childID in association.linkedChildIDs(parentID, baseline) {
+                switch association.parentDeletion {
+                case .delete:
+                    for childID in linked {
                         try registerDestructiveEntity(
                             childID, type: association.identity.childType, store: association.childStore)
+                        markDeletedDraft(
+                            childID, type: association.identity.childType, store: association.childStore)
                     }
+                case .detach:
+                    for childID in linked {
+                        try registerAssociationChild(
+                            childID, type: association.identity.childType, store: association.childStore,
+                            association: association.identity, deletes: false)
+                        try association.detachChildDraft(childID, self)
+                    }
+                case .restrict:
+                    break
                 }
                 try registerDeletedAssociationParent(parentID, association: association.identity)
-                try append(try association.makeParentDeletion(parentID, baseline))
+                try append(item.prepared.operation)
             }
             let identity = EntityEditEntityIdentity(Parent.self, id: parentID)
             try append(

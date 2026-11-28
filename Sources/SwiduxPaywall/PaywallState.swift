@@ -56,3 +56,8 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     /// `true` when the user is entitled via subscription or permanent license.
     public var isGateSatisfied: Bool { isPro || hasPermanentLicense }
 }
+
+extension PaywallStateObserver {
+    /// `true` when the user is entitled via subscription or permanent license.
+    public var isGateSatisfied: Bool { isPro || hasPermanentLicense }
+}

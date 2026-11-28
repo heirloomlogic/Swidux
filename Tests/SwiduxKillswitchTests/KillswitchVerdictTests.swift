@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import SwiduxKillswitch
@@ -85,11 +86,18 @@ struct KillswitchVerdictTests {
     }
 
     @Test(
-        "openableUpdateURL honours only safe schemes",
+        "openableUpdateURL honours only safe schemes with a non-empty host",
         arguments: [
             ("https://example.com/update", true),
+            ("HTTPS://example.com/update", true),
             ("itms-apps://apps.apple.com/app/id1", true),
+            ("ITMS-APPS://apps.apple.com/app/id1", true),
             ("macappstore://apps.apple.com/app/id1", true),
+            ("MACAPPSTORE://apps.apple.com/app/id1", true),
+            ("https://", false),
+            ("itms-apps://", false),
+            ("macappstore://", false),
+            ("https:///path", false),
             ("http://example.com/update", false),
             ("ftp://example.com/update", false),
             ("someapp://deeplink", false),
@@ -161,5 +169,18 @@ struct KillswitchVerdictTests {
             """
         let config = try JSONDecoder().decode(KillswitchConfig.self, from: Data(json.utf8))
         #expect(config == KillswitchConfig(minimumSupportedVersion: "2.0.0"))
+    }
+
+    @Test("killswitchBlocker modifier and KillswitchBlockerView construct cleanly")
+    @MainActor
+    func blockerViewConstructs() {
+        let blocked = KillswitchVerdict.blocked(
+            title: "Update Required",
+            message: String(repeating: "Long update instructions. ", count: 20),
+            updateURL: URL(static: "https://example.com/update")
+        )
+        _ = Text("App").killswitchBlocker(verdict: blocked, onUpdate: {})
+        _ = Text("App").killswitchBlocker(verdict: .allowed, onUpdate: {})
+        _ = KillswitchBlockerView(title: "Update", message: "Please update.", onUpdate: {})
     }
 }

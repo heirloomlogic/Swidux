@@ -215,23 +215,28 @@ public final class EntityEditSession<State> where State: Sendable {
         }
 
         let box: EntityEditDraftBox<Entity>
+        let isNewDraft: Bool
         if let existing = drafts[recordIdentity] {
             guard let typed = existing as? EntityEditDraftBox<Entity> else {
                 throw EntityEditDefinitionError.duplicateFieldIdentity
             }
             box = typed
+            isNewDraft = false
         } else {
             guard let original = baseline[keyPath: store][id] else {
                 throw EntityEditDefinitionError.missingEntity
             }
             box = EntityEditDraftBox(original)
-            drafts[recordIdentity] = box
+            isNewDraft = true
         }
         let previous = box.draft[keyPath: field]
         box.draft[keyPath: field] = proposed
         guard box.draft.id == id else {
             box.draft[keyPath: field] = previous
             throw EntityEditDefinitionError.identityMutation
+        }
+        if isNewDraft {
+            drafts[recordIdentity] = box
         }
         names[nameIdentity] = field
 
@@ -317,11 +322,7 @@ public final class EntityEditSession<State> where State: Sendable {
         for operation in operations {
             conflicts.append(contentsOf: operation.validate(state))
         }
-        conflicts.sort {
-            ($0.entity.typeName, $0.entity.id.uuidString, $0.field, String(describing: $0.kind)) < (
-                $1.entity.typeName, $1.entity.id.uuidString, $1.field, String(describing: $1.kind)
-            )
-        }
+        sortEditConflicts(&conflicts)
         guard conflicts.isEmpty else { return (EntityEditResult(conflicts: conflicts), state) }
 
         var staged = state
@@ -346,7 +347,8 @@ public final class EntityEditSession<State> where State: Sendable {
     public func apply(to state: inout State) -> EntityEditResult {
         let staged = preview(applyingTo: state)
         guard staged.result.wasApplied else { return staged.result }
-        var undos = associations.undoOperations(before: state, after: staged.state)
+        var undos = associations.undoOperations(
+            before: state, after: staged.state, affectedStores: affectedStores)
         undos.append(contentsOf: undoFields.values.compactMap { $0(state, staged.state) })
         undoReceipt = EntityEditUndo(
             operations: undos, affectedStores: affectedStores, readDependencies: readDependencies)
@@ -427,13 +429,33 @@ public final class EntityEditSession<State> where State: Sendable {
         associations.hasAssociations(parentStore: parentStore, parentType: parentType)
     }
 
+    func incomingAssociations(
+        for childStore: AnyKeyPath, childType: ObjectIdentifier
+    ) -> [AnyEntityAssociation<State>] {
+        associations.incomingAssociations(for: childStore, childType: childType)
+    }
+
+    func isDestructiveEntity(_ id: UUID, type: ObjectIdentifier, store: AnyKeyPath) -> Bool {
+        destructiveEntities.contains(
+            EntityEditRecordIdentity(store: EntityEditStoreIdentity(entityType: type, keyPath: store), id: id))
+    }
+
     func registerAssociationChild<Child>(
         _ childID: UUID, store: WritableKeyPath<State, EntityStore<Child>>, association: EntityAssociationIdentity,
         creates: Bool = false, deletes: Bool
     ) throws where Child: Identifiable & Equatable & Sendable, Child.ID == UUID {
+        try registerAssociationChild(
+            childID, type: ObjectIdentifier(Child.self), store: store, association: association,
+            creates: creates, deletes: deletes)
+    }
+
+    func registerAssociationChild(
+        _ childID: UUID, type: ObjectIdentifier, store: AnyKeyPath, association: EntityAssociationIdentity,
+        creates: Bool = false, deletes: Bool
+    ) throws {
         let command = "\(association):\(childID)"
         let record = EntityEditRecordIdentity(
-            store: EntityEditStoreIdentity(entityType: ObjectIdentifier(Child.self), keyPath: store), id: childID)
+            store: EntityEditStoreIdentity(entityType: type, keyPath: store), id: childID)
         guard !destructiveEntities.contains(record) else { throw EntityEditDefinitionError.duplicateOperation }
         if creates || deletes {
             guard !associationChildEntities.contains(record) else {
@@ -441,7 +463,7 @@ public final class EntityEditSession<State> where State: Sendable {
             }
         }
         if deletes {
-            guard !associations.hasAssociations(parentStore: store) else {
+            guard !associations.hasAssociations(parentStore: store, parentType: type) else {
                 throw EntityEditDefinitionError.nestedAssociationDeletionUnsupported
             }
             guard !fields.keys.contains(where: { $0.entity == record }) else {
@@ -505,8 +527,12 @@ public final class EntityEditSession<State> where State: Sendable {
 
     func markDeletedDraft<Child>(_ childID: UUID, store: WritableKeyPath<State, EntityStore<Child>>)
     where Child: Identifiable & Equatable & Sendable, Child.ID == UUID {
+        markDeletedDraft(childID, type: ObjectIdentifier(Child.self), store: store)
+    }
+
+    func markDeletedDraft(_ entityID: UUID, type: ObjectIdentifier, store: AnyKeyPath) {
         let record = EntityEditRecordIdentity(
-            store: EntityEditStoreIdentity(entityType: ObjectIdentifier(Child.self), keyPath: store), id: childID)
+            store: EntityEditStoreIdentity(entityType: type, keyPath: store), id: entityID)
         deletedDrafts.insert(record)
     }
 
@@ -520,6 +546,14 @@ public final class EntityEditSession<State> where State: Sendable {
                 entity: EntityEditEntityIdentity(State.self, id: UUID.zero), field: "session", kind: kind,
                 original: nil, current: nil, proposed: nil)
         ])
+    }
+}
+
+func sortEditConflicts(_ conflicts: inout [EntityEditConflict]) {
+    conflicts.sort {
+        ($0.entity.typeName, $0.entity.id.uuidString, $0.field, String(describing: $0.kind)) < (
+            $1.entity.typeName, $1.entity.id.uuidString, $1.field, String(describing: $1.kind)
+        )
     }
 }
 

@@ -122,5 +122,93 @@ final class AssociationMacroTests: XCTestCase {
         XCTAssertTrue(diagnostics.contains { $0.contains("_swidux_parentIDReference") })
         XCTAssertTrue(diagnostics.contains { $0.contains("_swidux_payloadData") })
     }
+
+    func testPublicAssociationKeepsReferenceStorageInternalAndFileprivateModelUsesFileprivate() throws {
+        let (publicSource, publicDiagnostics) = try expand(
+            """
+            @Persisted
+            public struct PublicChild {
+                public var id: UUID
+                @BelongsTo(InternalParent.self, inverse: "childIDs") public var parentID: UUID?
+            }
+            """)
+        XCTAssertEqual(publicDiagnostics, [])
+        XCTAssertTrue(publicSource.contains("public final class PublicChildModel: PersistableModel"))
+        XCTAssertTrue(publicSource.contains("public var parentID: UUID?"))
+        XCTAssertTrue(
+            publicSource.contains(
+                "@Relationship(deleteRule: .nullify, inverse: associationInverse(InternalParent.self, \"childIDs\")) var _swidux_parentIDReference: InternalParentModel? = nil"
+            ))
+        XCTAssertFalse(publicSource.contains("public var _swidux_parentIDReference"))
+
+        let parsed = Parser.parse(
+            source: """
+                private enum Scope {
+                    @Persisted
+                    public struct ScopedChild {
+                        public var id: UUID
+                        @BelongsTo(InternalParent.self, inverse: "childIDs") public var parentID: UUID?
+                    }
+                }
+                """)
+        let enumDecl = parsed.statements.first!.item.cast(EnumDeclSyntax.self)
+        let structDecl = enumDecl.memberBlock.members.first!.decl.cast(StructDeclSyntax.self)
+        let context = BasicMacroExpansionContext(lexicalContext: [Syntax(enumDecl)])
+        let attribute = structDecl.attributes.first!.as(AttributeSyntax.self)!
+        let peers = try PersistedMacro.expansion(of: attribute, providingPeersOf: structDecl, in: context)
+        let extensions = try PersistedMacro.expansion(
+            of: attribute, attachedTo: structDecl,
+            providingExtensionsOf: MemberTypeSyntax(
+                baseType: IdentifierTypeSyntax(name: enumDecl.name.trimmed), name: structDecl.name.trimmed),
+            conformingTo: [], in: context)
+        let scopedSource = (peers.map(\.description) + extensions.map(\.description)).joined(separator: "\n")
+        XCTAssertEqual(context.diagnostics.map(\.message), [])
+        XCTAssertTrue(scopedSource.contains("fileprivate final class ScopedChildModel: PersistableModel"))
+        XCTAssertTrue(scopedSource.contains("fileprivate typealias Model = Scope.ScopedChildModel"))
+        XCTAssertTrue(scopedSource.contains("fileprivate var _swidux_parentIDReference: InternalParentModel? = nil"))
+    }
+
+    func testGenericArrayAndQualifiedAssociationMarkers() throws {
+        let (source, diagnostics) = try expand(
+            """
+            @Persisted
+            struct Parent {
+                var id: UUID
+                @SwiduxPersistence.HasMany(Child.self, inverse: "ownerID") var childIDs: Array<UUID> = []
+                @HasMany(Child.self, inverse: "reviewerID") var reviewIDs: Swift.Array<Foundation.UUID> = []
+            }
+            """)
+        XCTAssertEqual(diagnostics, [])
+        XCTAssertTrue(source.contains("var childIDs: Array<UUID> = []"))
+        XCTAssertTrue(source.contains("var reviewIDs: Swift.Array<Foundation.UUID> = []"))
+        XCTAssertTrue(source.contains("var _swidux_childIDsReference: [ChildModel]? = nil"))
+        XCTAssertTrue(source.contains("var _swidux_reviewIDsReference: [ChildModel]? = nil"))
+    }
+
+    func testBacktickedAssociationPropertiesAndDestinations() throws {
+        let (source, diagnostics) = try expand(
+            """
+            @Persisted
+            struct `Class` {
+                var id: UUID
+                @SwiduxPersistence.BelongsTo(`Protocol`.self, inverse: "default") var `switch`: UUID?
+            }
+            """)
+        XCTAssertEqual(diagnostics, [])
+        XCTAssertTrue(source.contains("final class ClassModel: PersistableModel"))
+        XCTAssertTrue(source.contains("var `switch`: UUID?"))
+        XCTAssertTrue(
+            source.contains(
+                "@Relationship(deleteRule: .nullify, inverse: associationInverse(`Protocol`.self, \"default\")) var _swidux_switchReference: ProtocolModel? = nil"
+            ))
+        XCTAssertTrue(
+            source.contains(
+                ".belongsTo(property: \"switch\", inverse: \"default\", destination: `Protocol`.self, id: \\ClassModel.`switch`, reference: \\ClassModel._swidux_switchReference)"
+            ))
+        XCTAssertTrue(source.contains("case \"switch\": return \\ClassModel._swidux_switchReference"))
+        XCTAssertTrue(source.contains("self.`switch` = domain.`switch`"))
+        XCTAssertTrue(source.contains("`switch`: `switch`"))
+        XCTAssertFalse(Parser.parse(source: source).hasError)
+    }
 }
 #endif

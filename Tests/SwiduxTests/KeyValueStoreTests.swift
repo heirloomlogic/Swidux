@@ -205,6 +205,20 @@ struct UserDefaultsKeyValueStoreTests {
         #expect(store.contains(.greeting))
         #expect(store.value(.greeting) == nil)
     }
+
+    @Test("Non-Data values stored directly return nil while contains stays true")
+    func nonDataValuesReturnNil() throws {
+        let (defaults, teardown) = try makeSuite()
+        defer { teardown() }
+        let store = UserDefaultsKeyValueStore(suite: defaults)
+
+        defaults.set("plain-string", forKey: "greeting")
+        defaults.set(42, forKey: "answer")
+        #expect(store.contains(.greeting))
+        #expect(store.contains(.answer))
+        #expect(store.value(.greeting) == nil)
+        #expect(store.value(.answer) == nil)
+    }
 }
 
 // MARK: - Integration: reducer dispatches → effect writes to KV store

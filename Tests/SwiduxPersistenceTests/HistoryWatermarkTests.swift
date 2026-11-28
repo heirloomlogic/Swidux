@@ -970,6 +970,31 @@ struct HistoryWatermarkTests {
         #expect(store.notes[kept] != nil)
     }
 
+    @Test("a preferInMemory re-hydration that left an absence undecided does not anchor past it")
+    func preferInMemoryUndecidedAbsenceDoesNotAnchor() async throws {
+        let container = try makeNotesContainer()
+        let coordinator = try makeNotesCoordinator(container: container, debounce: .seconds(30))
+        let kept = UUID()
+        let gone = UUID()
+        try await remoteWrite(
+            coordinator,
+            writes: [Note(id: kept, title: "kept", pinned: false), Note(id: gone, title: "gone", pinned: false)]
+        )
+        let store = makeNotesStore(coordinator)
+        await coordinator.hydrate(into: store)
+
+        try await remoteWrite(coordinator, deletions: [gone])
+        coordinator.handle.db = EntityDB(modelContainer: container)
+        await coordinator.rehydrate(into: store, policy: .preferInMemory)
+        #expect(store.notes[gone] != nil)
+        #expect(coordinator.handle.anchor.token == nil)
+
+        await coordinator.mergeChanges(into: store)
+
+        #expect(store.notes[gone] == nil)
+        #expect(store.notes[kept] != nil)
+    }
+
     @Test("an edit withheld by an editing hold is applied once the hold lifts")
     func withheldEditIsReOfferedAfterTheHoldLifts() async throws {
         let coordinator = try makeNotesCoordinator(debounce: .seconds(30))

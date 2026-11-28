@@ -159,7 +159,7 @@ public struct ResilientPaywallService: PaywallService {
         self.store = store
         self.maxAttempts = maxAttempts
         self.seedsFromCache = seedsFromCache
-        self.maxCacheAgeInterval = Self.interval(of: maxCacheAge)
+        self.maxCacheAgeInterval = max(0, Self.interval(of: maxCacheAge))
         self.retryBaseDelay = retryBaseDelay
         self.now = now
     }
@@ -257,6 +257,7 @@ public struct ResilientPaywallService: PaywallService {
         let snapshot = try await base.restorePurchases()
         try Task.checkCancellation()
         guard persist(snapshot, by: .restore(epoch: epoch, started: started)) else {
+            try Task.checkCancellation()
             if let cached = readCache(), let usable = usableSnapshot(from: cached) {
                 return usable
             }
@@ -295,7 +296,9 @@ public struct ResilientPaywallService: PaywallService {
             state.accepted = state.sequence
             state.epoch += 1
             state.streamFenced = true
-            return store.removeValue(for: .lastKnownEntitlement)
+            let removed = store.removeValue(for: .lastKnownEntitlement)
+            state.pendingSync = removed ? nil : .clear
+            return removed
         }
     }
 
@@ -357,27 +360,48 @@ public struct ResilientPaywallService: PaywallService {
                 state.lastStreamWrite = state.sequence
             }
             state.streamFenced = false
-            store.setValue(CachedEntitlement(snapshot, cachedAt: now()), for: .lastKnownEntitlement)
+            let cached = CachedEntitlement(snapshot, cachedAt: now())
+            let stored = store.setValue(cached, for: .lastKnownEntitlement)
+            state.pendingSync = stored ? nil : .write(cached)
             return true
         }
     }
 
-    /// Reads the persisted last-known-good, or `nil` when nothing is cached.
+    /// Reads the persisted last-known-good, or `nil` when nothing is cached,
+    /// reconciling any deferred Keychain clear or write from a prior locked
+    /// attempt first so stale data never leaks across lock boundaries.
     private func readCache() -> CachedEntitlement? {
-        ordering.state.withLock { _ in store.value(.lastKnownEntitlement) }
+        ordering.state.withLock { state in
+            switch state.pendingSync {
+            case .clear:
+                if store.removeValue(for: .lastKnownEntitlement) {
+                    state.pendingSync = nil
+                }
+                return nil
+            case .write(let pending):
+                if store.setValue(pending, for: .lastKnownEntitlement) {
+                    state.pendingSync = nil
+                }
+                return pending
+            case nil:
+                return store.value(.lastKnownEntitlement)
+            }
+        }
     }
 
     /// Applies the staleness policy. Fresh cache: full snapshot. Stale cache
     /// with a permanent license: license kept, `isPro` dropped. Stale
-    /// subscription-only cache: `nil` (treated as a cache miss). The age is
-    /// compared as `abs(age)` so a wall clock rolled backward can't keep a
-    /// cache fresh forever.
+    /// subscription-only cache: `nil` (treated as a cache miss). A small
+    /// backward clock-skew tolerance (`min(60, maxCacheAge)`) accommodates
+    /// minor NTP adjustments without letting a rolled-back clock keep a
+    /// subscription cache fresh indefinitely.
     private func usableSnapshot(
         from cached: CachedEntitlement,
         source: EntitlementSnapshot.Source = .cache
     ) -> EntitlementSnapshot? {
         let age = now().timeIntervalSince(cached.cachedAt)
-        if abs(age) <= maxCacheAgeInterval {
+        let skewTolerance = min(60, maxCacheAgeInterval)
+        if age >= -skewTolerance, age <= maxCacheAgeInterval {
             return EntitlementSnapshot(
                 isPro: cached.isPro, hasPermanentLicense: cached.hasPermanentLicense, source: source)
         }
@@ -388,11 +412,16 @@ public struct ResilientPaywallService: PaywallService {
     // MARK: - Retry
 
     /// Exponential backoff with ±20 % jitter: `retryBaseDelay` before attempt
-    /// 2, doubling for each attempt after that.
-    private func backoffDelay(beforeAttempt attempt: Int) -> Duration {
-        let doublings = max(0, attempt - 2)
-        let base = Self.interval(of: retryBaseDelay) * pow(2, Double(doublings))
-        return .seconds(base * Double.random(in: 0.8...1.2))
+    /// 2, doubling for each attempt after that. Clamped to stay non-negative
+    /// and finite inside `Duration`'s representation.
+    func backoffDelay(beforeAttempt attempt: Int) -> Duration {
+        let doublings = min(20, max(0, attempt - 2))
+        let baseSeconds = max(0, Self.interval(of: retryBaseDelay))
+        let scaled = baseSeconds * pow(2, Double(doublings))
+        let jittered = scaled * Double.random(in: 0.8...1.2)
+        let maxDelaySeconds: TimeInterval = 1e12
+        let clamped = jittered.isFinite ? min(maxDelaySeconds, max(0, jittered)) : maxDelaySeconds
+        return .seconds(clamped)
     }
 
     private static func interval(of duration: Duration) -> TimeInterval {
@@ -402,6 +431,11 @@ public struct ResilientPaywallService: PaywallService {
 }
 
 private final class EntitlementCacheOrdering: Sendable {
+    enum PendingCacheSync {
+        case clear
+        case write(CachedEntitlement)
+    }
+
     struct State {
         var sequence: UInt64 = 0
         var accepted: UInt64 = 0
@@ -414,6 +448,9 @@ private final class EntitlementCacheOrdering: Sendable {
         /// Sequence of the last stream event written; a restore begun before
         /// it no longer writes its own snapshot.
         var lastStreamWrite: UInt64 = 0
+        /// Keychain mutation deferred when the store returned `false` (e.g.
+        /// while locked before first unlock), reconciled on the next read.
+        var pendingSync: PendingCacheSync?
     }
 
     let state = Mutex(State())

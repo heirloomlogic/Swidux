@@ -38,7 +38,7 @@ struct CounterReducer: SwiduxReducer {
             // slider moves before the effect completes.
             let delay = state.ui.asyncDelay
             return Effect { send in
-                try? await Task.sleep(for: .seconds(delay))
+                try await Task.sleep(for: .seconds(delay))
                 await send(.counter(.increment(id)))
             }
 

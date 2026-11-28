@@ -188,4 +188,25 @@ struct FeatureFlagsConfigTests {
     func staticEmpty() {
         #expect(FeatureFlagsConfig.empty.flags.isEmpty)
     }
+
+    @Test(
+        "rejects non-finite Double values in FlagDefinition and FeatureFlagsConfig",
+        arguments: ["NaN", "Infinity", "-Infinity"]
+    )
+    func rejectsNonFiniteDoubleConfig(_ token: String) {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        let definitionJSON = Data(#"{"type":"value","value":"\#(token)"}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try decoder.decode(FlagDefinition.self, from: definitionJSON)
+        }
+        let configJSON = Data(#"{"version":1,"flags":{"k":{"type":"value","value":"\#(token)"}}}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try decoder.decode(FeatureFlagsConfig.self, from: configJSON)
+        }
+    }
 }

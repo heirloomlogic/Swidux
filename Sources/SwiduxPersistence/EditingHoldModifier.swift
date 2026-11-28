@@ -8,6 +8,11 @@
 import Foundation
 import SwiftUI
 
+private struct HoldKey: Equatable {
+    let id: UUID?
+    let holdsID: ObjectIdentifier
+}
+
 extension View {
     /// Exempts `id` from re-hydration merges for as long as this view is on
     /// screen editing it.
@@ -48,7 +53,7 @@ extension View {
     ///     ``PersistenceCoordinator/editing``.
     /// - Returns: This view, holding `id` for as long as it is on screen.
     public func holdsEntity(_ id: UUID?, in holds: EditingHolds) -> some View {
-        task(id: id) {
+        task(id: HoldKey(id: id, holdsID: ObjectIdentifier(holds))) {
             guard let id else { return }
             await maintainHold(on: id, in: holds)
         }
@@ -64,11 +69,11 @@ extension View {
 func maintainHold(on id: UUID, in holds: EditingHolds) async {
     holds.hold(id)
     defer { holds.release(id) }
-    // SwiftUI cancels a `.task(id:)` when its view disappears or its id
-    // changes, which is exactly the span a hold should cover. `Task.sleep`
-    // throws the moment that happens; the loop is only here to re-park on a
-    // wake-up that wasn't a cancellation.
-    while !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(60 * 60))
+    let (stream, continuation) = AsyncStream<Never>.makeStream()
+    await withTaskCancellationHandler {
+        var iterator = stream.makeAsyncIterator()
+        _ = await iterator.next()
+    } onCancel: {
+        continuation.finish()
     }
 }

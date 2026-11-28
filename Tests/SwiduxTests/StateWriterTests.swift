@@ -378,4 +378,53 @@ struct StateWriterTests {
         // row: storage has no authority over an ID whose write never landed.
         #expect(writer.pendingIDs == [written, deleted])
     }
+
+    @Test("hasPending tracks buffered state without allocating pendingIDs")
+    func hasPendingLifecycle() async {
+        let shouldFail = SendableBox(true)
+        let writer = StateWriter<TestState>(keyPath: \.items) { _, _ in
+            if shouldFail.value { throw TestPersistError() }
+        }
+        #expect(!writer.hasPending)
+
+        var state = TestState()
+        let entity = TestEntity(name: "pending")
+        state.items[entity.id] = entity
+        _ = writer.drain(&state)
+        #expect(writer.hasPending)
+
+        _ = await writer.flush()?()
+        #expect(writer.hasPending)
+
+        shouldFail.value = false
+        _ = await writer.flush()?()
+        #expect(!writer.hasPending)
+    }
+
+    @Test("successful flush clears lastError so stale errors cannot surface on later exhaustion check")
+    func successfulFlushClearsLastError() async {
+        let shouldFail = SendableBox(true)
+        let exhaustedErrors = SendableBox<[String]>([])
+        let writer = StateWriter<TestState>(
+            keyPath: \.items,
+            onExhausted: { error in
+                exhaustedErrors.withValue { $0.append(String(describing: error)) }
+            },
+            persist: { _, _ in
+                if shouldFail.value { throw TestPersistError(label: "transient") }
+            }
+        )
+
+        var state = TestState()
+        let entity = TestEntity(name: "recovered")
+        state.items[entity.id] = entity
+        _ = writer.drain(&state)
+
+        _ = await writer.flush()?()
+        shouldFail.value = false
+        _ = await writer.flush()?()
+
+        writer.retryBudgetExhausted()
+        #expect(exhaustedErrors.value.isEmpty)
+    }
 }

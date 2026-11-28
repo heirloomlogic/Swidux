@@ -33,7 +33,8 @@ public final class EntityEditUndo<State: Sendable> {
                 ]), state
             )
         }
-        let conflicts = operations.flatMap { $0.validate(state) }
+        var conflicts = operations.flatMap { $0.validate(state) }
+        sortEditConflicts(&conflicts)
         guard conflicts.isEmpty else { return (EntityEditResult(conflicts: conflicts), state) }
         var staged = state
         for operation in operations { operation.mutate(&staged) }
@@ -87,7 +88,15 @@ func recordUndos<State, Entity>(
 where State: Sendable, Entity: Identifiable & Equatable & Sendable, Entity.ID == UUID {
     let original = before[keyPath: store]
     let expected = after[keyPath: store]
-    let ids = Set(original.values.map(\.id)).symmetricDifference(expected.values.map(\.id))
+    guard original != expected else { return [] }
+    var ids: [UUID] = []
+    for entity in original.values where !expected.contains(entity.id) {
+        ids.append(entity.id)
+    }
+    for entity in expected.values where !original.contains(entity.id) {
+        ids.append(entity.id)
+    }
+    guard !ids.isEmpty else { return [] }
     return ids.sorted { $0.uuidString < $1.uuidString }.map { id in
         let value = original[id]
         let applied = expected[id]

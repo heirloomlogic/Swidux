@@ -6,7 +6,7 @@
 import Foundation
 
 /// Actions that drive paywall presentation, customer-info observation, and purchases.
-public enum PaywallAction: Sendable {
+public enum PaywallAction: Sendable, Equatable {
     /// Present the paywall sheet, tagging the request with a feature reason.
     case request(reason: String)
     /// Dismiss the paywall sheet and trigger a customer-info refresh.

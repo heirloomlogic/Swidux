@@ -5,6 +5,7 @@
 //  Closure-based service for fetching and caching killswitch config.
 //
 
+import CryptoKit
 import Foundation
 import Swidux
 import os
@@ -110,12 +111,11 @@ public struct KillswitchService: Sendable {
         session: URLSession = .shared
     ) -> KillswitchService {
         precondition(
-            endpoint.scheme == "https"
-                || (endpoint.scheme == "http" && ["localhost", "127.0.0.1"].contains(endpoint.host())),
+            Self.isAllowedEndpoint(endpoint),
             "KillswitchService endpoint must use HTTPS: \(endpoint)"
         )
         let cacheURL = Self.cacheFileURL()
-        let origin = endpoint.absoluteString
+        let origin = Self.endpointDigest(for: endpoint)
 
         var service = KillswitchService(
             fetch: {
@@ -160,23 +160,66 @@ public struct KillswitchService: Sendable {
         return service
     }
 
-    /// A cached config plus the endpoint it was fetched from.
+    /// A cached config plus the SHA-256 digest of the endpoint it was fetched from.
     ///
-    /// The endpoint is what makes a cache refusable. Without it the file is just
-    /// a config, and a config is a verdict — so anything that could put one
-    /// there could block the app, including the previous build pointing at a
+    /// The endpoint digest is what makes a cache refusable without writing raw
+    /// credentials or query tokens to disk. Without it the file is just a
+    /// config, and a config is a verdict — so anything that could put one there
+    /// could block the app, including the previous build pointing at a
     /// different URL.
     private struct CachedConfig: Codable {
         let endpoint: String
         let config: KillswitchConfig
     }
 
+    /// Returns `true` when `endpoint` uses `https` or a loopback `http` host.
+    static func isAllowedEndpoint(_ endpoint: URL) -> Bool {
+        let scheme = endpoint.scheme?.lowercased()
+        if scheme == "https" {
+            return true
+        }
+        guard scheme == "http", let host = endpoint.host()?.lowercased() else {
+            return false
+        }
+        return ["localhost", "127.0.0.1", "::1"].contains(host)
+    }
+
+    /// SHA-256 hex digest of `endpoint.absoluteString`, avoiding plaintext URLs
+    /// (which may include credentials or query tokens) on disk.
+    static func endpointDigest(for endpoint: URL) -> String {
+        let digest = SHA256.hash(data: Data(endpoint.absoluteString.utf8))
+        return digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+    }
+
     /// The subdirectory the cache lives in — the host bundle's identifier, or a
     /// fixed fallback where there isn't one (a CLI tool, a test host).
     ///
     /// Internal so a test can assert the scoping rather than restate the path.
-    static var cacheScope: String {
-        Bundle.main.bundleIdentifier ?? "swidux-killswitch"
+    static var cacheScope: String { sanitizedCacheScope(for: Bundle.main.bundleIdentifier) }
+
+    /// Sanitizes a bundle identifier into a single safe directory component
+    /// that cannot traverse outside the caches directory.
+    static func sanitizedCacheScope(for bundleIdentifier: String?) -> String {
+        guard let bundleIdentifier, !bundleIdentifier.isEmpty else {
+            return "swidux-killswitch"
+        }
+        let sanitized = String(
+            bundleIdentifier.unicodeScalars.map { scalar in
+                let value = scalar.value
+                let isAllowed =
+                    (value >= 0x41 && value <= 0x5A)
+                    || (value >= 0x61 && value <= 0x7A)
+                    || (value >= 0x30 && value <= 0x39)
+                    || value == 0x2E
+                    || value == 0x5F
+                    || value == 0x2D
+                return isAllowed ? Character(scalar) : "_"
+            }
+        )
+        guard !sanitized.isEmpty, sanitized != ".", sanitized != ".." else {
+            return "swidux-killswitch"
+        }
+        return sanitized
     }
 
     /// Where the cached config lives. Internal for the same reason as

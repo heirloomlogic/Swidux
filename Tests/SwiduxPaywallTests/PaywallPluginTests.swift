@@ -116,6 +116,32 @@ struct PaywallPluginTests {
         #expect(state.isGateSatisfied == true)
     }
 
+    @Test("PaywallStateObserver exposes isGateSatisfied for @Slice views")
+    func observerIsGateSatisfied() {
+        let observer = PaywallState.makeObserver(from: PaywallState())
+        #expect(observer.isGateSatisfied == false)
+
+        observer.isPro = true
+        #expect(observer.isGateSatisfied == true)
+
+        observer.isPro = false
+        observer.hasPermanentLicense = true
+        #expect(observer.isGateSatisfied == true)
+    }
+
+    @Test("PaywallAction conforms to Equatable")
+    func paywallActionEquatable() {
+        let id = UUID()
+        #expect(PaywallAction.request(reason: "pro") == PaywallAction.request(reason: "pro"))
+        #expect(PaywallAction.request(reason: "pro") != PaywallAction.request(reason: "other"))
+        #expect(PaywallAction.refreshCancelled(requestID: id) == PaywallAction.refreshCancelled(requestID: id))
+        #expect(PaywallAction.customerInfoStreamEnded == PaywallAction.customerInfoStreamEnded)
+        #expect(
+            PaywallAction.customerInfoUpdated(EntitlementSnapshot(isPro: true))
+                == PaywallAction.customerInfoUpdated(EntitlementSnapshot(isPro: true))
+        )
+    }
+
     @Test("restorePurchases sets loading state")
     func restorePurchasesSetsLoading() {
         let plugin = makePlugin()

@@ -635,4 +635,59 @@ extension EffectCancellationRaceTests {
 
         #expect(log.value == ["screen cancelled", "search cancelled"])
     }
+
+    @Test("a nested scope cancelled during registration never runs its operation")
+    func nestedScopeCancelledDuringRegistrationNeverRuns() async {
+        let registrar = ImmediateCancellingRegistrar()
+        let context = EffectContext(registrar: registrar, taskID: UUID())
+        let ran = SendableBox(false)
+        let nested: Effect<TestAction> = cancellable(id: "nested") { _ in
+            ran.value = true
+        }
+
+        await EffectContext.$current.withValue(context) {
+            await #expect(throws: CancellationError.self) {
+                try await nested { _ in }
+            }
+        }
+
+        #expect(!ran.value)
+        #expect(registrar.unregisteredTokens.count == 1)
+    }
+
+    @Test("runInChildTask does not start operation if scope is already cancelled")
+    func runInChildTaskAbortsWhenAlreadyCancelled() async {
+        let ran = SendableBox(false)
+        let effect: Effect<TestAction> = cancellable(id: "child") { _ in
+            ran.value = true
+        }
+        let cancellation = ScopeCancellation()
+        cancellation.prepareCancellation()?()
+        let scope = ActiveScope(
+            id: AnyHashableSendable("child"), cancellation: cancellation, onCancel: nil)
+        let context = EffectContext(registrar: nil, taskID: UUID())
+
+        await #expect(throws: CancellationError.self) {
+            try await effect.runInChildTask(scope, token: UUID(), context: context, send: { _ in })
+        }
+
+        #expect(!ran.value)
+    }
+}
+
+@MainActor
+private final class ImmediateCancellingRegistrar: EffectCancellationRegistrar {
+    private(set) var unregisteredTokens: [UUID] = []
+
+    func register(
+        _ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>
+    ) {
+        scope.cancellation.prepareCancellation()?()
+    }
+
+    func unregister(_ taskID: UUID, scope: UUID) {
+        unregisteredTokens.append(scope)
+    }
+
+    func cancelCancellable(id: AnyHashableSendable) {}
 }

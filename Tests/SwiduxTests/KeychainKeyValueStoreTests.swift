@@ -490,6 +490,133 @@ struct SessionIdentityTests {
 
         #expect(UUID(uuidString: identity) != nil)
     }
+
+    @Test("delimiter characters in service, accessGroup, and key never collide")
+    func delimiterCollisionPrevented() {
+        let prefix = "swidux.tests.\(UUID().uuidString)"
+        let a = KeychainKeyValueStore(service: "\(prefix)|b", accessGroup: nil)
+            .sessionIdentity(for: KVKey<String>("c"))
+        let b = KeychainKeyValueStore(service: prefix, accessGroup: "b")
+            .sessionIdentity(for: KVKey<String>("c"))
+        let c = KeychainKeyValueStore(service: prefix, accessGroup: nil)
+            .sessionIdentity(for: KVKey<String>("b|c"))
+        let d = KeychainKeyValueStore(service: prefix, accessGroup: "")
+            .sessionIdentity(for: KVKey<String>("c"))
+        let e = KeychainKeyValueStore(service: prefix, accessGroup: nil)
+            .sessionIdentity(for: KVKey<String>("c"))
+
+        #expect(Set([a, b, c, d, e]).count == 5)
+    }
+
+    @Test("agrees across instances sharing both service and accessGroup")
+    func agreesWithAccessGroup() {
+        let service = "swidux.tests.\(UUID().uuidString)"
+        let first = KeychainKeyValueStore(service: service, accessGroup: "group.app")
+            .sessionIdentity(for: .deviceID)
+        let second = KeychainKeyValueStore(service: service, accessGroup: "group.app")
+            .sessionIdentity(for: .deviceID)
+
+        #expect(first == second)
+    }
+}
+
+// MARK: - Write retry
+
+@Suite("KeychainKeyValueStore write retry")
+struct KeychainWriteRetryTests {
+    @Test("retries after errSecDuplicateItem followed by errSecItemNotFound and succeeds on add")
+    func retriesAndSucceedsOnAdd() {
+        var addResults: [OSStatus] = [errSecDuplicateItem, errSecSuccess]
+        var updateResults: [OSStatus] = [errSecItemNotFound]
+        var addCalls = 0
+        var updateCalls = 0
+
+        let result = KeychainKeyValueStore.writeWithRetry {
+            addCalls += 1
+            return addResults.removeFirst()
+        } update: {
+            updateCalls += 1
+            return updateResults.removeFirst()
+        }
+
+        #expect(result.status == errSecSuccess)
+        #expect(addCalls == 2)
+        #expect(updateCalls == 1)
+    }
+
+    @Test("retries after errSecDuplicateItem followed by errSecItemNotFound and succeeds on update")
+    func retriesAndSucceedsOnUpdate() {
+        var addResults: [OSStatus] = [errSecDuplicateItem, errSecDuplicateItem]
+        var updateResults: [OSStatus] = [errSecItemNotFound, errSecSuccess]
+        var addCalls = 0
+        var updateCalls = 0
+
+        let result = KeychainKeyValueStore.writeWithRetry {
+            addCalls += 1
+            return addResults.removeFirst()
+        } update: {
+            updateCalls += 1
+            return updateResults.removeFirst()
+        }
+
+        #expect(result.status == errSecSuccess)
+        #expect(addCalls == 2)
+        #expect(updateCalls == 2)
+    }
+
+    @Test("stops after maxAttempts when TOCTOU race persists")
+    func stopsAtMaxAttempts() {
+        var addCalls = 0
+        var updateCalls = 0
+
+        let result = KeychainKeyValueStore.writeWithRetry(maxAttempts: 3) {
+            addCalls += 1
+            return errSecDuplicateItem
+        } update: {
+            updateCalls += 1
+            return errSecItemNotFound
+        }
+
+        #expect(result.operation == "Keychain update failed")
+        #expect(result.status == errSecItemNotFound)
+        #expect(addCalls == 3)
+        #expect(updateCalls == 3)
+    }
+
+    @Test("non-missing update error does not retry")
+    func otherUpdateErrorDoesNotRetry() {
+        var addCalls = 0
+        var updateCalls = 0
+
+        let result = KeychainKeyValueStore.writeWithRetry {
+            addCalls += 1
+            return errSecDuplicateItem
+        } update: {
+            updateCalls += 1
+            return errSecParam
+        }
+
+        #expect(result.operation == "Keychain update failed")
+        #expect(result.status == errSecParam)
+        #expect(addCalls == 1)
+        #expect(updateCalls == 1)
+    }
+
+    @Test("non-duplicate add error fails immediately without calling update")
+    func otherAddErrorSkipsUpdate() {
+        var updateCalls = 0
+
+        let result = KeychainKeyValueStore.writeWithRetry {
+            errSecMissingEntitlement
+        } update: {
+            updateCalls += 1
+            return errSecSuccess
+        }
+
+        #expect(result.operation == "Keychain add failed")
+        #expect(result.status == errSecMissingEntitlement)
+        #expect(updateCalls == 0)
+    }
 }
 
 // MARK: - Identity recovery

@@ -36,8 +36,42 @@ extension View {
             get: { state.isPresented },
             set: { if !$0 { onAction(.dismiss) } }
         )
-        return sheet(isPresented: isPresented) {
+        return devPaywallSheet(isPresented: isPresented) {
             DevPaywallView(state: state, service: service, onAction: onAction)
+        }
+    }
+
+    /// Presents a basic developer/QA paywall sheet driven by an observed
+    /// `PaywallStateObserver` slice (`store.paywall`).
+    ///
+    /// Pass `store.paywall` directly when `PaywallState` is mounted via `@Slice`;
+    /// the sheet observes live entitlement, loading, and error updates while open.
+    ///
+    /// - Parameters:
+    ///   - state: The observed `PaywallStateObserver` slice from the store.
+    ///   - service: The shared simulated paywall service to drive.
+    ///   - onAction: Dispatches a `PaywallAction` back into the store.
+    /// - Returns: A view that presents the debug paywall sheet.
+    public func devPaywall(
+        state: PaywallStateObserver,
+        service: SimulatedPaywallService,
+        onAction: @escaping (PaywallAction) -> Void
+    ) -> some View {
+        let isPresented = Binding(
+            get: { state.isPresented },
+            set: { if !$0 { onAction(.dismiss) } }
+        )
+        return devPaywallSheet(isPresented: isPresented) {
+            DevPaywallView(state: state, service: service, onAction: onAction)
+        }
+    }
+
+    private func devPaywallSheet(
+        isPresented: Binding<Bool>,
+        content: @escaping () -> DevPaywallView
+    ) -> some View {
+        sheet(isPresented: isPresented) {
+            content()
                 #if os(macOS)
             .frame(minWidth: 400, minHeight: 600)
                 #endif
@@ -48,21 +82,94 @@ extension View {
 /// A bare-bones debug paywall: status readout, entitlement toggles,
 /// real restore/refresh flows, and QA failure/latency toggles.
 public struct DevPaywallView: View {
-    private let state: PaywallState
+    private enum StateSource {
+        case snapshot(PaywallState)
+        case observer(PaywallStateObserver)
+
+        @MainActor var isPro: Bool {
+            switch self {
+            case .snapshot(let state):
+                state.isPro
+            case .observer(let observer):
+                observer.isPro
+            }
+        }
+
+        @MainActor var hasPermanentLicense: Bool {
+            switch self {
+            case .snapshot(let state):
+                state.hasPermanentLicense
+            case .observer(let observer):
+                observer.hasPermanentLicense
+            }
+        }
+
+        @MainActor var isGateSatisfied: Bool {
+            switch self {
+            case .snapshot(let state):
+                state.isGateSatisfied
+            case .observer(let observer):
+                observer.isGateSatisfied
+            }
+        }
+
+        @MainActor var requestedReason: String? {
+            switch self {
+            case .snapshot(let state):
+                state.requestedReason
+            case .observer(let observer):
+                observer.requestedReason
+            }
+        }
+
+        @MainActor var isLoading: Bool {
+            switch self {
+            case .snapshot(let state):
+                state.isLoading
+            case .observer(let observer):
+                observer.isLoading
+            }
+        }
+
+        @MainActor var error: String? {
+            switch self {
+            case .snapshot(let state):
+                state.error
+            case .observer(let observer):
+                observer.error
+            }
+        }
+    }
+
+    private let state: StateSource
     private let service: SimulatedPaywallService
     private let onAction: (PaywallAction) -> Void
 
     @State private var restoreShouldFail = false
     @State private var refreshShouldFail = false
     @State private var delaySeconds = 0.0
+    @State private var editedRestoreFail = false
+    @State private var editedRefreshFail = false
+    @State private var editedDelay = false
 
-    /// Creates the debug paywall view.
+    /// Creates the debug paywall view from a `PaywallState` value.
     public init(
         state: PaywallState,
         service: SimulatedPaywallService,
         onAction: @escaping (PaywallAction) -> Void
     ) {
-        self.state = state
+        self.state = .snapshot(state)
+        self.service = service
+        self.onAction = onAction
+    }
+
+    /// Creates the debug paywall view from an observed `PaywallStateObserver` slice.
+    public init(
+        state: PaywallStateObserver,
+        service: SimulatedPaywallService,
+        onAction: @escaping (PaywallAction) -> Void
+    ) {
+        self.state = .observer(state)
         self.service = service
         self.onAction = onAction
     }
@@ -74,9 +181,11 @@ public struct DevPaywallView: View {
             List {
                 Section {
                     LabeledContent("Reason", value: state.requestedReason ?? "—")
+                        .accessibilityValue(state.requestedReason ?? "None")
                     LabeledContent("Gate satisfied", value: state.isGateSatisfied ? "Yes" : "No")
                     LabeledContent("Loading", value: state.isLoading ? "Yes" : "No")
                     LabeledContent("Error", value: state.error ?? "—")
+                        .accessibilityValue(state.error ?? "None")
                 }
 
                 Section("Entitlements") {
@@ -103,25 +212,25 @@ public struct DevPaywallView: View {
                 }
 
                 Section("QA simulation") {
-                    Toggle("Restore fails", isOn: $restoreShouldFail)
-                        .onChange(of: restoreShouldFail) { _, value in
-                            Task { await service.setRestoreShouldFail(value) }
-                        }
-                    Toggle("Refresh fails", isOn: $refreshShouldFail)
-                        .onChange(of: refreshShouldFail) { _, value in
-                            Task { await service.setRefreshShouldFail(value) }
-                        }
+                    Toggle("Restore fails", isOn: restoreShouldFailBinding)
+                    Toggle("Refresh fails", isOn: refreshShouldFailBinding)
                     Stepper(
                         "Artificial delay: \(delaySeconds, specifier: "%.1f")s",
-                        value: $delaySeconds,
+                        value: delaySecondsBinding,
                         in: 0...5,
                         step: 0.5
                     )
-                    .onChange(of: delaySeconds) { _, value in
-                        Task { await service.setArtificialDelay(.seconds(value)) }
-                    }
                 }
             }
+        }
+        .task {
+            async let restore = service.restoreShouldFail
+            async let refresh = service.refreshShouldFail
+            async let delay = service.artificialDelay
+            let (nextRestore, nextRefresh, nextDelay) = await (restore, refresh, delay)
+            if !editedRestoreFail { restoreShouldFail = nextRestore }
+            if !editedRefreshFail { refreshShouldFail = nextRefresh }
+            if !editedDelay { delaySeconds = max(0, Self.seconds(of: nextDelay)) }
         }
     }
 
@@ -130,6 +239,7 @@ public struct DevPaywallView: View {
             Text("Status")
                 .font(.largeTitle)
                 .fontWeight(.semibold)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button {
                 onAction(.dismiss)
@@ -148,18 +258,13 @@ public struct DevPaywallView: View {
         .padding(.bottom, 12)
     }
 
-    // No `store.binding(_:sending:)` here: this view receives a `PaywallState`
-    // snapshot (no observer tree to bind through) and toggles drive the
-    // simulation surface on `SimulatedPaywallService` rather than dispatching a
-    // `PaywallAction` — neither shape fits the store-binding convenience.
+    // No `store.binding(_:sending:)` here: toggles drive the simulation surface
+    // on `SimulatedPaywallService` rather than dispatching a `PaywallAction`.
     private var isProBinding: Binding<Bool> {
         Binding(
             get: { state.isPro },
             set: { newValue in
-                let permanent = state.hasPermanentLicense
-                Task {
-                    await service.setEntitlement(isPro: newValue, hasPermanentLicense: permanent)
-                }
+                Task { await service.setPro(newValue) }
             }
         )
     }
@@ -168,11 +273,46 @@ public struct DevPaywallView: View {
         Binding(
             get: { state.hasPermanentLicense },
             set: { newValue in
-                let isPro = state.isPro
-                Task {
-                    await service.setEntitlement(isPro: isPro, hasPermanentLicense: newValue)
-                }
+                Task { await service.setPermanentLicense(newValue) }
             }
         )
+    }
+
+    private var restoreShouldFailBinding: Binding<Bool> {
+        Binding(
+            get: { restoreShouldFail },
+            set: { newValue in
+                editedRestoreFail = true
+                restoreShouldFail = newValue
+                Task { await service.setRestoreShouldFail(newValue) }
+            }
+        )
+    }
+
+    private var refreshShouldFailBinding: Binding<Bool> {
+        Binding(
+            get: { refreshShouldFail },
+            set: { newValue in
+                editedRefreshFail = true
+                refreshShouldFail = newValue
+                Task { await service.setRefreshShouldFail(newValue) }
+            }
+        )
+    }
+
+    private var delaySecondsBinding: Binding<Double> {
+        Binding(
+            get: { delaySeconds },
+            set: { newValue in
+                editedDelay = true
+                delaySeconds = newValue
+                Task { await service.setArtificialDelay(.seconds(newValue)) }
+            }
+        )
+    }
+
+    private static func seconds(of delay: Duration) -> Double {
+        let components = delay.components
+        return Double(components.seconds) + Double(components.attoseconds) * 1e-18
     }
 }

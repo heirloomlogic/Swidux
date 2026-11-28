@@ -73,9 +73,9 @@ private func diagnoseStoredProperties(
             if let nested = member.decl.as(IfConfigDeclSyntax.self) {
                 diagnoseStoredProperties(in: nested, includesLetBindings: includesLetBindings, in: context)
             } else if let varDecl = member.decl.as(VariableDeclSyntax.self),
-                isStoredInstanceProperty(varDecl, includesLetBindings: includesLetBindings)
+                isStoredInstanceProperty(varDecl, includesLetBindings: true)
             {
-                if includesLetBindings, isMarkedIgnored(varDecl), let binding = varDecl.bindings.first {
+                if includesLetBindings, isPureIgnored(varDecl), let binding = varDecl.bindings.first {
                     // Same rule as an unconditional `@Ignored`: `toDomain()`
                     // must be able to leave it out and get `nil`.
                     if binding.typeAnnotation.flatMap({ optionalWrappedType(of: $0.type) }) == nil {
@@ -123,12 +123,51 @@ func undefaultedLetNames(of structDecl: StructDeclSyntax) -> [String] {
     }
 }
 
-/// Whether a declaration carries `@Persisted`'s `@Ignored` marker.
-private func isMarkedIgnored(_ varDecl: VariableDeclSyntax) -> Bool {
-    varDecl.attributes.contains { attribute in
-        guard case .attribute(let attr) = attribute else { return false }
-        return attr.attributeName.as(IdentifierTypeSyntax.self)?.name.text == "Ignored"
+/// Strips surrounding backticks from a single Swift identifier token.
+func unquotedIdentifier(_ text: String) -> String {
+    guard text.hasPrefix("`"), text.hasSuffix("`"), text.count >= 2 else {
+        return text
     }
+    return String(text.dropFirst().dropLast())
+}
+
+/// Appends a type-name suffix (`Observer`, `Model`) to a potentially qualified
+/// type name, stripping backticks only from the trailing identifier while
+/// preserving any on earlier qualifiers.
+func suffixedTypeName(_ typeName: String, suffix: String) -> String {
+    guard let dotIndex = typeName.lastIndex(of: ".") else {
+        return "\(unquotedIdentifier(typeName))\(suffix)"
+    }
+    let qualifier = typeName[...dotIndex]
+    let rawTrailing = typeName[typeName.index(after: dotIndex)...]
+    let trimmedStart = rawTrailing.drop(while: \.isWhitespace)
+    let trailing = String(trimmedStart.reversed().drop(while: \.isWhitespace).reversed())
+    return "\(qualifier)\(unquotedIdentifier(trailing))\(suffix)"
+}
+
+/// Returns the trailing marker name of `attribute`, supporting both unqualified
+/// (`@Slice`) and module-qualified (`@Swidux.Slice`) spellings.
+func attributeMarkerName(_ attribute: AttributeSyntax) -> String? {
+    if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
+        return unquotedIdentifier(identifier.name.text)
+    }
+    if let member = attribute.attributeName.as(MemberTypeSyntax.self) {
+        return unquotedIdentifier(member.name.text)
+    }
+    return nil
+}
+
+/// Whether a declaration carries only `@Persisted`'s `@Ignored` marker (and no
+/// conflicting persistence markers).
+private func isPureIgnored(_ varDecl: VariableDeclSyntax) -> Bool {
+    let markers = varDecl.attributes.compactMap { attribute -> String? in
+        guard case .attribute(let attr) = attribute,
+            let name = attributeMarkerName(attr),
+            persistenceMarkerNames.contains(name)
+        else { return nil }
+        return name
+    }
+    return markers == ["Ignored"]
 }
 
 /// Whether a declaration is `lazy`. Both classifiers skip it, so the generated
@@ -174,6 +213,7 @@ struct ClassifiedProperty {
     let typeSyntax: TypeSyntax
     let kind: PropertyKind
     let defaultValue: ExprSyntax?
+    let binding: PatternBindingSyntax
     /// Whether the property carries `@Slice`. Differs from `kind == .nested`
     /// only for a type `@Slice` can't nest, which is diagnosed and kept a leaf.
     let isMarkedSlice: Bool
@@ -184,7 +224,7 @@ struct ClassifiedProperty {
     var observerTypeName: String {
         switch kind {
         case .nested:
-            return "\(baseTypeName)Observer"
+            return suffixedTypeName(baseTypeName, suffix: "Observer")
         case .leaf:
             return typeSyntax.trimmedDescription
         }
@@ -215,10 +255,8 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
         let defaultValue = binding.initializer?.value
 
         let hasNested = varDecl.attributes.contains { attr in
-            guard case .attribute(let attrSyntax) = attr,
-                let identifier = attrSyntax.attributeName.as(IdentifierTypeSyntax.self)
-            else { return false }
-            return identifier.name.text == "Slice"
+            guard case .attribute(let attrSyntax) = attr else { return false }
+            return attributeMarkerName(attrSyntax) == "Slice"
         }
 
         return ClassifiedProperty(
@@ -226,6 +264,7 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
             typeSyntax: typeSyntax,
             kind: hasNested && isDirectlyNamedType(typeSyntax) ? .nested : .leaf,
             defaultValue: defaultValue,
+            binding: binding,
             isMarkedSlice: hasNested,
             accessLevel: AccessLevel(varDecl.modifiers)
         )
@@ -239,8 +278,8 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
 /// `allowsFileScopedAccess` exempts a `private`/`fileprivate` struct at file
 /// scope, where both mean "this file" and the peers can simply be emitted
 /// `fileprivate` beside it. `@Swidux` passes it for a top-level struct. A nested
-/// `private` type is narrower than anything a peer can be declared with, and
-/// `@Persisted`'s `@Model` class has never compiled at `fileprivate`.
+/// `private` type — or a struct inside a `private` inner container — is narrower
+/// than anything an extension at file scope can name.
 ///
 /// Empty when the struct is supported. Callers emit no expansion otherwise, so
 /// the error stands alone instead of arriving with a wall of failures reported
@@ -248,7 +287,8 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
 func unsupportedStructDiagnostics(
     of structDecl: StructDeclSyntax,
     macro: String,
-    allowsFileScopedAccess: Bool = false
+    allowsFileScopedAccess: Bool = false,
+    lexicalContext: [Syntax] = []
 ) -> [Diagnostic] {
     var diagnostics: [Diagnostic] = []
     if let generics = structDecl.genericParameterClause {
@@ -261,6 +301,14 @@ func unsupportedStructDiagnostics(
     {
         diagnostics.append(
             Diagnostic(node: modifier, message: SwiduxDiagnostic.restrictedAccessStruct(macro: macro)))
+    }
+    let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
+    if containers.dropLast().contains(where: { AccessLevel($0.modifiers) == .private }) {
+        diagnostics.append(
+            Diagnostic(
+                node: structDecl.structKeyword,
+                message: SwiduxDiagnostic.restrictedAccessContainer(macro: macro)
+            ))
     }
     return diagnostics
 }

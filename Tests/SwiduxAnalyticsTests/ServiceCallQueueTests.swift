@@ -81,4 +81,70 @@ struct ServiceCallQueueTests {
         #expect(queue.count == ServiceCallQueue.droppableCapacity)
         #expect(await drain(&queue).first == 1)
     }
+
+    @Test("droppableCount tracks only droppable calls across appends, pops, overflows, and removals")
+    func droppableCountAccuracy() {
+        var queue = ServiceCallQueue()
+        #expect(queue.droppableCount == 0)
+
+        queue.append(call(.identity, tag: 1))
+        queue.append(call(.reset, tag: 2))
+        queue.append(call(.consentGrant, tag: 3))
+        #expect(queue.count == 3)
+        #expect(queue.droppableCount == 0)
+
+        queue.append(call(.track, tag: 4))
+        queue.append(call(.track, tag: 5))
+        #expect(queue.count == 5)
+        #expect(queue.droppableCount == 2)
+
+        _ = queue.popFirst()  // identity
+        _ = queue.popFirst()  // reset
+        _ = queue.popFirst()  // consentGrant
+        #expect(queue.droppableCount == 2)
+
+        _ = queue.popFirst()  // track 4
+        #expect(queue.droppableCount == 1)
+
+        queue.removeAll { !$0.kind.survivesOptOut }
+        #expect(queue.droppableCount == 0)
+        #expect(queue.isEmpty)
+    }
+
+    @Test("Repeated overflows behind a leading non-droppable call preserve FIFO order and cap")
+    func repeatedOverflowsBehindNonDroppableHead() async {
+        var queue = ServiceCallQueue()
+        queue.append(call(.identity, tag: 0))
+        let totalTracks = ServiceCallQueue.droppableCapacity + 2_500
+        for tag in 1...totalTracks {
+            queue.append(call(.track, tag: tag))
+        }
+
+        #expect(queue.count == ServiceCallQueue.droppableCapacity + 1)
+        #expect(queue.droppableCount == ServiceCallQueue.droppableCapacity)
+
+        let drained = await drain(&queue)
+        #expect(queue.isEmpty)
+        #expect(queue.count == 0)
+        #expect(queue.droppableCount == 0)
+        #expect(drained.first == 0)
+        let expectedTail = Array((totalTracks - ServiceCallQueue.droppableCapacity + 1)...totalTracks)
+        #expect(Array(drained.dropFirst()) == expectedTail)
+    }
+
+    @Test("Draining many non-droppable and droppable calls preserves FIFO order and empties storage")
+    func largeDrainPreservesOrder() async {
+        var queue = ServiceCallQueue()
+        let count = 5_000
+        for tag in 1...count {
+            queue.append(call(.identity, tag: tag))
+        }
+        #expect(queue.count == count)
+        #expect(queue.droppableCount == 0)
+
+        let drained = await drain(&queue)
+        #expect(drained == Array(1...count))
+        #expect(queue.isEmpty)
+        #expect(queue.popFirst() == nil)
+    }
 }

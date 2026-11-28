@@ -18,6 +18,7 @@ import SwiftData
 public final class DatabaseHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: EntityDB
+    private var cachedStoreURLs: Set<URL>
 
     /// How many times `db` has been replaced. A merge reads it before its first
     /// fetch and quotes it back when installing an anchor, so a swap that
@@ -46,6 +47,7 @@ public final class DatabaseHandle: @unchecked Sendable {
     /// Creates a handle wrapping an initial ``EntityDB``.
     public init(_ db: EntityDB) {
         storage = db
+        cachedStoreURLs = Self.normalizedStoreURLs(for: db)
     }
 
     /// The active database. Reads and writes are serialized by an internal lock;
@@ -62,8 +64,10 @@ public final class DatabaseHandle: @unchecked Sendable {
             return storage
         }
         set {
+            let urls = Self.normalizedStoreURLs(for: newValue)
             lock.lock()
             storage = newValue
+            cachedStoreURLs = urls
             watermark = nil
             outstanding = AttributedIDs()
             generation &+= 1
@@ -73,18 +77,70 @@ public final class DatabaseHandle: @unchecked Sendable {
 
     /// The on-disk stores behind the active database.
     ///
-    /// Standardized, so they compare equal to a `NSPersistentStoreURLKey` value
-    /// standardized the same way — which is what lets a remote-change observer
-    /// tell a notification from *this* store apart from one belonging to some
-    /// other store in the process. Read it per notification rather than once:
-    /// swapping `db` can change the answer.
+    /// Standardized and symlink-resolved, so they compare equal to a
+    /// `NSPersistentStoreURLKey` value normalized the same way — which is what
+    /// lets a remote-change observer tell a notification from *this* store
+    /// apart from one belonging to some other store in the process. Read it per
+    /// notification rather than once: swapping `db` can change the answer.
     public var storeURLs: Set<URL> {
-        Set(db.modelContainer.configurations.lazy.map(\.url.standardizedFileURL))
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedStoreURLs
+    }
+
+    /// Normalizes a file URL, resolving symlinks through the deepest existing
+    /// ancestor directory so non-existent leaf store paths still match their
+    /// canonical paths.
+    package static func canonicalFileURL(_ url: URL) -> URL {
+        guard url.isFileURL else { return url }
+        let standardized = url.standardizedFileURL
+        if FileManager.default.fileExists(atPath: standardized.path) {
+            return standardized.resolvingSymlinksInPath().standardizedFileURL
+        }
+        var tail: [String] = []
+        var current = standardized
+        while current.path != "/", !FileManager.default.fileExists(atPath: current.path) {
+            tail.append(current.lastPathComponent)
+            current.deleteLastPathComponent()
+        }
+        var resolved = current.resolvingSymlinksInPath()
+        for component in tail.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL
+    }
+
+    private static func normalizedStoreURLs(for db: EntityDB) -> Set<URL> {
+        Set(
+            db.modelContainer.configurations.lazy
+                .filter { !$0.isStoredInMemoryOnly }
+                .map { canonicalFileURL($0.url) }
+        )
+    }
+
+    typealias AnchorSnapshot = (
+        token: DefaultHistoryToken?, carryOver: AttributedIDs, generation: Int, revision: UInt64
+    )
+
+    /// Reads the active database and its anchor atomically under one lock so
+    /// phase pinning never observes a `db` from a different generation than the
+    /// anchor.
+    var pinned: (db: EntityDB, anchor: AnchorSnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (storage, (watermark, outstanding, generation, revision))
+    }
+
+    /// The current database generation counter, incremented whenever `db` is replaced.
+    package var currentGeneration: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
     }
 
     /// The current history accounting and the generation and revision it belongs to.
     /// Callers capture this before reading and quote both counters when installing.
-    var anchor: (token: DefaultHistoryToken?, carryOver: AttributedIDs, generation: Int, revision: UInt64) {
+    var anchor: AnchorSnapshot {
         lock.lock()
         defer { lock.unlock() }
         return (watermark, outstanding, generation, revision)

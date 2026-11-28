@@ -184,6 +184,8 @@ struct EntityEditSessionTests {
             try identitySession.edit(
                 EditParent.self, id: parent.id, in: \EditState.parents, field: \EditParent.id, named: "id", to: UUID())
         }
+        #expect(identitySession.draft(EditParent.self, id: parent.id, in: \EditState.parents) == nil)
+        #expect(identitySession.affectedStores.isEmpty)
 
         let aliasSession = EntityEditSession(state: state)
         try aliasSession.edit(

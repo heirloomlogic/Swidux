@@ -19,7 +19,11 @@ extension SwiduxMacro: PeerMacro {
         }
 
         let unsupported = unsupportedStructDiagnostics(
-            of: structDecl, macro: "Swidux", allowsFileScopedAccess: context.lexicalContext.isEmpty)
+            of: structDecl,
+            macro: "Swidux",
+            allowsFileScopedAccess: context.lexicalContext.isEmpty,
+            lexicalContext: context.lexicalContext
+        )
         guard unsupported.isEmpty else {
             for diagnostic in unsupported { context.diagnose(diagnostic) }
             return []
@@ -29,12 +33,11 @@ extension SwiduxMacro: PeerMacro {
         let properties = classifyProperties(of: structDecl)
 
         // Driven off the classified properties, not every member, so the
-        // diagnostic covers exactly the types that reach the peer. A leaf's
-        // default is copied into the observer's initializer; a slice's isn't.
+        // diagnostic covers exactly the types and defaults that reach the peer.
         diagnoseUnqualifiedNestedTypes(
             of: structDecl,
             in: properties.map(\.typeSyntax),
-            defaultValues: properties.filter { $0.kind == .leaf }.compactMap(\.defaultValue),
+            defaultValues: properties.compactMap(\.defaultValue),
             generatedDeclaration: "observer class",
             in: context
         )
@@ -48,12 +51,21 @@ extension SwiduxMacro: PeerMacro {
             }
         }
 
-        for property in properties where property.isMarkedSlice && property.kind != .nested {
-            context.diagnose(
-                Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
+        for property in properties where property.isMarkedSlice {
+            if property.kind != .nested {
+                context.diagnose(
+                    Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
+            } else if unquotedIdentifier(property.name) == unquotedIdentifier(property.baseTypeName) {
+                context.diagnose(
+                    Diagnostic(
+                        node: property.binding,
+                        message: SwiduxDiagnostic.slicePropertyShadowsType(
+                            name: unquotedIdentifier(property.name))
+                    ))
+            }
         }
 
-        let accessLevel = observerAccessLevel(of: structDecl)
+        let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
 
         return [
             generateObserverClass(
@@ -77,14 +89,17 @@ extension SwiduxMacro: ExtensionMacro {
         // The peer expansion reports why an unsupported struct gets nothing.
         guard let structDecl = declaration.as(StructDeclSyntax.self),
             unsupportedStructDiagnostics(
-                of: structDecl, macro: "Swidux", allowsFileScopedAccess: context.lexicalContext.isEmpty
+                of: structDecl,
+                macro: "Swidux",
+                allowsFileScopedAccess: context.lexicalContext.isEmpty,
+                lexicalContext: context.lexicalContext
             ).isEmpty
         else {
             return []
         }
 
         let properties = classifyProperties(of: structDecl)
-        let accessLevel = observerAccessLevel(of: structDecl)
+        let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
         return [
             generateConformanceExtension(
                 typeName: type.trimmedDescription,
@@ -94,20 +109,4 @@ extension SwiduxMacro: ExtensionMacro {
             )
         ]
     }
-}
-
-/// The access keyword for the generated observer and conformance: the struct's
-/// own, with a file-scope `private` spelled `fileprivate` (the same scope, but
-/// `private` on a peer would hide it from the extension that uses it).
-private func observerAccessLevel(of structDecl: StructDeclSyntax) -> String? {
-    structDecl.modifiers.lazy.compactMap { modifier -> String? in
-        switch modifier.name.tokenKind {
-        case .keyword(.public), .keyword(.package), .keyword(.internal), .keyword(.fileprivate):
-            return modifier.name.text
-        case .keyword(.private):
-            return "fileprivate"
-        default:
-            return nil
-        }
-    }.first
 }

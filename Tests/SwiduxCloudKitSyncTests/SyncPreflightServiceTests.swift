@@ -255,4 +255,28 @@ struct CloudContainerFactoryTests {
         // built at the same path, so no row ever moves.
         #expect(configuration.url == url)
     }
+
+    @Test(
+        "iCloud mode rejects empty or whitespace-only container identifiers",
+        arguments: ["", " ", "   \t\n  "]
+    )
+    func iCloudRejectsEmptyContainerID(containerID: String) {
+        #expect(throws: CloudContainerFactoryError.emptyCloudKitContainerID) {
+            try CloudContainerFactory.makeContainer(
+                models: [ItemModel.self],
+                mode: .iCloud,
+                cloudKitContainerID: containerID
+            )
+        }
+    }
+
+    @Test("localOnly ignores an empty container identifier")
+    func localOnlyAllowsEmptyContainerID() throws {
+        let container = try CloudContainerFactory.makeContainer(
+            models: [ItemModel.self],
+            mode: .localOnly,
+            cloudKitContainerID: ""
+        )
+        #expect(container.configurations.first?.cloudKitContainerIdentifier == nil)
+    }
 }

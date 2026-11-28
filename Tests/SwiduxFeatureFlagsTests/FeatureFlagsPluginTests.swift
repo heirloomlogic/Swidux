@@ -4,7 +4,10 @@
 //
 
 import Foundation
+import Observation
 import Swidux
+import SwiftUI
+import Synchronization
 import Testing
 
 @testable import SwiduxFeatureFlags
@@ -583,6 +586,376 @@ struct FeatureFlagsPluginTests {
         try await record(.recordExposure(key: "k"), with: plugin, in: &state)
 
         #expect(log.all.map(\.value) == [.bool(true)])
+    }
+
+    private func idOnSameSide(
+        of id: String,
+        key: String,
+        excluding excluded: Set<String> = [],
+        threshold: Int = 5_000
+    ) -> String {
+        let side = Bucketing.bucket(id: id, flagKey: key) < threshold
+        let match = (0..<1_000).map { "same-\($0)" }
+            .first { !excluded.contains($0) && (Bucketing.bucket(id: $0, flagKey: key) < threshold) == side }
+        guard let match else {
+            Issue.record("no candidate ID buckets on the same side of \(threshold) for \(key)")
+            return id
+        }
+        return match
+    }
+
+    @Test("sign-in and account switching record exposure per identity even in the same arm")
+    func signInAndAccountSwitchRecordSameArmPerIdentity() async throws {
+        let log = ExposureLog()
+        let plugin = exposurePlugin(log, userIDKeyPath: \.userID)
+        var state = TestState()
+        plugin.afterReduce(state: &state, action: .unrelated)
+        state.featureFlags.config = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "checkout": .variant(variants: [
+                    .init(value: "control", weight: 50),
+                    .init(value: "treatment", weight: 50),
+                ])
+            ]
+        )
+        let flag = VariantFlag<Checkout>("checkout", default: .control)
+        let arm = state.featureFlags.variant(of: flag)
+        let userA = idOnSameSide(of: "device-1", key: "checkout")
+        let userB = idOnSameSide(of: "device-1", key: "checkout", excluding: [userA])
+
+        try await record(.recordExposure(of: flag), with: plugin, in: &state)
+
+        state.userID = userA
+        plugin.afterReduce(state: &state, action: .unrelated)
+        try await record(.recordExposure(of: flag), with: plugin, in: &state)
+
+        state.userID = userB
+        plugin.afterReduce(state: &state, action: .unrelated)
+        try await record(.recordExposure(of: flag), with: plugin, in: &state)
+
+        // Switching back to already-exposed identities must not re-fire.
+        state.userID = userA
+        plugin.afterReduce(state: &state, action: .unrelated)
+        try await record(.recordExposure(of: flag), with: plugin, in: &state)
+
+        state.userID = nil
+        plugin.afterReduce(state: &state, action: .unrelated)
+        try await record(.recordExposure(of: flag), with: plugin, in: &state)
+
+        #expect(log.all.count == 3)
+        #expect(log.all.map(\.value) == Array(repeating: .string(arm.rawValue), count: 3))
+    }
+
+    @Test("ValueFlag exposures record once per identity and re-record on sign-in")
+    func valueFlagExposuresRecordOncePerIdentity() async throws {
+        let log = ExposureLog()
+        let plugin = exposurePlugin(log, userIDKeyPath: \.userID)
+        var state = TestState()
+        plugin.afterReduce(state: &state, action: .unrelated)
+        state.featureFlags.config = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "enabled": .value(.bool(true)),
+                "limit": .value(.int(5)),
+                "ratio": .value(.double(1.5)),
+                "label": .value(.string("v1")),
+            ]
+        )
+
+        let boolFlag = ValueFlag<Bool>("enabled", default: false)
+        let intFlag = ValueFlag<Int>("limit", default: 0)
+        let doubleFlag = ValueFlag<Double>("ratio", default: 0.0)
+        let stringFlag = ValueFlag<String>("label", default: "")
+
+        try await record(.recordExposure(of: boolFlag), with: plugin, in: &state)
+        try await record(.recordExposure(of: boolFlag), with: plugin, in: &state)
+        try await record(.recordExposure(of: intFlag), with: plugin, in: &state)
+        try await record(.recordExposure(of: doubleFlag), with: plugin, in: &state)
+        try await record(.recordExposure(of: stringFlag), with: plugin, in: &state)
+        #expect(log.all.count == 4)
+
+        state.userID = "user-1"
+        plugin.afterReduce(state: &state, action: .unrelated)
+        try await record(.recordExposure(of: stringFlag), with: plugin, in: &state)
+        #expect(log.all.count == 5)
+    }
+
+    @Test("redundant refreshSucceeded skips KeyValueStore write when config is unchanged")
+    func redundantRefreshSucceededSkipsWrite() async throws {
+        let kv = CountingKeyValueStore()
+        let plugin = makePlugin(keyValueStore: kv)
+        var state = TestState()
+        let config = FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 50)])
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+
+        let eff1 = plugin.reduce(
+            state: &state,
+            action: .featureFlags(.refreshSucceeded(config, fetchedAt: t1))
+        )
+        try await eff1?({ _ in })
+        #expect(kv.writeCount == 1)
+
+        let eff2 = plugin.reduce(
+            state: &state,
+            action: .featureFlags(.refreshSucceeded(config, fetchedAt: t2))
+        )
+        #expect(eff2 == nil)
+        #expect(kv.writeCount == 1)
+        #expect(state.featureFlags.lastFetchedAt == t2)
+
+        let updated = FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 100)])
+        let eff3 = plugin.reduce(
+            state: &state,
+            action: .featureFlags(.refreshSucceeded(updated, fetchedAt: t3))
+        )
+        try await eff3?({ _ in })
+        #expect(kv.writeCount == 2)
+        #expect(kv.value(.featureFlagsConfig) == updated)
+    }
+
+    @Test("refreshSucceeded refuses to persist non-finite Double configs")
+    func nonFiniteDoubleConfigIsNotPersisted() async throws {
+        let kv = CountingKeyValueStore()
+        let plugin = makePlugin(keyValueStore: kv)
+        var state = TestState()
+        let badConfigs = [
+            FeatureFlagsConfig(version: 1, flags: ["bad": .value(.double(.nan))]),
+            FeatureFlagsConfig(version: 1, flags: ["bad": .value(.double(.infinity))]),
+        ]
+
+        for bad in badConfigs {
+            let effect = plugin.reduce(
+                state: &state,
+                action: .featureFlags(.refreshSucceeded(bad, fetchedAt: Date()))
+            )
+            #expect(effect == nil)
+        }
+        await plugin.flush()
+        #expect(kv.writeCount == 0)
+        #expect(!kv.contains(.featureFlagsConfig))
+    }
+
+    @Test("concurrent refreshSucceeded writes serialize so the newest config wins")
+    func concurrentRefreshSucceededSerializesWrites() async throws {
+        let kv = SlowFirstFeatureFlagsStore()
+        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: {
+                guard case .featureFlags(let a) = $0 else { return nil }
+                return a
+            },
+            service: MockFeatureFlagsService(outcome: .success(.empty)),
+            deviceIDKeyPath: \.deviceID,
+            userIDKeyPath: \.userID,
+            refreshPolicy: .manual,
+            keyValueStore: kv
+        )
+        let host = PluginHost<ExposureModifierRoot, ExposureModifierAction>()
+        host.register(plugin)
+        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: host)
+        defer { store.cancelEffects() }
+
+        let older = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 10)])
+        let newer = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 90)])
+
+        store.send(.featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1))))
+        store.send(.featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2))))
+        await store.flush()
+
+        #expect(kv.value(.featureFlagsConfig) == newer)
+    }
+
+    @Test(
+        "non-positive fetchTimeout runs fetch directly without immediate timeout",
+        arguments: [Duration.zero, .seconds(-1)]
+    )
+    func nonPositiveTimeoutFetchesDirectly(_ timeout: Duration) async throws {
+        let config = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 100)])
+        let plugin = makePlugin(
+            service: DelayedFeatureFlagsService(delay: .milliseconds(20), config: config),
+            fetchTimeout: timeout
+        )
+        var state = TestState()
+
+        let actions = try await {
+            var collected: [TestAction] = []
+            try await plugin.reduce(state: &state, action: .featureFlags(.refresh))? { collected.append($0) }
+            return collected
+        }()
+
+        guard case .featureFlags(.refreshSucceeded(let received, _))? = actions.first else {
+            Issue.record("expected refreshSucceeded, got \(actions)")
+            return
+        }
+        #expect(received == config)
+    }
+
+    @Test("recordsExposure modifier overloads compile and ExposureModifier observes evaluation inputs")
+    func exposureModifierOverloadsAndTriggerObservation() async {
+        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: {
+                guard case .featureFlags(let a) = $0 else { return nil }
+                return a
+            },
+            service: MockFeatureFlagsService(outcome: .success(.empty)),
+            deviceIDKeyPath: \.deviceID,
+            userIDKeyPath: \.userID,
+            refreshPolicy: .manual,
+            keyValueStore: InMemoryKeyValueStore()
+        )
+        let host = PluginHost<ExposureModifierRoot, ExposureModifierAction>()
+        host.register(plugin)
+        let store = Store(
+            initialState: ExposureModifierRoot(),
+            reducer: { state, action in
+                switch action {
+                case .setUser(let id): state.userID = id
+                case .setDevice(let id): state.deviceID = id
+                case .bumpSibling: state.sibling += 1
+                case .featureFlags: break
+                }
+                return nil
+            },
+            plugins: host
+        )
+        defer { store.cancelEffects() }
+
+        let lift = ExposureModifierAction.featureFlags
+        _ = Text("v")
+            .recordsExposure(
+                of: VariantFlag<Checkout>("c", default: .control),
+                store: store,
+                action: lift
+            )
+            .recordsExposure(of: BoolFlag("b"), store: store, action: lift)
+            .recordsExposure(of: ValueFlag<Bool>("vb", default: false), store: store, action: lift)
+            .recordsExposure(of: ValueFlag<Int>("vi", default: 0), store: store, action: lift)
+            .recordsExposure(of: ValueFlag<Double>("vd", default: 0), store: store, action: lift)
+            .recordsExposure(of: ValueFlag<String>("vs", default: ""), store: store, action: lift)
+
+        // Sync initial `resolvedDeviceID` before observing so the next sibling mutation
+        // truly changes only the unrelated sibling property.
+        store.send(.bumpSibling)
+
+        // Mutating an unrelated sibling property does not invalidate ExposureModifier's observation.
+        let siblingFired = ObservationFlag()
+        withObservationTracking {
+            _ = ExposureModifier.trigger(for: store, bucketingID: nil)
+        } onChange: {
+            siblingFired.mark()
+        }
+        store.send(.bumpSibling)
+        await Task.yield()
+        #expect(!siblingFired.fired)
+
+        // Each evaluation-relevant field invalidates observation and changes the trigger.
+        let beforeConfig = ExposureModifier.trigger(for: store, bucketingID: nil)
+        let configFired = ObservationFlag()
+        withObservationTracking {
+            _ = ExposureModifier.trigger(for: store, bucketingID: nil)
+        } onChange: {
+            configFired.mark()
+        }
+        let nextConfig = FeatureFlagsConfig(version: 1, flags: ["b": .boolean(rollout: 100)])
+        store.send(.featureFlags(.refreshSucceeded(nextConfig, fetchedAt: Date())))
+        await Task.yield()
+        #expect(configFired.fired)
+        #expect(ExposureModifier.trigger(for: store, bucketingID: nil) != beforeConfig)
+
+        let beforeOverride = ExposureModifier.trigger(for: store, bucketingID: nil)
+        store.send(.featureFlags(.setLocalOverride(key: "b", value: .bool(false))))
+        #expect(ExposureModifier.trigger(for: store, bucketingID: nil) != beforeOverride)
+
+        let beforeUser = ExposureModifier.trigger(for: store, bucketingID: nil)
+        store.send(.setUser("user-42"))
+        #expect(ExposureModifier.trigger(for: store, bucketingID: nil) != beforeUser)
+
+        let beforeDevice = ExposureModifier.trigger(for: store, bucketingID: nil)
+        store.send(.setDevice("device-42"))
+        #expect(ExposureModifier.trigger(for: store, bucketingID: nil) != beforeDevice)
+
+        #expect(
+            ExposureModifier.trigger(for: store, bucketingID: "team-a")
+                != ExposureModifier.trigger(for: store, bucketingID: "team-b")
+        )
+    }
+}
+
+@Swidux
+nonisolated struct ExposureModifierRoot: Equatable, Sendable {
+    @Slice var featureFlags: FeatureFlagsState = .init()
+    var deviceID: String = "device-1"
+    var userID: String? = nil
+    var sibling: Int = 0
+}
+
+enum ExposureModifierAction: Sendable {
+    case featureFlags(FeatureFlagsAction)
+    case setUser(String?)
+    case setDevice(String)
+    case bumpSibling
+}
+
+private final class ObservationFlag: Sendable {
+    private let flag = Mutex(false)
+    var fired: Bool { flag.withLock { $0 } }
+    func mark() { flag.withLock { $0 = true } }
+}
+
+private final class CountingKeyValueStore: KeyValueStore {
+    private let backing = InMemoryKeyValueStore()
+    private let writes = Mutex(0)
+    var writeCount: Int { writes.withLock { $0 } }
+
+    func value<Value>(_ key: KVKey<Value>) -> Value? { backing.value(key) }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        writes.withLock { $0 += 1 }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool { backing.removeValue(for: key) }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
+}
+
+private final class SlowFirstFeatureFlagsStore: KeyValueStore {
+    private let backing = InMemoryKeyValueStore()
+    private let writes = Mutex(0)
+
+    func value<Value>(_ key: KVKey<Value>) -> Value? { backing.value(key) }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        let index = writes.withLock { count in
+            count += 1
+            return count
+        }
+        if index == 1 { Thread.sleep(forTimeInterval: 0.15) }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool { backing.removeValue(for: key) }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
+}
+
+private struct DelayedFeatureFlagsService: FeatureFlagsService {
+    let delay: Duration
+    let config: FeatureFlagsConfig
+
+    func fetch() async throws -> FeatureFlagsConfig {
+        try await Task.sleep(for: delay)
+        return config
     }
 }
 

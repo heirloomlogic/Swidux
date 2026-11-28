@@ -93,6 +93,19 @@ struct HTTPFeatureFlagsServiceTests {
 
         #expect(URLProtocolStub.lastRequest?.timeoutInterval == 5)
     }
+
+    @Test("endpoint allowance is case-insensitive and permits IPv6 loopback")
+    func endpointAllowance() {
+        #expect(HTTPFeatureFlagsService.isAllowedEndpoint(URL(static: "HTTPS://Example.Test/flags.json")))
+        #expect(HTTPFeatureFlagsService.isAllowedEndpoint(URL(static: "HTTP://LOCALHOST:8080/flags.json")))
+        #expect(HTTPFeatureFlagsService.isAllowedEndpoint(URL(static: "http://127.0.0.1:8080/flags.json")))
+        #expect(HTTPFeatureFlagsService.isAllowedEndpoint(URL(static: "http://[::1]:8080/flags.json")))
+        #expect(!HTTPFeatureFlagsService.isAllowedEndpoint(URL(static: "http://example.test/flags.json")))
+        #expect(!HTTPFeatureFlagsService.isAllowedEndpoint(URL(static: "ftp://localhost/flags.json")))
+
+        _ = HTTPFeatureFlagsService(url: URL(static: "HTTPS://example.test/flags.json"))
+        _ = HTTPFeatureFlagsService(url: URL(static: "HTTP://[::1]:8080/flags.json"))
+    }
 }
 
 // MARK: - URLSession stub helpers

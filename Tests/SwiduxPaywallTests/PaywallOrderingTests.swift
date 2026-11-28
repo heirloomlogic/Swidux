@@ -1,4 +1,6 @@
+import Foundation
 import Swidux
+import Synchronization
 import Testing
 
 @testable import SwiduxPaywall
@@ -488,6 +490,168 @@ struct PaywallOrderingTests {
         #expect(try await read.value.isPro)
         #expect(store.value(.lastKnownEntitlement)?.isPro == true)
     }
+
+    @Test("Store.cancelEffects clears isObservingCustomerInfo synchronously and re-observing isolates the old stream")
+    @MainActor
+    func cancelEffectsAndImmediateReobserveIsolatesOldStream() async throws {
+        let service = MultiStreamPaywallService()
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let host = PluginHost<StreamLifecycleRoot, StreamLifecycleAction>()
+        host.register(plugin)
+        let store = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: host
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.paywall(.observeCustomerInfo))
+        #expect(store.paywall.isObservingCustomerInfo)
+        let stream1 = await service.nextStream()
+        stream1.yield(EntitlementSnapshot(isPro: true))
+        try await pollUntil { store.paywall.isPro }
+
+        // Cancel and immediately re-observe before the old stream task exits.
+        store.cancelEffects()
+        #expect(!store.paywall.isObservingCustomerInfo)
+
+        store.send(.paywall(.observeCustomerInfo))
+        #expect(store.paywall.isObservingCustomerInfo)
+        let stream2 = await service.nextStream()
+
+        // Start a restore while stream 2 is active so we can verify stream 1 cannot outrank it.
+        store.send(.paywall(.restorePurchases))
+        await service.waitForRestore()
+
+        // Old stream emits a conflicting live snapshot and then exits.
+        stream1.yield(EntitlementSnapshot(isPro: false))
+        stream1.finish()
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(store.paywall.isObservingCustomerInfo, "old stream exit must not clear new observation guard")
+        #expect(store.paywall.isPro, "old stream update must not overwrite state")
+
+        // Restore completes with permanent license — old stream must not have outranked it.
+        await service.finishRestore(snapshot: EntitlementSnapshot(isPro: true, hasPermanentLicense: true))
+        try await pollUntil { !store.paywall.isLoading }
+        #expect(store.paywall.hasPermanentLicense)
+
+        // New stream continues delivering updates and clears observation when it finishes.
+        stream2.yield(EntitlementSnapshot(isPro: false, hasPermanentLicense: true))
+        try await pollUntil { !store.paywall.isPro }
+        #expect(store.paywall.isObservingCustomerInfo)
+
+        stream2.finish()
+        try await pollUntil { !store.paywall.isObservingCustomerInfo }
+    }
+
+    @Test("immediate cancelEffects after observeCustomerInfo prevents buffered snapshots from sticking")
+    @MainActor
+    func immediateCancelEffectsPreventsStuckObservation() async throws {
+        let service = MultiStreamPaywallService()
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let host = PluginHost<StreamLifecycleRoot, StreamLifecycleAction>()
+        host.register(plugin)
+        let store = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: host
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.paywall(.observeCustomerInfo))
+        store.cancelEffects()
+        #expect(!store.paywall.isObservingCustomerInfo)
+
+        store.send(.paywall(.observeCustomerInfo))
+        #expect(store.paywall.isObservingCustomerInfo)
+        let stream = await service.nextStream()
+        stream.yield(EntitlementSnapshot(isPro: true))
+        try await pollUntil { store.paywall.isPro }
+        #expect(store.paywall.isObservingCustomerInfo)
+        stream.finish()
+        try await pollUntil { !store.paywall.isObservingCustomerInfo }
+    }
+}
+
+@Swidux
+private nonisolated struct StreamLifecycleRoot: Equatable, Sendable {
+    @Slice var paywall: PaywallState = .init()
+}
+
+private enum StreamLifecycleAction: Sendable {
+    case paywall(PaywallAction)
+}
+
+private actor MultiStreamPaywallService: PaywallService {
+    private let createdContinuations = Mutex<[AsyncStream<EntitlementSnapshot>.Continuation]>([])
+    private var streamWaiters: [CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, Never>] = []
+    private var pendingRestore: CheckedContinuation<EntitlementSnapshot, Never>?
+    private var restoreStarted: CheckedContinuation<Void, Never>?
+
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+
+    nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        let (stream, continuation) = AsyncStream<EntitlementSnapshot>.makeStream()
+        Task { await self.recordStream(continuation) }
+        return stream
+    }
+
+    private func recordStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
+        if !streamWaiters.isEmpty {
+            let waiter = streamWaiters.removeFirst()
+            waiter.resume(returning: continuation)
+        } else {
+            createdContinuations.withLock { $0.append(continuation) }
+        }
+    }
+
+    func nextStream() async -> AsyncStream<EntitlementSnapshot>.Continuation {
+        if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+            return existing
+        }
+        return await withCheckedContinuation { streamWaiters.append($0) }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot {
+        await withCheckedContinuation { continuation in
+            pendingRestore = continuation
+            restoreStarted?.resume()
+            restoreStarted = nil
+        }
+    }
+
+    func waitForRestore() async {
+        guard pendingRestore == nil else { return }
+        await withCheckedContinuation { restoreStarted = $0 }
+    }
+
+    func finishRestore(snapshot: EntitlementSnapshot) {
+        pendingRestore?.resume(returning: snapshot)
+        pendingRestore = nil
+    }
+}
+
+@MainActor
+private func pollUntil(_ condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
+    var waited = Duration.zero
+    while !condition(), waited < timeout {
+        try await Task.sleep(for: .milliseconds(5))
+        waited += .milliseconds(5)
+    }
+    #expect(condition())
 }
 
 private actor ConcurrentPaywallService: PaywallService {

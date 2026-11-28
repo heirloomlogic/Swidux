@@ -10,6 +10,7 @@ struct EffectThreadingTests {
     @MainActor
     func effectRunsOffMainActor() async throws {
         let wasOnMainThread = Mutex(false)
+        let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
 
         let effect: Effect = Effect { send in
             wasOnMainThread.withLock { $0 = Thread.isMainThread }
@@ -17,10 +18,13 @@ struct EffectThreadingTests {
         }
 
         Task { @concurrent in
-            try? await effect { _ in }
+            try? await effect { _ in
+                dispatchedIn.yield()
+            }
         }
 
-        try await Task.sleep(for: .milliseconds(50))
+        var signals = dispatched.makeAsyncIterator()
+        await signals.next()
 
         let ranOnMain = wasOnMainThread.withLock { $0 }
         #expect(!ranOnMain, "Effect body should NOT run on the main thread")
@@ -30,6 +34,7 @@ struct EffectThreadingTests {
     @MainActor
     func sendHopsToMainActor() async throws {
         let sendWasOnMain = Mutex(false)
+        let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
 
         let effect: Effect = Effect { send in
             await send(.counter(.increment(UUID())))
@@ -37,13 +42,15 @@ struct EffectThreadingTests {
 
         let send: Send = { _ in
             sendWasOnMain.withLock { $0 = Thread.isMainThread }
+            dispatchedIn.yield()
         }
 
         Task { @concurrent in
             try? await effect(send)
         }
 
-        try await Task.sleep(for: .milliseconds(50))
+        var signals = dispatched.makeAsyncIterator()
+        await signals.next()
 
         let wasOnMain = sendWasOnMain.withLock { $0 }
         #expect(wasOnMain, "Send should execute on the MainActor")

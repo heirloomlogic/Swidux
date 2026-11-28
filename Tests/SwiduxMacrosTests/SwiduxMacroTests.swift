@@ -323,7 +323,7 @@ final class SwiduxMacroTests: XCTestCase {
                     var count: Int
                     let child: ChildStateObserver
 
-                    init(count: Int = 0, child: ChildStateObserver = ChildStateObserver()) {
+                    init(count: Int = 0, child: ChildStateObserver = ChildState.makeObserver(from: .init())) {
                         self.count = count
                         self.child = child
                     }
@@ -391,7 +391,8 @@ final class SwiduxMacroTests: XCTestCase {
                     var counters: EntityStore<Counter>
                     let ui: UIStateObserver
 
-                    init(counters: EntityStore<Counter> = .init(), ui: UIStateObserver = UIStateObserver()) {
+                    init(counters: EntityStore<Counter> = .init(), \
+                ui: UIStateObserver = UIState.makeObserver(from: .init())) {
                         self.counters = counters
                         self.ui = ui
                     }
@@ -1796,7 +1797,7 @@ final class SwiduxMacroTests: XCTestCase {
                 final class SliceParentStateObserver: @unchecked Sendable {
                     let child: ChildStateObserver
 
-                    init(child: ChildStateObserver = ChildStateObserver()) {
+                    init(child: ChildStateObserver = ChildState.makeObserver(from: .init())) {
                         self.child = child
                     }
                 }
@@ -1905,6 +1906,400 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     private init(swiduxRestoring current: ComputedOnlyState, from snapshot: ComputedOnlyState) {
+                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    // MARK: Audit Regressions
+
+    func testSliceCustomDefaultsAndUndefaultedSlice() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct CustomSliceParent: Equatable, Sendable {
+                @Slice var customized: ChildState = ChildState(count: 42)
+                @Slice var inferredInit: DetailState = .init(title: "Hi")
+                @Slice var required: RequiredState
+            }
+            """,
+            expandedSource: """
+                struct CustomSliceParent: Equatable, Sendable {
+                    var customized: ChildState = ChildState(count: 42)
+                    var inferredInit: DetailState = .init(title: "Hi")
+                    var required: RequiredState
+                }
+
+                @Observable
+                @MainActor
+                final class CustomSliceParentObserver: @unchecked Sendable {
+                    let customized: ChildStateObserver
+                    let inferredInit: DetailStateObserver
+                    let required: RequiredStateObserver
+
+                    init(customized: ChildStateObserver = ChildState.makeObserver(from: ChildState(count: 42)), \
+                inferredInit: DetailStateObserver = DetailState.makeObserver(from: .init(title: "Hi")), \
+                required: RequiredStateObserver) {
+                        self.customized = customized
+                        self.inferredInit = inferredInit
+                        self.required = required
+                    }
+                }
+
+                extension CustomSliceParent: SwiduxObservable {
+                    typealias Observer = CustomSliceParentObserver
+
+                    @MainActor
+                    init(observer: CustomSliceParentObserver) {
+                        self.customized = ChildState(observer: observer.customized)
+                        self.inferredInit = DetailState(observer: observer.inferredInit)
+                        self.required = RequiredState(observer: observer.required)
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: CustomSliceParent) -> CustomSliceParentObserver {
+                        CustomSliceParentObserver(
+                            customized: ChildState.makeObserver(from: state.customized),
+                            inferredInit: DetailState.makeObserver(from: state.inferredInit),
+                            required: RequiredState.makeObserver(from: state.required)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: CustomSliceParent, to observer: CustomSliceParentObserver) {
+                        ChildState.apply(snapshot.customized, to: observer.customized)
+                        DetailState.apply(snapshot.inferredInit, to: observer.inferredInit)
+                        RequiredState.apply(snapshot.required, to: observer.required)
+                    }
+
+                    @MainActor
+                    static func applyRestore(from snapshot: CustomSliceParent, to current: inout CustomSliceParent) {
+                        current = CustomSliceParent(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: CustomSliceParent, from snapshot: CustomSliceParent) {
+                        self.customized = SwiduxRestore.restored(current.customized, from: snapshot.customized)
+                        self.inferredInit = SwiduxRestore.restored(current.inferredInit, from: snapshot.inferredInit)
+                        self.required = SwiduxRestore.restored(current.required, from: snapshot.required)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testPublicStructWithUndefaultedSliceOmitsZeroArgInit() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            public struct PublicRequiredSliceParent: Equatable, Sendable {
+                @Slice public var required: ChildState
+            }
+            """,
+            expandedSource: """
+                public struct PublicRequiredSliceParent: Equatable, Sendable {
+                    public var required: ChildState
+                }
+
+                @Observable
+                @MainActor
+                public final class PublicRequiredSliceParentObserver: @unchecked Sendable {
+                    public let required: ChildStateObserver
+
+                    public init(required: ChildStateObserver) {
+                        self.required = required
+                    }
+                }
+
+                extension PublicRequiredSliceParent: SwiduxObservable {
+                    public typealias Observer = PublicRequiredSliceParentObserver
+
+                    @MainActor
+                    public init(observer: PublicRequiredSliceParentObserver) {
+                        self.required = ChildState(observer: observer.required)
+                    }
+
+                    @MainActor
+                    public static func makeObserver(\
+                from state: PublicRequiredSliceParent) -> PublicRequiredSliceParentObserver {
+                        PublicRequiredSliceParentObserver(
+                            required: ChildState.makeObserver(from: state.required)
+                        )
+                    }
+
+                    @MainActor
+                    public static func apply(\
+                _ snapshot: PublicRequiredSliceParent, to observer: PublicRequiredSliceParentObserver) {
+                        ChildState.apply(snapshot.required, to: observer.required)
+                    }
+
+                    @MainActor
+                    public static func applyRestore(\
+                from snapshot: PublicRequiredSliceParent, to current: inout PublicRequiredSliceParent) {
+                        current = PublicRequiredSliceParent(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(\
+                swiduxRestoring current: PublicRequiredSliceParent, from snapshot: PublicRequiredSliceParent) {
+                        self.required = SwiduxRestore.restored(current.required, from: snapshot.required)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testModuleQualifiedSliceAttributeIsRecognized() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct QualifiedSliceParent: Equatable, Sendable {
+                @Swidux.Slice var child: ChildState = ChildState(count: 7)
+            }
+            """,
+            expandedSource: """
+                struct QualifiedSliceParent: Equatable, Sendable {
+                    @Swidux.Slice var child: ChildState = ChildState(count: 7)
+                }
+
+                @Observable
+                @MainActor
+                final class QualifiedSliceParentObserver: @unchecked Sendable {
+                    let child: ChildStateObserver
+
+                    init(child: ChildStateObserver = ChildState.makeObserver(from: ChildState(count: 7))) {
+                        self.child = child
+                    }
+                }
+
+                extension QualifiedSliceParent: SwiduxObservable {
+                    typealias Observer = QualifiedSliceParentObserver
+
+                    @MainActor
+                    init(observer: QualifiedSliceParentObserver) {
+                        self.child = ChildState(observer: observer.child)
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: QualifiedSliceParent) -> QualifiedSliceParentObserver {
+                        QualifiedSliceParentObserver(
+                            child: ChildState.makeObserver(from: state.child)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: QualifiedSliceParent, to observer: QualifiedSliceParentObserver) {
+                        ChildState.apply(snapshot.child, to: observer.child)
+                    }
+
+                    @MainActor
+                    static func applyRestore(\
+                from snapshot: QualifiedSliceParent, to current: inout QualifiedSliceParent) {
+                        current = QualifiedSliceParent(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(\
+                swiduxRestoring current: QualifiedSliceParent, from snapshot: QualifiedSliceParent) {
+                        self.child = SwiduxRestore.restored(current.child, from: snapshot.child)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testBacktickedKeywordIdentifiers() throws {
+        assertMacroExpansion(
+            """
+            enum `enum` {
+                @Swidux
+                struct `Type`: Equatable, Sendable {
+                    var `default`: Int = 0
+                    @Slice var `switch`: `Child` = .init()
+                }
+            }
+            """,
+            expandedSource: """
+                enum `enum` {
+                    struct `Type`: Equatable, Sendable {
+                        var `default`: Int = 0
+                        var `switch`: `Child` = .init()
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class TypeObserver: @unchecked Sendable {
+                        var `default`: Int
+                        let `switch`: ChildObserver
+
+                        init(`default`: Int = 0, `switch`: ChildObserver = `Child`.makeObserver(from: .init())) {
+                            self.`default` = `default`
+                            self.`switch` = `switch`
+                        }
+                    }
+                }
+
+                extension `enum`.`Type`: SwiduxObservable {
+                    typealias Observer = `enum`.TypeObserver
+
+                    @MainActor
+                    init(observer: `enum`.TypeObserver) {
+                        self.`default` = observer.`default`
+                        self.`switch` = `Child`(observer: observer.`switch`)
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: `enum`.`Type`) -> `enum`.TypeObserver {
+                        `enum`.TypeObserver(
+                            default: state.`default`,
+                            switch: `Child`.makeObserver(from: state.`switch`)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: `enum`.`Type`, to observer: `enum`.TypeObserver) {
+                        observer.`default` = snapshot.`default`
+                        `Child`.apply(snapshot.`switch`, to: observer.`switch`)
+                    }
+
+                    @MainActor
+                    static func applyRestore(from snapshot: `enum`.`Type`, to current: inout `enum`.`Type`) {
+                        current = `enum`.`Type`(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: `enum`.`Type`, from snapshot: `enum`.`Type`) {
+                        self.`default` = SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
+                        self.`switch` = SwiduxRestore.restored(current.`switch`, from: snapshot.`switch`)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testEnclosingPrivateContainerCapsPublicStateToFileprivate() throws {
+        assertMacroExpansion(
+            """
+            private enum Outer {
+                @Swidux
+                public struct State: Equatable, Sendable {
+                    public var count: Int = 0
+                }
+            }
+            """,
+            expandedSource: """
+                private enum Outer {
+                    public struct State: Equatable, Sendable {
+                        public var count: Int = 0
+                    }
+
+                    @Observable
+                    @MainActor
+                    fileprivate final class StateObserver: @unchecked Sendable {
+                        fileprivate var count: Int
+
+                        fileprivate init(count: Int = 0) {
+                            self.count = count
+                        }
+                    }
+                }
+
+                extension Outer.State: SwiduxObservable {
+                    fileprivate typealias Observer = Outer.StateObserver
+
+                    @MainActor
+                    fileprivate init(observer: Outer.StateObserver) {
+                        self.count = observer.count
+                    }
+
+                    @MainActor
+                    fileprivate static func makeObserver(from state: Outer.State) -> Outer.StateObserver {
+                        Outer.StateObserver(
+                            count: state.count
+                        )
+                    }
+
+                    @MainActor
+                    fileprivate static func apply(_ snapshot: Outer.State, to observer: Outer.StateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    @MainActor
+                    fileprivate static func applyRestore(from snapshot: Outer.State, to current: inout Outer.State) {
+                        current = Outer.State(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: Outer.State, from snapshot: Outer.State) {
+                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testEnclosingInternalContainerCapsPublicStateToInternal() throws {
+        assertMacroExpansion(
+            """
+            enum Outer {
+                @Swidux
+                public struct State: Equatable, Sendable {
+                    public var count: Int = 0
+                }
+            }
+            """,
+            expandedSource: """
+                enum Outer {
+                    public struct State: Equatable, Sendable {
+                        public var count: Int = 0
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class StateObserver: @unchecked Sendable {
+                        var count: Int
+
+                        init(count: Int = 0) {
+                            self.count = count
+                        }
+                    }
+                }
+
+                extension Outer.State: SwiduxObservable {
+                    typealias Observer = Outer.StateObserver
+
+                    @MainActor
+                    init(observer: Outer.StateObserver) {
+                        self.count = observer.count
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: Outer.State) -> Outer.StateObserver {
+                        Outer.StateObserver(
+                            count: state.count
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Outer.State, to observer: Outer.StateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    @MainActor
+                    static func applyRestore(from snapshot: Outer.State, to current: inout Outer.State) {
+                        current = Outer.State(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: Outer.State, from snapshot: Outer.State) {
                         self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }

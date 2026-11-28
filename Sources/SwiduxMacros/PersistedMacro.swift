@@ -18,7 +18,11 @@ extension PersistedMacro: PeerMacro {
             return []
         }
 
-        let unsupported = unsupportedStructDiagnostics(of: structDecl, macro: "Persisted")
+        let unsupported = unsupportedStructDiagnostics(
+            of: structDecl,
+            macro: "Persisted",
+            lexicalContext: context.lexicalContext
+        )
         guard unsupported.isEmpty else {
             for diagnostic in unsupported { context.diagnose(diagnostic) }
             return []
@@ -30,12 +34,14 @@ extension PersistedMacro: PeerMacro {
 
         // The `@Model` shadow class is a peer outside the struct, where a bare
         // nested type name can't resolve. `@Ignored` is exempt: it emits no column
-        // and no type reference, so its type never reaches that scope. Defaults are
-        // copied into mirrored columns and `@Inline` getters.
+        // and no type reference, so its type never reaches that scope. Defaults
+        // and association destination types are copied into the generated model.
+        let nonIgnoredProperties = properties.filter { !isIgnored($0) && $0.hasSupportedShape }
+        let destinationExprs = nonIgnoredProperties.compactMap(\.associationDestinationExpr)
         diagnoseUnqualifiedNestedTypes(
             of: structDecl,
             in: properties.filter { !isIgnored($0) }.map(\.typeSyntax),
-            defaultValues: properties.filter { isMirror($0) || isInline($0) }.compactMap(\.defaultValue),
+            defaultValues: nonIgnoredProperties.compactMap(\.defaultValue) + destinationExprs,
             generatedDeclaration: "model class",
             in: context
         )
@@ -47,6 +53,11 @@ extension PersistedMacro: PeerMacro {
         }
 
         for property in properties {
+            if property.conflictingMarkers.count > 1 {
+                diagnose(property, .conflictingPersistenceMarkers(property.conflictingMarkers))
+                continue
+            }
+
             // The model reads the property and rebuilds the struct through its
             // memberwise initializer, both from outside the struct.
             if let varDecl = property.binding.parent?.parent?.as(VariableDeclSyntax.self),
@@ -55,6 +66,7 @@ extension PersistedMacro: PeerMacro {
                 diagnose(property, .privatePersistedProperty)
             }
 
+            let rawName = unquotedIdentifier(property.name)
             switch property.kind {
             case .ignored:
                 // `@Ignored` fields must be reconstructable as `nil` in `toDomain()`.
@@ -63,26 +75,28 @@ extension PersistedMacro: PeerMacro {
                 // A non-optional, non-primitive mirrored attribute has no CloudKit-safe
                 // default the macro can synthesize: require a default, optionality, or @Inline.
                 if cloudKitMirrorDefault(for: property) == .missing { diagnose(property, .mirrorRequiresDefault) }
-            case .association(let toMany, _, _):
+            case .association(let toMany, _, _, _):
                 if !property.hasSupportedShape {
                     diagnose(property, .associationUnsupportedShape(toMany: toMany))
                 } else if toMany && cloudKitMirrorDefault(for: property) == .missing {
-                    diagnose(property, .mirrorRequiresDefault)
+                    diagnose(property, .hasManyRequiresDefault)
                 }
-                let column = "_swidux_\(property.name)Reference"
-                if properties.contains(where: { $0.name == column && !isIgnored($0) }) {
-                    diagnose(property, .associationColumnCollision(property: property.name, column: column))
+                let column = "_swidux_\(rawName)Reference"
+                if properties.contains(where: { unquotedIdentifier($0.name) == column && !isIgnored($0) }) {
+                    diagnose(property, .associationColumnCollision(property: rawName, column: column))
                 }
             case .inlineBlob:
                 // A non-optional `@Inline` blob backed by `Data()` (the CloudKit-safe
                 // column default) has nothing to decode until the first write; without
                 // a domain default the getter cannot recover and would have to trap.
-                if !property.isOptional && property.defaultValue == nil {
+                if property.typeSyntax.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) {
+                    diagnose(property, .inlineImplicitlyUnwrappedOptional)
+                } else if !property.isOptional && property.defaultValue == nil {
                     diagnose(property, .inlineRequiresDefault)
                 }
-                let column = "_swidux_\(property.name)Data"
-                if properties.contains(where: { $0.name == column && !isIgnored($0) }) {
-                    diagnose(property, .inlineColumnCollision(property: property.name, column: column))
+                let column = "_swidux_\(rawName)Data"
+                if properties.contains(where: { unquotedIdentifier($0.name) == column && !isIgnored($0) }) {
+                    diagnose(property, .inlineColumnCollision(property: rawName, column: column))
                 }
             }
         }
@@ -91,7 +105,7 @@ extension PersistedMacro: PeerMacro {
             generatePersistedModelClass(
                 structName: structDecl.name.text,
                 properties: properties.filter(\.hasSupportedShape),
-                accessLevel: accessLevel(of: structDecl)
+                accessLevel: peerAccessLevel(of: structDecl, in: context.lexicalContext)
             )
         ]
     }
@@ -108,14 +122,18 @@ extension PersistedMacro: ExtensionMacro {
     ) throws -> [ExtensionDeclSyntax] {
         // The peer expansion reports why an unsupported struct gets nothing.
         guard let structDecl = declaration.as(StructDeclSyntax.self),
-            unsupportedStructDiagnostics(of: structDecl, macro: "Persisted").isEmpty
+            unsupportedStructDiagnostics(
+                of: structDecl,
+                macro: "Persisted",
+                lexicalContext: context.lexicalContext
+            ).isEmpty
         else {
             return []
         }
         return [
             generatePersistableEntityExtension(
                 typeName: type.trimmedDescription,
-                accessLevel: accessLevel(of: structDecl),
+                accessLevel: peerAccessLevel(of: structDecl, in: context.lexicalContext),
                 properties: classifyPersistedProperties(of: structDecl).filter(\.hasSupportedShape)
             )
         ]
@@ -139,25 +157,4 @@ private func diagnoseInitializedLets(of structDecl: StructDeclSyntax, in context
 private func isIgnored(_ property: PersistedProperty) -> Bool {
     if case .ignored = property.kind { return true }
     return false
-}
-
-private func isMirror(_ property: PersistedProperty) -> Bool {
-    if case .mirror = property.kind { return true }
-    return false
-}
-
-private func isInline(_ property: PersistedProperty) -> Bool {
-    if case .inlineBlob = property.kind { return true }
-    return false
-}
-
-private func accessLevel(of structDecl: StructDeclSyntax) -> String? {
-    structDecl.modifiers.first { modifier in
-        switch modifier.name.tokenKind {
-        case .keyword(.public), .keyword(.package), .keyword(.internal):
-            return true
-        default:
-            return false
-        }
-    }?.name.text
 }

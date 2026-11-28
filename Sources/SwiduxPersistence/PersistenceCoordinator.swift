@@ -12,6 +12,9 @@ import Swidux
 import SwiftData
 import os
 
+private let persistenceLogger = Logger(subsystem: "swidux", category: "persistence")
+private let maxMergeAttempts = 8
+
 /// Owns the `ModelContainer` + generic ``EntityDB`` and wires the registered
 /// entities into a `Swidux.PersistencePlugin`.
 ///
@@ -35,6 +38,13 @@ public final class PersistenceCoordinator<State, Action> {
     /// Indirection to the active database; swap it to redirect to a rebuilt
     /// container (used by `SwiduxCloudKitSync` when toggling sync).
     public let handle: DatabaseHandle
+
+    /// Guards the window between swapping `handle.db` in `SyncCoordinator` and
+    /// finishing its initial `.preferRemoteAdditive` re-hydration so a racing
+    /// `mergeChanges` fallback for that database generation narrows to
+    /// `.preferRemoteAdditive` instead of inferring deletions from an incomplete
+    /// new store.
+    package var pendingRebuildAdditiveGeneration: Int?
 
     private let entities: [PersistedEntity<State>]
 
@@ -135,7 +145,7 @@ public final class PersistenceCoordinator<State, Action> {
         let handle = DatabaseHandle(EntityDB(modelContainer: container))
         self.handle = handle
 
-        let logger = Logger(subsystem: "swidux", category: "persistence")
+        let logger = persistenceLogger
         let handler: PersistenceFailureHandler = { failure in
             logger.error(
                 """
@@ -208,7 +218,8 @@ public final class PersistenceCoordinator<State, Action> {
         _ operation: (MergeAttempt) async throws(MergeConflict) -> Void
     ) async {
         let generation = handle.anchor.generation
-        while generation == handle.anchor.generation {
+        for attemptIndex in 0..<maxMergeAttempts {
+            guard generation == handle.anchor.generation else { return }
             let attempt = MergeAttempt(
                 generation: generation, revision: mergeRevision, anchorRevision: handle.anchor.revision,
                 groupRevision: EntityPersistenceGate.forContainer(handle.db.modelContainer).groupRevision)
@@ -217,11 +228,18 @@ public final class PersistenceCoordinator<State, Action> {
                 return
             } catch {
                 switch error {
-                case .newerCommit: continue
-                case .replacedDatabase: return
+                case .newerCommit:
+                    if attemptIndex + 1 < maxMergeAttempts {
+                        try? await Task.sleep(for: .milliseconds(1 << min(attemptIndex, 4)))
+                    }
+                case .replacedDatabase:
+                    return
                 }
             }
         }
+        persistenceLogger.warning(
+            "Exceeded \(maxMergeAttempts, privacy: .public) merge retry attempts due to concurrent commits."
+        )
     }
 
     /// Whether this handle's history has already been pruned this session.
@@ -427,9 +445,10 @@ public final class PersistenceCoordinator<State, Action> {
         // deletion of the last row is exactly what the empty-snapshot guard
         // refuses to conclude — and the fallback's own anchor steps past the
         // tombstone that proves it.
-        let anchor = handle.anchor
-        let token = anchor.token == nil ? try? await handle.db.currentHistoryToken() : nil
-        let phase = await hydratePhase()
+        let (db, anchor) = handle.pinned
+        let token = anchor.token == nil ? try? await db.currentHistoryToken() : nil
+        let phase = await hydratePhase(using: db, generation: anchor.generation)
+        guard phase.generation == handle.anchor.generation else { return }
         for apply in phase.applies { apply(&state) }
         if let token, phase.allReadsSucceeded {
             handle.installAnchor(
@@ -446,21 +465,28 @@ public final class PersistenceCoordinator<State, Action> {
     /// read atomic with respect to dispatch, and it is what lets the caller
     /// pack its snapshot after the last `await`.
     ///
-    /// - Returns: The folds, and whether every read behind them succeeded —
-    ///   the condition for anchoring on this read.
-    private func hydratePhase() async -> (
-        applies: [PersistedEntity<State>.Apply], allReadsSucceeded: Bool
+    /// - Returns: The folds, whether every read behind them succeeded — the
+    ///   condition for anchoring on this read — and the pinned database
+    ///   generation.
+    private func hydratePhase(
+        using db: EntityDB,
+        generation: Int
+    ) async -> (
+        applies: [PersistedEntity<State>.Apply], allReadsSucceeded: Bool, generation: Int
     ) {
         var applies: [PersistedEntity<State>.Apply] = []
         applies.reserveCapacity(entities.count)
         var allReadsSucceeded = true
         for entity in entities {
-            let read = await entity.readForHydrate(handle, observers)
+            guard generation == handle.anchor.generation else {
+                return ([], false, generation)
+            }
+            let read = await entity.readForHydrate(db, observers)
             allReadsSucceeded = allReadsSucceeded && read.succeeded
             applies.append(read.apply)
         }
         await duringReadPhase?()
-        return (applies, allReadsSucceeded)
+        return (applies, allReadsSucceeded, generation)
     }
 
     /// Whether a re-hydration read the whole table or only named rows — and if
@@ -548,21 +574,29 @@ public final class PersistenceCoordinator<State, Action> {
     /// to no queries, and reconciling against an empty snapshot with nothing
     /// declared deleted mutates nothing — so skipping saves the actor hop and
     /// leaves a skipped entity indistinguishable from one that had no news.
-    private func mergePhase(_ scope: MergeScope, flushes: [FlushRecord]) async -> MergePhase {
+    private func mergePhase(
+        _ scope: MergeScope,
+        flushes: [FlushRecord],
+        using db: EntityDB,
+        generation: Int
+    ) async -> MergePhase {
         var folds: [MergeFold] = []
         folds.reserveCapacity(entities.count)
         var unread: [String] = []
         var collapsedAway: [PersistedEntity<State>.Apply] = []
         for (index, entity) in entities.enumerated() {
+            guard generation == handle.anchor.generation else {
+                return MergePhase(folds: [], collapsedAway: [], unread: [])
+            }
             let deleted = scope.declaredDeletions(for: entity.entityName)
             let read: PersistedEntity<State>.MergeRead
             switch scope {
             case .wholeTable:
-                read = await entity.readForMerge(handle, observers)
+                read = await entity.readForMerge(db, observers)
             case .attributed, .unattributed:
                 let reading = scope.reading(for: entity.entityName)
                 guard !reading.isEmpty else { continue }
-                read = await entity.readForPartialMerge(handle, observers, reading)
+                read = await entity.readForPartialMerge(db, observers, reading)
             }
             if !read.succeeded { unread.append(entity.entityName) }
             if let removal = read.collapsedAway { collapsedAway.append(removal) }
@@ -673,14 +707,20 @@ public final class PersistenceCoordinator<State, Action> {
 
     /// Runs every registered collapse resolver against storage, in registration
     /// order, touching no state.
-    private func collapsePhase() async -> [PersistedEntity<State>.Apply] {
+    private func collapsePhase(
+        using db: EntityDB,
+        generation: Int
+    ) async -> (applies: [PersistedEntity<State>.Apply], generation: Int) {
         var applies: [PersistedEntity<State>.Apply] = []
         applies.reserveCapacity(entities.count)
         for entity in entities {
-            applies.append(await entity.collapseOnDisk(handle, observers))
+            guard generation == handle.anchor.generation else {
+                return ([], generation)
+            }
+            applies.append(await entity.collapseOnDisk(db, observers))
         }
         await duringReadPhase?()
-        return applies
+        return (applies, generation)
     }
 
     /// Runs every registered collapse resolver against storage.
@@ -694,7 +734,10 @@ public final class PersistenceCoordinator<State, Action> {
     /// stale row and resurrect an edit the user just made.
     public func collapseDuplicates(into state: inout State) async {
         await corePlugin.flush()
-        for apply in await collapsePhase() { apply(&state) }
+        let (db, anchor) = handle.pinned
+        let phase = await collapsePhase(using: db, generation: anchor.generation)
+        guard phase.generation == handle.anchor.generation else { return }
+        for apply in phase.applies { apply(&state) }
     }
 }
 
@@ -709,9 +752,10 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         // Anchored before the read, not after: a write that lands while the
         // fetches are in flight gets a token above this one, so the first tick
         // still sees it. Anchoring afterwards would step over it silently.
-        let anchor = handle.anchor
-        let token = try? await handle.db.currentHistoryToken()
-        let phase = await hydratePhase()
+        let (db, anchor) = handle.pinned
+        let token = try? await db.currentHistoryToken()
+        let phase = await hydratePhase(using: db, generation: anchor.generation)
+        guard phase.generation == handle.anchor.generation else { return }
         store.mutate { state in
             for apply in phase.applies { apply(&state) }
         }
@@ -788,15 +832,15 @@ extension PersistenceCoordinator where State: SwiduxObservable {
     ) async throws(MergeConflict) {
         // Read once, up front: the generation pins every later decision to the
         // database this tick started against.
-        let anchor = handle.anchor
+        let (db, anchor) = handle.pinned
         var scan: HistoryScan
         do {
             guard let watermark = anchor.token else { throw HistoryScanFailure.noWatermark }
-            scan = try await scanHistory(since: watermark)
+            scan = try await scanHistory(since: watermark, on: db)
         } catch {
             try check(attempt)
             try await rehydrateAnchoring(
-                into: store, policy: policy, attempt: attempt, anchor: anchor, reason: error)
+                into: store, policy: policy, attempt: attempt, anchor: anchor, db: db, reason: error)
             return
         }
         try check(attempt)
@@ -809,7 +853,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
             var declaring = anchor.carryOver
             declaring.formUnion(scan.rows.deletionsOnly)
             try await rehydrateAnchoring(
-                into: store, policy: policy, attempt: attempt, anchor: anchor, reason: reason,
+                into: store, policy: policy, attempt: attempt, anchor: anchor, db: db, reason: reason,
                 declaring: declaring, window: scan.newWatermark)
             return
         }
@@ -837,7 +881,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         // has to see local intent already on disk, or a delete the user just undid
         // has nothing there to refute its own tombstone with.
         let merged = try await merge(
-            .attributed(scan.rows), into: store, policy: policy, attempt: attempt,
+            .attributed(scan.rows), into: store, policy: policy, attempt: attempt, using: db,
             recordAnchor: true, watermark: scan.newWatermark)
         // A tick whose read threw merged nothing, and the window stays open for
         // the next one. Reporting it as merged would make a stuck entity read
@@ -863,6 +907,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         policy: MergePolicy?,
         attempt: MergeAttempt,
         anchor: (token: DefaultHistoryToken?, carryOver: AttributedIDs, generation: Int, revision: UInt64),
+        db: EntityDB,
         reason: any Error,
         declaring: AttributedIDs? = nil,
         window: DefaultHistoryToken? = nil
@@ -874,7 +919,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         if let window {
             token = window
         } else {
-            token = try? await handle.db.currentHistoryToken(after: anchor.token)
+            token = try? await db.currentHistoryToken(after: anchor.token)
         }
         // Anchoring even though the read withheld something is what keeps one
         // held row from costing a full table scan on every tick until it is
@@ -896,12 +941,20 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         // that window may hold the tombstone that settles it. A scan that read
         // its window hands its tombstones over as `declaring` and anchors at
         // the window's end, so there is nothing further to rescan for.
+        let isPendingAdditiveRebuild = pendingRebuildAdditiveGeneration == anchor.generation
+        let effectivePolicy =
+            isPendingAdditiveRebuild
+            ? (policy?.restricted(by: .preferRemoteAdditive) ?? .preferRemoteAdditive)
+            : policy
         let rescanCouldSucceed = anchor.token != nil && window == nil && !Self.isExpiry(reason)
+        let undecided: UndecidedAbsence =
+            isPendingAdditiveRebuild ? .skip : (rescanCouldSucceed ? .keepWatermark : .anchor)
         try await merge(
-            .wholeTable(declaring: declaring ?? anchor.carryOver), into: store, policy: policy,
+            .wholeTable(declaring: declaring ?? anchor.carryOver), into: store, policy: effectivePolicy,
             attempt: attempt,
+            using: db,
             recordAnchor: token != nil, watermark: token,
-            ifAbsenceUndecided: rescanCouldSucceed ? .keepWatermark : .anchor)
+            ifAbsenceUndecided: undecided)
     }
 
     /// Whether `reason` says the watermark itself is gone — the one thrown
@@ -918,12 +971,12 @@ extension PersistenceCoordinator where State: SwiduxObservable {
     }
 
     /// Resolves the window since `watermark`, honouring the test seam.
-    private func scanHistory(since watermark: DefaultHistoryToken) async throws -> HistoryScan {
+    private func scanHistory(since watermark: DefaultHistoryToken, on db: EntityDB) async throws -> HistoryScan {
         if let injected = failNextHistoryScan {
             failNextHistoryScan = nil
             throw injected
         }
-        return try await handle.db.changes(since: watermark, readers: historyReaders)
+        return try await db.changes(since: watermark, readers: historyReaders)
     }
 
     /// Re-hydration that reconciles stored rows into the live `EntityStore`s
@@ -986,11 +1039,11 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         // is the read that may still decide it, and anchoring here would pass
         // over the tombstone.
         await retryingMerge { attempt throws(MergeConflict) in
-            let anchor = self.handle.anchor
-            let token = anchor.token == nil ? try? await self.handle.db.currentHistoryToken() : nil
+            let (db, anchor) = self.handle.pinned
+            let token = anchor.token == nil ? try? await db.currentHistoryToken() : nil
             try await self.merge(
                 .wholeTable(declaring: anchor.carryOver), into: store, policy: policy, attempt: attempt,
-                recordAnchor: token != nil, watermark: token, ifAbsenceUndecided: .skip)
+                using: db, recordAnchor: token != nil, watermark: token, ifAbsenceUndecided: .skip)
         }
     }
 
@@ -1016,6 +1069,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         into store: Store<State, Action>,
         policy: MergePolicy?,
         attempt: MergeAttempt,
+        using db: EntityDB,
         recordAnchor: Bool = false,
         watermark: DefaultHistoryToken? = nil,
         ifAbsenceUndecided: UndecidedAbsence = .anchor
@@ -1036,7 +1090,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         let flushes = writers.map { $0.recordFlushes() }
         await corePlugin.flush()
         try check(attempt)
-        let phase = await mergePhase(scope, flushes: flushes)
+        let phase = await mergePhase(scope, flushes: flushes, using: db, generation: attempt.generation)
         do {
             try check(attempt)
         } catch {
@@ -1079,15 +1133,20 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         } else if recordAnchor, watermark == nil {
             // A caller-fed merge consumes no window, so if an entity's read
             // threw, nothing will re-offer what that entity was handed — the
-            // caller's signal is usually spent. The existing debt stands, since
-            // it can't be recomputed without the read; this call's deferrals and
-            // the unread entities' share of the scope are added to it.
-            var owed = handle.anchor.carryOver
+            // caller's signal is usually spent. Clear prior debt for entities
+            // that succeeded (their new deferrals are in `carryOver`) while
+            // retaining unread entities' existing debt and adding their share
+            // of the scope with per-ID deletion evidence preserved.
+            let unreadSet = Set(phase.unread)
+            var owed = handle.anchor.carryOver.filtered(to: unreadSet)
             owed.formUnion(carryOver)
             for entityName in phase.unread {
                 let deleted = scope.declaredDeletions(for: entityName)
+                let evidence = scope.deletionEvidence(for: entityName)
                 owed.insert(changed: scope.reading(for: entityName).subtracting(deleted), for: entityName)
-                owed.insert(deleted: deleted, for: entityName)
+                for id in deleted {
+                    owed.insert(deleted: [id], for: entityName, evidence: evidence[id] ?? DeletionEvidence())
+                }
             }
             handle.installAnchor(
                 watermark: nil, carryOver: owed, ifGeneration: attempt.generation,
@@ -1155,7 +1214,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
         policy: MergePolicy? = nil
     ) async {
         await retryingMerge { attempt throws(MergeConflict) in
-            let anchor = self.handle.anchor
+            let (db, anchor) = self.handle.pinned
             // Re-read the debt on every attempt: another operation may have
             // deferred additional rows while this caller was reading.
             let declared = deleted.union(anchor.carryOver.allDeleted)
@@ -1168,7 +1227,7 @@ extension PersistenceCoordinator where State: SwiduxObservable {
             // This caller consumes no history window of its own.
             try await self.merge(
                 .unattributed(reading: reading, deleted: declared, evidence: evidence),
-                into: store, policy: policy, attempt: attempt, recordAnchor: true)
+                into: store, policy: policy, attempt: attempt, using: db, recordAnchor: true)
         }
     }
 
@@ -1176,9 +1235,11 @@ extension PersistenceCoordinator where State: SwiduxObservable {
     /// result to a live store. See ``collapseDuplicates(into:)-(State)``.
     public func collapseDuplicates(into store: Store<State, Action>) async {
         await corePlugin.flush()
-        let applies = await collapsePhase()
+        let (db, anchor) = handle.pinned
+        let phase = await collapsePhase(using: db, generation: anchor.generation)
+        guard phase.generation == handle.anchor.generation else { return }
         store.mutate { state in
-            for apply in applies { apply(&state) }
+            for apply in phase.applies { apply(&state) }
         }
         // The losers are gone from disk now, so a merge that read them before
         // this must re-read rather than put them back.

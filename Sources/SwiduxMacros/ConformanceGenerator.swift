@@ -11,7 +11,7 @@ func generateConformanceExtension(
     keptLets: [String] = [],
     accessLevel: String?
 ) -> ExtensionDeclSyntax {
-    let observerName = "\(typeName)Observer"
+    let observerName = suffixedTypeName(typeName, suffix: "Observer")
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
 
     let initLines = properties.map { prop -> String in
@@ -24,11 +24,12 @@ func generateConformanceExtension(
     }.joined(separator: "\n")
 
     let makeArgs = properties.map { prop -> String in
+        let label = unquotedIdentifier(prop.name)
         switch prop.kind {
         case .nested:
-            return "            \(prop.name): \(prop.baseTypeName).makeObserver(from: state.\(prop.name))"
+            return "            \(label): \(prop.baseTypeName).makeObserver(from: state.\(prop.name))"
         case .leaf:
-            return "            \(prop.name): state.\(prop.name)"
+            return "            \(label): state.\(prop.name)"
         }
     }.joined(separator: ",\n")
 
