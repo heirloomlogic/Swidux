@@ -25,6 +25,8 @@ final class UnsupportedShapeTests: XCTestCase {
         "ForeignKey": MarkerMacro.self,
         "Inline": MarkerMacro.self,
         "Ignored": MarkerMacro.self,
+        "BelongsTo": MarkerMacro.self,
+        "HasMany": MarkerMacro.self,
     ]
 
     // MARK: @Swidux
@@ -1055,6 +1057,589 @@ final class UnsupportedShapeTests: XCTestCase {
             macros: persisted
         )
     }
+
+    // MARK: Audit Regressions
+
+    func testSwiduxInsidePrivateInnerContainerIsDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            enum Outer {
+                private enum Inner {
+                    @Swidux
+                    public struct State: Equatable, Sendable {
+                        public var count: Int = 0
+                    }
+                }
+            }
+            """,
+            expandedSource: """
+                enum Outer {
+                    private enum Inner {
+                        public struct State: Equatable, Sendable {
+                            public var count: Int = 0
+                        }
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.restrictedContainer("Swidux"), line: 4, column: 16)
+            ],
+            macros: swidux
+        )
+    }
+
+    func testPersistedInsidePrivateInnerContainerIsDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            enum Outer {
+                private enum Inner {
+                    @Persisted
+                    struct Item: Identifiable, Equatable, Sendable {
+                        var id: UUID
+                    }
+                }
+            }
+            """,
+            expandedSource: """
+                enum Outer {
+                    private enum Inner {
+                        struct Item: Identifiable, Equatable, Sendable {
+                            var id: UUID
+                        }
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.restrictedContainer("Persisted"), line: 4, column: 9)
+            ],
+            macros: persisted
+        )
+    }
+
+    func testSwiduxLetBindingInIfConfigIsDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct FlagState: Equatable, Sendable {
+                var count: Int = 0
+                #if DEBUG
+                let token: String
+                let debugTag: String = "dbg"
+                #endif
+            }
+            """,
+            expandedSource: """
+                struct FlagState: Equatable, Sendable {
+                    var count: Int = 0
+                    #if DEBUG
+                    let token: String
+                    let debugTag: String = "dbg"
+                    #endif
+                }
+
+                @Observable
+                @MainActor
+                final class FlagStateObserver: @unchecked Sendable {
+                    var count: Int
+
+                    init(count: Int = 0) {
+                        self.count = count
+                    }
+                }
+
+                extension FlagState: SwiduxObservable {
+                    typealias Observer = FlagStateObserver
+
+                    @MainActor
+                    init(observer: FlagStateObserver) {
+                        self.count = observer.count
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: FlagState) -> FlagStateObserver {
+                        FlagStateObserver(
+                            count: state.count
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: FlagState, to observer: FlagStateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    @MainActor
+                    static func applyRestore(from snapshot: FlagState, to current: inout FlagState) {
+                        current = FlagState(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: FlagState, from snapshot: FlagState) {
+                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.ifConfig, line: 5, column: 5),
+                DiagnosticSpec(message: Message.ifConfig, line: 6, column: 5),
+            ],
+            macros: swidux
+        )
+    }
+
+    func testSlicePropertyShadowingTypeNameIsDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct HostState: Equatable, Sendable {
+                @Slice var ChildState: ChildState = .init()
+            }
+            """,
+            expandedSource: """
+                struct HostState: Equatable, Sendable {
+                    var ChildState: ChildState = .init()
+                }
+
+                @Observable
+                @MainActor
+                final class HostStateObserver: @unchecked Sendable {
+                    let ChildState: ChildStateObserver
+
+                    init(ChildState: ChildStateObserver = ChildState.makeObserver(from: .init())) {
+                        self.ChildState = ChildState
+                    }
+                }
+
+                extension HostState: SwiduxObservable {
+                    typealias Observer = HostStateObserver
+
+                    @MainActor
+                    init(observer: HostStateObserver) {
+                        self.ChildState = ChildState(observer: observer.ChildState)
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: HostState) -> HostStateObserver {
+                        HostStateObserver(
+                            ChildState: ChildState.makeObserver(from: state.ChildState)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: HostState, to observer: HostStateObserver) {
+                        ChildState.apply(snapshot.ChildState, to: observer.ChildState)
+                    }
+
+                    @MainActor
+                    static func applyRestore(from snapshot: HostState, to current: inout HostState) {
+                        current = HostState(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: HostState, from snapshot: HostState) {
+                        self.ChildState = SwiduxRestore.restored(current.ChildState, from: snapshot.ChildState)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.sliceShadows("ChildState"), line: 3, column: 16)
+            ],
+            macros: swidux
+        )
+    }
+
+    func testSliceDefaultReferencingSelfOrNestedTypeIsDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct SliceDefaultState: Equatable, Sendable {
+                enum Phase: Equatable, Sendable {
+                    case idle
+                }
+                static let fallback: ChildState = .init()
+                @Slice var first: ChildState = Self.fallback
+                @Slice var second: ChildState = ChildState(phase: Phase.idle)
+            }
+            """,
+            expandedSource: """
+                struct SliceDefaultState: Equatable, Sendable {
+                    enum Phase: Equatable, Sendable {
+                        case idle
+                    }
+                    static let fallback: ChildState = .init()
+                    var first: ChildState = Self.fallback
+                    var second: ChildState = ChildState(phase: Phase.idle)
+                }
+
+                @Observable
+                @MainActor
+                final class SliceDefaultStateObserver: @unchecked Sendable {
+                    let first: ChildStateObserver
+                    let second: ChildStateObserver
+
+                    init(first: ChildStateObserver = ChildState.makeObserver(from: Self.fallback), \
+                second: ChildStateObserver = ChildState.makeObserver(from: ChildState(phase: Phase.idle))) {
+                        self.first = first
+                        self.second = second
+                    }
+                }
+
+                extension SliceDefaultState: SwiduxObservable {
+                    typealias Observer = SliceDefaultStateObserver
+
+                    @MainActor
+                    init(observer: SliceDefaultStateObserver) {
+                        self.first = ChildState(observer: observer.first)
+                        self.second = ChildState(observer: observer.second)
+                    }
+
+                    @MainActor
+                    static func makeObserver(from state: SliceDefaultState) -> SliceDefaultStateObserver {
+                        SliceDefaultStateObserver(
+                            first: ChildState.makeObserver(from: state.first),
+                            second: ChildState.makeObserver(from: state.second)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: SliceDefaultState, to observer: SliceDefaultStateObserver) {
+                        ChildState.apply(snapshot.first, to: observer.first)
+                        ChildState.apply(snapshot.second, to: observer.second)
+                    }
+
+                    @MainActor
+                    static func applyRestore(from snapshot: SliceDefaultState, to current: inout SliceDefaultState) {
+                        current = SliceDefaultState(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    @MainActor
+                    private init(swiduxRestoring current: SliceDefaultState, from snapshot: SliceDefaultState) {
+                        self.first = SwiduxRestore.restored(current.first, from: snapshot.first)
+                        self.second = SwiduxRestore.restored(current.second, from: snapshot.second)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: Message.nested("Phase", in: "SliceDefaultState", "observer class"), line: 8, column: 55),
+                DiagnosticSpec(
+                    message: Message.selfDefault("SliceDefaultState", "observer class"), line: 7, column: 36),
+            ],
+            macros: swidux
+        )
+    }
+
+    func testImplicitlyUnwrappedOptionalsOnInlineAndBelongsToAreDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct IUOEntity: Identifiable, Equatable, Sendable {
+                var id: UUID
+                @Inline var payload: Payload!
+                @BelongsTo(Parent.self, inverse: "childIDs") var parentID: UUID!
+            }
+            """,
+            expandedSource: """
+                struct IUOEntity: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                    var payload: Payload!
+                    var parentID: UUID!
+                }
+
+                @Model
+                final class IUOEntityModel: PersistableModel {
+                    typealias Domain = IUOEntity
+
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+
+                    init(from domain: IUOEntity) throws {
+                        self.id = domain.id
+                    }
+
+                    func toDomain() throws -> IUOEntity {
+                        IUOEntity(
+                            id: id
+                        )
+                    }
+
+                    func update(from domain: IUOEntity) throws {
+
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<IUOEntityModel> {
+                        FetchDescriptor<IUOEntityModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<IUOEntityModel> {
+                        FetchDescriptor<IUOEntityModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension IUOEntity: PersistableEntity {
+                    typealias Model = IUOEntityModel
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.inlineIUO, line: 4, column: 17),
+                DiagnosticSpec(message: Message.belongsToShape, line: 5, column: 54),
+            ],
+            macros: persisted
+        )
+    }
+
+    func testUndefaultedHasManyUsesDedicatedDiagnostic() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct Parent: Identifiable, Equatable, Sendable {
+                var id: UUID
+                @HasMany(Child.self, inverse: "parentID") var childIDs: [UUID]
+            }
+            """,
+            expandedSource: """
+                struct Parent: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                    var childIDs: [UUID]
+                }
+
+                @Model
+                final class ParentModel: PersistableModel {
+                    typealias Domain = Parent
+
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+                    var childIDs: [UUID]
+                    @Relationship(deleteRule: .nullify, inverse: associationInverse(Child.self, "parentID")) \
+                var _swidux_childIDsReference: [ChildModel]? = nil
+                    static var swiduxAssociations: [SwiduxAssociationDescriptor<ParentModel>] {
+                        [
+                            .hasMany(property: "childIDs", inverse: "parentID", destination: Child.self, \
+                ids: \\ParentModel.childIDs, reference: \\ParentModel._swidux_childIDsReference)
+                        ]
+                    }
+
+                    init(from domain: Parent) throws {
+                        self.id = domain.id
+                        self.childIDs = domain.childIDs
+                    }
+
+                    func toDomain() throws -> Parent {
+                        Parent(
+                            id: id,
+                            childIDs: childIDs
+                        )
+                    }
+
+                    func update(from domain: Parent) throws {
+                        self.childIDs = domain.childIDs
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<ParentModel> {
+                        FetchDescriptor<ParentModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<ParentModel> {
+                        FetchDescriptor<ParentModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension Parent: PersistableEntity {
+                    typealias Model = ParentModel
+                    static func swiduxAssociationInverse(_ property: String) -> AnyKeyPath? {
+                        switch property {
+                        case "childIDs":
+                            return \\ParentModel._swidux_childIDsReference
+                        default:
+                            return nil
+                        }
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.hasManyDefault, line: 4, column: 51)
+            ],
+            macros: persisted
+        )
+    }
+
+    func testConflictingPersistenceMarkersAreDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct Conflicted: Identifiable, Equatable, Sendable {
+                var id: UUID
+                @Ignored @Inline var payload: Payload = Payload()
+                @BelongsTo(Parent.self, inverse: "childIDs") @Inline var parentID: UUID?
+                @Ignored @BelongsTo(Parent.self, inverse: "otherIDs") var otherID: UUID?
+            }
+            """,
+            expandedSource: """
+                struct Conflicted: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                    var payload: Payload = Payload()
+                    var parentID: UUID?
+                    var otherID: UUID?
+                }
+
+                @Model
+                final class ConflictedModel: PersistableModel {
+                    typealias Domain = Conflicted
+
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+
+                    init(from domain: Conflicted) throws {
+                        self.id = domain.id
+                    }
+
+                    func toDomain() throws -> Conflicted {
+                        Conflicted(
+                            id: id
+                        )
+                    }
+
+                    func update(from domain: Conflicted) throws {
+
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<ConflictedModel> {
+                        FetchDescriptor<ConflictedModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<ConflictedModel> {
+                        FetchDescriptor<ConflictedModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension Conflicted: PersistableEntity {
+                    typealias Model = ConflictedModel
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.conflictingMarkers(["Ignored", "Inline"]), line: 4, column: 26),
+                DiagnosticSpec(message: Message.conflictingMarkers(["BelongsTo", "Inline"]), line: 5, column: 62),
+                DiagnosticSpec(message: Message.conflictingMarkers(["Ignored", "BelongsTo"]), line: 6, column: 63),
+            ],
+            macros: persisted
+        )
+    }
+
+    func testAssociationSelfAndNestedDestinationOrDefaultAreDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct Node: Identifiable, Equatable, Sendable {
+                struct LocalChild: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                }
+                static let defaultIDs: [UUID] = []
+                var id: UUID
+                @BelongsTo(Self.self, inverse: "childIDs") var parentID: UUID?
+                @HasMany(LocalChild.self, inverse: "parentID") var childIDs: [UUID] = Self.defaultIDs
+            }
+            """,
+            expandedSource: """
+                struct Node: Identifiable, Equatable, Sendable {
+                    struct LocalChild: Identifiable, Equatable, Sendable {
+                        var id: UUID
+                    }
+                    static let defaultIDs: [UUID] = []
+                    var id: UUID
+                    var parentID: UUID?
+                    var childIDs: [UUID] = Self.defaultIDs
+                }
+
+                @Model
+                final class NodeModel: PersistableModel {
+                    typealias Domain = Node
+
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+                    var parentID: UUID?
+                    @Relationship(deleteRule: .nullify, inverse: associationInverse(Self.self, "childIDs")) \
+                var _swidux_parentIDReference: SelfModel? = nil
+                    var childIDs: [UUID] = Self.defaultIDs
+                    @Relationship(deleteRule: .nullify, inverse: associationInverse(LocalChild.self, "parentID")) \
+                var _swidux_childIDsReference: [LocalChildModel]? = nil
+                    static var swiduxAssociations: [SwiduxAssociationDescriptor<NodeModel>] {
+                        [
+                            .belongsTo(property: "parentID", inverse: "childIDs", destination: Self.self, \
+                id: \\NodeModel.parentID, reference: \\NodeModel._swidux_parentIDReference),
+                            .hasMany(property: "childIDs", inverse: "parentID", destination: LocalChild.self, \
+                ids: \\NodeModel.childIDs, reference: \\NodeModel._swidux_childIDsReference)
+                        ]
+                    }
+
+                    init(from domain: Node) throws {
+                        self.id = domain.id
+                        self.parentID = domain.parentID
+                        self.childIDs = domain.childIDs
+                    }
+
+                    func toDomain() throws -> Node {
+                        Node(
+                            id: id,
+                            parentID: parentID,
+                            childIDs: childIDs
+                        )
+                    }
+
+                    func update(from domain: Node) throws {
+                        self.parentID = domain.parentID
+                        self.childIDs = domain.childIDs
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<NodeModel> {
+                        FetchDescriptor<NodeModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<NodeModel> {
+                        FetchDescriptor<NodeModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension Node: PersistableEntity {
+                    typealias Model = NodeModel
+                    static func swiduxAssociationInverse(_ property: String) -> AnyKeyPath? {
+                        switch property {
+                        case "parentID":
+                            return \\NodeModel._swidux_parentIDReference
+                        case "childIDs":
+                            return \\NodeModel._swidux_childIDsReference
+                        default:
+                            return nil
+                        }
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.nested("LocalChild", in: "Node", "model class"), line: 9, column: 14),
+                DiagnosticSpec(message: Message.selfDefault("Node", "model class"), line: 9, column: 75),
+                DiagnosticSpec(message: Message.selfDefault("Node", "model class"), line: 8, column: 16),
+            ],
+            macros: persisted
+        )
+    }
 }
 
 /// The diagnostic texts, spelled once so each test reads as its shape.
@@ -1083,9 +1668,27 @@ private enum Message {
         "Persisted properties of a non-primitive type must provide a default value (= …), be optional, or be marked @Inline to be CloudKit-safe"
     static let ignoredOptional =
         "@Ignored properties must be optional so they can be reconstructed as nil when loading from storage"
+    static let inlineIUO =
+        "@Inline cannot be used with implicitly unwrapped optionals (T!); declare the property as an explicit optional (T?) instead"
+    static let belongsToShape =
+        "@BelongsTo requires a UUID? property, a directly named destination type, and an inverse property name string"
+    static let hasManyDefault = "@HasMany properties must provide a default value (= []) to be CloudKit-safe"
 
     static func restrictedAccess(_ macro: String) -> String {
         "@\(macro) can't be applied to a private or fileprivate struct; the generated peer declarations must name its type from outside it. Make the struct internal or wider"
+    }
+
+    static func restrictedContainer(_ macro: String) -> String {
+        "@\(macro) can't be applied inside a private nested type; the generated extension must name it from file scope. Make the enclosing type fileprivate or wider"
+    }
+
+    static func sliceShadows(_ name: String) -> String {
+        "@Slice property '\(name)' cannot share the same name as its type '\(name)'; the generated init(observer:) refers to the type by name. Rename the property"
+    }
+
+    static func conflictingMarkers(_ markers: [String]) -> String {
+        let formatted = markers.map { "@\($0)" }.joined(separator: ", ")
+        return "Property can have at most one persistence marker; found \(formatted)"
     }
 
     static func nested(_ name: String, in enclosing: String, _ declaration: String) -> String {

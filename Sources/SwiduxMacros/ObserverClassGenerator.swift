@@ -6,7 +6,7 @@ func generateObserverClass(
     properties: [ClassifiedProperty],
     accessLevel: String?
 ) -> DeclSyntax {
-    let className = "\(structName)Observer"
+    let className = "\(unquotedIdentifier(structName))Observer"
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
     let requiresSeparatedInitializers = accessLevel == "public" || accessLevel == "package"
 
@@ -16,17 +16,22 @@ func generateObserverClass(
         return "    \(access)\(binding) \(prop.name): \(prop.observerTypeName)"
     }.joined(separator: "\n")
 
+    let defaultInitializerExpr: (ClassifiedProperty) -> String? = { prop in
+        guard let defaultValue = prop.defaultValue else { return nil }
+        switch prop.kind {
+        case .nested:
+            return "\(prop.baseTypeName).makeObserver(from: \(defaultValue.trimmedDescription))"
+        case .leaf:
+            return defaultValue.trimmedDescription
+        }
+    }
+
     let memberwiseParams = properties.map { prop -> String in
         let typeName = prop.observerTypeName
-        if requiresSeparatedInitializers {
-            return "\(prop.name): \(typeName)"
-        } else if prop.kind == .nested {
-            return "\(prop.name): \(typeName) = \(typeName)()"
-        } else if let defaultValue = prop.defaultValue {
-            return "\(prop.name): \(typeName) = \(defaultValue.trimmedDescription)"
-        } else {
-            return "\(prop.name): \(typeName)"
+        if !requiresSeparatedInitializers, let defaultExpr = defaultInitializerExpr(prop) {
+            return "\(prop.name): \(typeName) = \(defaultExpr)"
         }
+        return "\(prop.name): \(typeName)"
     }.joined(separator: ", ")
 
     let initAssignments = properties.map { prop in
@@ -44,11 +49,7 @@ func generateObserverClass(
         """
 
     let defaultAssignments = properties.compactMap { prop -> String? in
-        let value =
-            prop.kind == .nested
-            ? "\(prop.observerTypeName)()"
-            : prop.defaultValue?.trimmedDescription
-        return value.map { "        self.\(prop.name) = \($0)" }
+        defaultInitializerExpr(prop).map { "        self.\(prop.name) = \($0)" }
     }
     let defaultInitializer: String? =
         requiresSeparatedInitializers && defaultAssignments.count == properties.count

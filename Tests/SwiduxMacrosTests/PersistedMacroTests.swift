@@ -1235,5 +1235,437 @@ final class PersistedMacroTests: XCTestCase {
             macros: macros
         )
     }
+
+    // MARK: - Audit Regressions
+
+    func testInlineTernaryAndOperatorFallbackAreParenthesized() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct Config: Identifiable, Equatable, Sendable {
+                var id: UUID
+                @Inline var mode: Mode = useFast ? .fast : .safe
+                @Inline var sum: Int = 1 + 2
+                @Inline var grouped: Mode = (useFast ? .fast : .safe)
+            }
+            """,
+            expandedSource: """
+                struct Config: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                    var mode: Mode = useFast ? .fast : .safe
+                    var sum: Int = 1 + 2
+                    var grouped: Mode = (useFast ? .fast : .safe)
+                }
+
+                @Model
+                final class ConfigModel: PersistableModel {
+                    typealias Domain = Config
+
+                    private static let swiduxInlineEncoder = JSONEncoder()
+                    private static let swiduxInlineDecoder = JSONDecoder()
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+                    private var _swidux_modeData: Data = Data()
+                    var mode: Mode {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Mode.self, from: _swidux_modeData, decoder: \
+                Self.swiduxInlineDecoder, model: "ConfigModel", property: "mode") ?? (useFast ? .fast : .safe)
+                        }
+                    }
+                    private var _swidux_sumData: Data = Data()
+                    var sum: Int {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Int.self, from: _swidux_sumData, decoder: \
+                Self.swiduxInlineDecoder, model: "ConfigModel", property: "sum") ?? (1 + 2)
+                        }
+                    }
+                    private var _swidux_groupedData: Data = Data()
+                    var grouped: Mode {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Mode.self, from: _swidux_groupedData, decoder: \
+                Self.swiduxInlineDecoder, model: "ConfigModel", property: "grouped") ?? (useFast ? .fast : .safe)
+                        }
+                    }
+
+                    init(from domain: Config) throws {
+                        self.id = domain.id
+                        self._swidux_modeData = try Self.swiduxInlineEncoder.encode(domain.mode)
+                        self._swidux_sumData = try Self.swiduxInlineEncoder.encode(domain.sum)
+                        self._swidux_groupedData = try Self.swiduxInlineEncoder.encode(domain.grouped)
+                    }
+
+                    func toDomain() throws -> Config {
+                        Config(
+                            id: id,
+                            mode: try mode,
+                            sum: try sum,
+                            grouped: try grouped
+                        )
+                    }
+
+                    func update(from domain: Config) throws {
+                        self._swidux_modeData = try Self.swiduxInlineEncoder.encode(domain.mode)
+                        self._swidux_sumData = try Self.swiduxInlineEncoder.encode(domain.sum)
+                        self._swidux_groupedData = try Self.swiduxInlineEncoder.encode(domain.grouped)
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<ConfigModel> {
+                        FetchDescriptor<ConfigModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<ConfigModel> {
+                        FetchDescriptor<ConfigModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension Config: PersistableEntity {
+                    typealias Model = ConfigModel
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testOptionalInlinePreservesNonNilDefault() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct Doc: Identifiable, Equatable, Sendable {
+                var id: UUID
+                @Inline var meta: Meta? = Meta(title: "default")
+                @Inline var conditional: Meta? = flag ? Meta(title: "a") : nil
+            }
+            """,
+            expandedSource: """
+                struct Doc: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                    var meta: Meta? = Meta(title: "default")
+                    var conditional: Meta? = flag ? Meta(title: "a") : nil
+                }
+
+                @Model
+                final class DocModel: PersistableModel {
+                    typealias Domain = Doc
+
+                    private static let swiduxInlineEncoder = JSONEncoder()
+                    private static let swiduxInlineDecoder = JSONDecoder()
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+                    private var _swidux_metaData: Data = Data()
+                    var meta: Meta? {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Meta?.self, from: _swidux_metaData, decoder: \
+                Self.swiduxInlineDecoder, model: "DocModel", property: "meta") ?? Meta(title: "default")
+                        }
+                    }
+                    private var _swidux_conditionalData: Data = Data()
+                    var conditional: Meta? {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Meta?.self, from: _swidux_conditionalData, decoder: \
+                Self.swiduxInlineDecoder, model: "DocModel", property: "conditional") \
+                ?? (flag ? Meta(title: "a") : nil)
+                        }
+                    }
+
+                    init(from domain: Doc) throws {
+                        self.id = domain.id
+                        self._swidux_metaData = try Self.swiduxInlineEncoder.encode(domain.meta)
+                        self._swidux_conditionalData = try Self.swiduxInlineEncoder.encode(domain.conditional)
+                    }
+
+                    func toDomain() throws -> Doc {
+                        Doc(
+                            id: id,
+                            meta: try meta,
+                            conditional: try conditional
+                        )
+                    }
+
+                    func update(from domain: Doc) throws {
+                        self._swidux_metaData = try Self.swiduxInlineEncoder.encode(domain.meta)
+                        self._swidux_conditionalData = try Self.swiduxInlineEncoder.encode(domain.conditional)
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<DocModel> {
+                        FetchDescriptor<DocModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<DocModel> {
+                        FetchDescriptor<DocModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension Doc: PersistableEntity {
+                    typealias Model = DocModel
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testModuleQualifiedPrimitiveTypesAndMarkers() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct QualifiedRecord: Identifiable, Equatable, Sendable {
+                var id: Foundation.UUID
+                var createdAt: Foundation.Date
+                var blob: Foundation.Data
+                var title: Swift.String
+                var count: Swift.Int
+                var enabled: Swift.Bool
+                var score: Swift.Double
+                var ratio: Swift.Float
+                @SwiduxPersistence.Inline var payload: Payload = Payload()
+                @SwiduxPersistence.Ignored var cache: Swift.String?
+                @SwiduxPersistence.ForeignKey var parentID: Foundation.UUID
+            }
+            """,
+            expandedSource: """
+                struct QualifiedRecord: Identifiable, Equatable, Sendable {
+                    var id: Foundation.UUID
+                    var createdAt: Foundation.Date
+                    var blob: Foundation.Data
+                    var title: Swift.String
+                    var count: Swift.Int
+                    var enabled: Swift.Bool
+                    var score: Swift.Double
+                    var ratio: Swift.Float
+                    @SwiduxPersistence.Inline var payload: Payload = Payload()
+                    @SwiduxPersistence.Ignored var cache: Swift.String?
+                    @SwiduxPersistence.ForeignKey var parentID: Foundation.UUID
+                }
+
+                @Model
+                final class QualifiedRecordModel: PersistableModel {
+                    typealias Domain = QualifiedRecord
+
+                    private static let swiduxInlineEncoder = JSONEncoder()
+                    private static let swiduxInlineDecoder = JSONDecoder()
+                    @Attribute(.preserveValueOnDeletion) var id: Foundation.UUID = UUID()
+                    var createdAt: Foundation.Date = Date.distantPast
+                    var blob: Foundation.Data = Data()
+                    var title: Swift.String = ""
+                    var count: Swift.Int = 0
+                    var enabled: Swift.Bool = false
+                    var score: Swift.Double = 0
+                    var ratio: Swift.Float = 0
+                    private var _swidux_payloadData: Data = Data()
+                    var payload: Payload {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Payload.self, from: _swidux_payloadData, decoder: \
+                Self.swiduxInlineDecoder, model: "QualifiedRecordModel", property: "payload") ?? Payload()
+                        }
+                    }
+                    var parentID: Foundation.UUID = UUID()
+
+                    init(from domain: QualifiedRecord) throws {
+                        self.id = domain.id
+                        self.createdAt = domain.createdAt
+                        self.blob = domain.blob
+                        self.title = domain.title
+                        self.count = domain.count
+                        self.enabled = domain.enabled
+                        self.score = domain.score
+                        self.ratio = domain.ratio
+                        self._swidux_payloadData = try Self.swiduxInlineEncoder.encode(domain.payload)
+                        self.parentID = domain.parentID
+                    }
+
+                    func toDomain() throws -> QualifiedRecord {
+                        QualifiedRecord(
+                            id: id,
+                            createdAt: createdAt,
+                            blob: blob,
+                            title: title,
+                            count: count,
+                            enabled: enabled,
+                            score: score,
+                            ratio: ratio,
+                            payload: try payload,
+                            cache: nil,
+                            parentID: parentID
+                        )
+                    }
+
+                    func update(from domain: QualifiedRecord) throws {
+                        self.createdAt = domain.createdAt
+                        self.blob = domain.blob
+                        self.title = domain.title
+                        self.count = domain.count
+                        self.enabled = domain.enabled
+                        self.score = domain.score
+                        self.ratio = domain.ratio
+                        self._swidux_payloadData = try Self.swiduxInlineEncoder.encode(domain.payload)
+                        self.parentID = domain.parentID
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<QualifiedRecordModel> {
+                        FetchDescriptor<QualifiedRecordModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<QualifiedRecordModel> {
+                        FetchDescriptor<QualifiedRecordModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension QualifiedRecord: PersistableEntity {
+                    typealias Model = QualifiedRecordModel
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testBacktickedKeywordIdentifiers() throws {
+        assertMacroExpansion(
+            """
+            @Persisted
+            struct `Class`: Identifiable, Equatable, Sendable {
+                var id: UUID
+                var `default`: String = ""
+                @Inline var `import`: Payload = Payload()
+            }
+            """,
+            expandedSource: """
+                struct `Class`: Identifiable, Equatable, Sendable {
+                    var id: UUID
+                    var `default`: String = ""
+                    var `import`: Payload = Payload()
+                }
+
+                @Model
+                final class ClassModel: PersistableModel {
+                    typealias Domain = `Class`
+
+                    private static let swiduxInlineEncoder = JSONEncoder()
+                    private static let swiduxInlineDecoder = JSONDecoder()
+                    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+                    var `default`: String = ""
+                    private var _swidux_importData: Data = Data()
+                    var `import`: Payload {
+                        get throws {
+                            try SwiduxInlineCodec.decode(Payload.self, from: _swidux_importData, decoder: \
+                Self.swiduxInlineDecoder, model: "ClassModel", property: "import") ?? Payload()
+                        }
+                    }
+
+                    init(from domain: `Class`) throws {
+                        self.id = domain.id
+                        self.`default` = domain.`default`
+                        self._swidux_importData = try Self.swiduxInlineEncoder.encode(domain.`import`)
+                    }
+
+                    func toDomain() throws -> `Class` {
+                        `Class`(
+                            id: id,
+                            `default`: `default`,
+                            `import`: try `import`
+                        )
+                    }
+
+                    func update(from domain: `Class`) throws {
+                        self.`default` = domain.`default`
+                        self._swidux_importData = try Self.swiduxInlineEncoder.encode(domain.`import`)
+                    }
+
+                    static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<ClassModel> {
+                        FetchDescriptor<ClassModel>(predicate: #Predicate {
+                                ids.contains($0.id)
+                            })
+                    }
+
+                    static func swiduxBatchFetchDescriptor(
+                        persistentIDs: [PersistentIdentifier]
+                    ) -> FetchDescriptor<ClassModel> {
+                        FetchDescriptor<ClassModel>(predicate: #Predicate {
+                            persistentIDs.contains($0.persistentModelID)
+                        })
+                    }
+                }
+
+                extension `Class`: PersistableEntity {
+                    typealias Model = ClassModel
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testEnclosingInternalContainerCapsPublicEntityToInternal() throws {
+        assertMacroExpansion(
+            """
+            enum Library {
+                @Persisted
+                public struct Book: Identifiable, Equatable, Sendable {
+                    public var id: UUID
+                }
+            }
+            """,
+            expandedSource: """
+                enum Library {
+                    public struct Book: Identifiable, Equatable, Sendable {
+                        public var id: UUID
+                    }
+
+                    @Model
+                    final class BookModel: PersistableModel {
+                        typealias Domain = Book
+
+                        @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
+
+                        init(from domain: Book) throws {
+                            self.id = domain.id
+                        }
+
+                        func toDomain() throws -> Book {
+                            Book(
+                                id: id
+                            )
+                        }
+
+                        func update(from domain: Book) throws {
+
+                        }
+
+                        static func swiduxBatchFetchDescriptor(ids: [UUID]) -> FetchDescriptor<BookModel> {
+                            FetchDescriptor<BookModel>(predicate: #Predicate {
+                                    ids.contains($0.id)
+                                })
+                        }
+
+                        static func swiduxBatchFetchDescriptor(
+                            persistentIDs: [PersistentIdentifier]
+                        ) -> FetchDescriptor<BookModel> {
+                            FetchDescriptor<BookModel>(predicate: #Predicate {
+                                persistentIDs.contains($0.persistentModelID)
+                            })
+                        }
+                    }
+                }
+
+                extension Library.Book: PersistableEntity {
+                    typealias Model = Library.BookModel
+                }
+                """,
+            macros: macros
+        )
+    }
 }
 #endif

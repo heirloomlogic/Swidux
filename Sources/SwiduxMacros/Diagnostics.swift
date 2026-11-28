@@ -16,12 +16,17 @@ enum SwiduxDiagnostic: DiagnosticMessage {
     case privatePersistedProperty
     case genericStruct(macro: String)
     case restrictedAccessStruct(macro: String)
+    case restrictedAccessContainer(macro: String)
     case sliceRequiresNamedType
+    case slicePropertyShadowsType(name: String)
     case selfInDefaultValue(enclosing: String, generatedDeclaration: String)
     case inlineColumnCollision(property: String, column: String)
+    case inlineImplicitlyUnwrappedOptional
     case letRequiresDefault
     case associationUnsupportedShape(toMany: Bool)
+    case hasManyRequiresDefault
     case associationColumnCollision(property: String, column: String)
+    case conflictingPersistenceMarkers([String])
 
     var severity: DiagnosticSeverity { .error }
 
@@ -70,22 +75,36 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .restrictedAccessStruct(let macro):
             return
                 "@\(macro) can't be applied to a private or fileprivate struct; the generated peer declarations must name its type from outside it. Make the struct internal or wider"
+        case .restrictedAccessContainer(let macro):
+            return
+                "@\(macro) can't be applied inside a private nested type; the generated extension must name it from file scope. Make the enclosing type fileprivate or wider"
         case .sliceRequiresNamedType:
             return
                 "@Slice requires the property's type to name a @Swidux struct directly (UIState or Feature.UIState), not an optional, collection, or generic type"
+        case .slicePropertyShadowsType(let name):
+            return
+                "@Slice property '\(name)' cannot share the same name as its type '\(name)'; the generated init(observer:) refers to the type by name. Rename the property"
         case .selfInDefaultValue(let enclosing, let generatedDeclaration):
             return
                 "'Self' in a property's type or default value must be written as '\(enclosing)'; the generated \(generatedDeclaration) is emitted outside the struct, where Self doesn't refer to it"
         case .inlineColumnCollision(let property, let column):
             return
                 "@Inline property '\(property)' stores its blob in a generated '\(column)' column, which collides with the property '\(column)'; rename one of them"
+        case .inlineImplicitlyUnwrappedOptional:
+            return
+                "@Inline cannot be used with implicitly unwrapped optionals (T!); declare the property as an explicit optional (T?) instead"
         case .associationUnsupportedShape(let toMany):
             return toMany
                 ? "@HasMany requires a [UUID] property, a directly named destination type, and an inverse property name string"
                 : "@BelongsTo requires a UUID? property, a directly named destination type, and an inverse property name string"
+        case .hasManyRequiresDefault:
+            return "@HasMany properties must provide a default value (= []) to be CloudKit-safe"
         case .associationColumnCollision(let property, let column):
             return
                 "Association property '\(property)' generates reserved column '\(column)', which collides with a stored property; rename that property"
+        case .conflictingPersistenceMarkers(let markers):
+            let formatted = markers.map { "@\($0)" }.joined(separator: ", ")
+            return "Property can have at most one persistence marker; found \(formatted)"
         case .letRequiresDefault:
             return
                 "A let without a default can't be rebuilt by the generated init(observer:), which reads only the var properties the observer mirrors; give it a default, or make it a var"
@@ -111,12 +130,17 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .privatePersistedProperty: return "privatePersistedProperty"
         case .genericStruct: return "genericStruct"
         case .restrictedAccessStruct: return "restrictedAccessStruct"
+        case .restrictedAccessContainer: return "restrictedAccessContainer"
         case .sliceRequiresNamedType: return "sliceRequiresNamedType"
+        case .slicePropertyShadowsType: return "slicePropertyShadowsType"
         case .selfInDefaultValue: return "selfInDefaultValue"
         case .inlineColumnCollision: return "inlineColumnCollision"
+        case .inlineImplicitlyUnwrappedOptional: return "inlineImplicitlyUnwrappedOptional"
         case .letRequiresDefault: return "letRequiresDefault"
         case .associationUnsupportedShape: return "associationUnsupportedShape"
+        case .hasManyRequiresDefault: return "hasManyRequiresDefault"
         case .associationColumnCollision: return "associationColumnCollision"
+        case .conflictingPersistenceMarkers: return "conflictingPersistenceMarkers"
         }
     }
 
