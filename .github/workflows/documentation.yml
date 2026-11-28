@@ -52,6 +52,7 @@ jobs:
             --target SwiduxKillswitch \
             --target SwiduxParentalGate \
             --target SwiduxPaywall \
+            --target SwiduxStoreKitPaywall \
             --target SwiduxDevPaywallUI \
             --enable-experimental-combined-documentation \
             --disable-indexing \

@@ -1,0 +1,116 @@
+//
+//  StoreKitPaywallConfigurationTests.swift
+//  SwiduxStoreKitPaywallTests
+//
+
+import Foundation
+import Swidux
+import Testing
+
+@testable import SwiduxStoreKitPaywall
+
+@Suite("StoreKitPaywallConfiguration")
+struct StoreKitPaywallConfigurationTests {
+    @Test("lifetime preset configures product ID, trial, and grandfather cutoff")
+    func lifetimePreset() {
+        let config = StoreKitPaywallConfiguration.lifetime(
+            productID: "com.heirloomlogic.gibbous.lifetime",
+            trial: .days(14),
+            grandfatherBeforeAppVersion: "2.0"
+        )
+
+        #expect(config.lifetimeProductIDs == ["com.heirloomlogic.gibbous.lifetime"])
+        #expect(config.subscriptionProductIDs.isEmpty)
+        #expect(config.allProductIDs == ["com.heirloomlogic.gibbous.lifetime"])
+        #expect(config.trial?.duration == .seconds(14 * 86_400))
+        #expect(config.grandfatherBeforeAppVersion == "2.0")
+    }
+
+    @Test("subscriptions preset supports hybrid subscriptions + lifetime + trial")
+    func subscriptionsPreset() {
+        let config = StoreKitPaywallConfiguration.subscriptions(
+            ["com.example.monthly", "com.example.annual"],
+            lifetimeProductIDs: ["com.example.lifetime"],
+            trial: .weeks(1)
+        )
+
+        #expect(config.subscriptionProductIDs == ["com.example.monthly", "com.example.annual"])
+        #expect(config.lifetimeProductIDs == ["com.example.lifetime"])
+        #expect(
+            config.allProductIDs == [
+                "com.example.monthly", "com.example.annual", "com.example.lifetime",
+            ]
+        )
+        #expect(config.trial?.duration == .seconds(7 * 86_400))
+    }
+
+    @Test("result builder DSL supports control flow, loops, and fluent Trial modifiers")
+    func dslBuilder() {
+        let includeAnnual = true
+        let includeSupporter = false
+        let extraLifetimes = ["com.example.founder", "com.example.patron"]
+        let store = InMemoryKeyValueStore()
+
+        let config = StoreKitPaywallConfiguration {
+            Subscription("com.example.monthly")
+            if includeAnnual {
+                Subscription("com.example.annual")
+            }
+            if includeSupporter {
+                Lifetime("com.example.supporter")
+            } else {
+                Lifetime("com.example.lifetime")
+            }
+            for id in extraLifetimes {
+                Lifetime(id)
+            }
+            Trial.weeks(2)
+                .anchored(.appTransaction(fallbackStore: store))
+                .clockSkewTolerance(.seconds(120))
+            Grandfather(beforeAppVersion: "2.0")
+        }
+
+        #expect(config.subscriptionProductIDs == ["com.example.monthly", "com.example.annual"])
+        #expect(
+            config.lifetimeProductIDs == [
+                "com.example.lifetime", "com.example.founder", "com.example.patron",
+            ]
+        )
+        #expect(config.trial?.duration == .seconds(14 * 86_400))
+        #expect(config.trial?.clockSkewTolerance == .seconds(120))
+        #expect(config.grandfatherBeforeAppVersion == "2.0")
+    }
+
+    @Test("negative Trial durations and clock-skew tolerances clamp to zero")
+    func negativeTrialValuesClamp() {
+        let zeroDays = Trial.days(-5)
+        #expect(zeroDays.duration == .zero)
+
+        let zeroWeeks = Trial.weeks(-2)
+        #expect(zeroWeeks.duration == .zero)
+
+        let custom = Trial.duration(.seconds(-10)).clockSkewTolerance(.seconds(-30))
+        #expect(custom.duration == .zero)
+        #expect(custom.clockSkewTolerance == .zero)
+    }
+
+    @Test("StoreKitAppVersion compares numeric dot versions and fails closed on malformed input")
+    func versionComparison() {
+        #expect(StoreKitAppVersion.isEarlier("1.9", than: "1.10") == true)
+        #expect(StoreKitAppVersion.isEarlier("1.10", than: "1.9") == false)
+        #expect(StoreKitAppVersion.isEarlier("1.9.9", than: "2.0") == true)
+        #expect(StoreKitAppVersion.isEarlier("2.0", than: "2.0.0") == false)
+        #expect(StoreKitAppVersion.isEarlier("2.0.0", than: "2.0") == false)
+        #expect(StoreKitAppVersion.isEarlier("2.0.1", than: "2.0") == false)
+        #expect(StoreKitAppVersion.isEarlier("42", than: "100") == true)
+        #expect(StoreKitAppVersion.isEarlier("100", than: "42") == false)
+        #expect(StoreKitAppVersion.isEarlier(" 1.5 ", than: "2.0") == true)
+
+        // Malformed strings must fail closed (never accidentally grandfather).
+        #expect(StoreKitAppVersion.isEarlier("", than: "2.0") == false)
+        #expect(StoreKitAppVersion.isEarlier("1.0", than: "") == false)
+        #expect(StoreKitAppVersion.isEarlier("1.0-beta", than: "2.0") == false)
+        #expect(StoreKitAppVersion.isEarlier("abc", than: "2.0") == false)
+        #expect(StoreKitAppVersion.isEarlier("1..0", than: "2.0") == false)
+    }
+}

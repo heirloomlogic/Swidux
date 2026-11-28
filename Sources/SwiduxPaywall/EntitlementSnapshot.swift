@@ -20,6 +20,8 @@ public struct EntitlementSnapshot: Sendable, Equatable {
     public let isPro: Bool
     /// `true` when the user owns a permanent/lifetime license.
     public let hasPermanentLicense: Bool
+    /// Lifecycle state of the user's free trial, if any.
+    public let trial: TrialStatus
     /// Provenance used by ``PaywallPlugin`` to distinguish provisional cache
     /// seeds from completed reads. Included in snapshot equality.
     public let source: Source
@@ -27,9 +29,29 @@ public struct EntitlementSnapshot: Sendable, Equatable {
     /// Creates a snapshot with the given entitlement status and provenance.
     /// Providers normally use the default `.live`; cache decorators label
     /// fallback reads `.cache` and provisional stream values `.cacheSeed`.
-    public init(isPro: Bool = false, hasPermanentLicense: Bool = false, source: Source = .live) {
+    ///
+    /// - Parameters:
+    ///   - isPro: Whether the user holds an active pro subscription.
+    ///   - hasPermanentLicense: Whether the user owns a permanent/lifetime license.
+    ///   - trial: Current free-trial status.
+    ///   - source: Provenance of the snapshot.
+    public init(
+        isPro: Bool = false,
+        hasPermanentLicense: Bool = false,
+        trial: TrialStatus = .none,
+        source: Source = .live
+    ) {
         self.isPro = isPro
         self.hasPermanentLicense = hasPermanentLicense
+        self.trial = trial
         self.source = source
     }
+
+    /// `true` when the user holds a paid subscription or permanent license
+    /// (excludes an unpaid free trial).
+    public var isPaid: Bool { isPro || hasPermanentLicense }
+
+    /// `true` when the user is entitled via subscription, permanent license, or
+    /// an active free trial.
+    public var isGateSatisfied: Bool { isPaid || trial.isActive }
 }

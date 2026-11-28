@@ -115,6 +115,7 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
                 guard !requests.hasResolved else { return nil }
                 state.isPro = snapshot.isPro
                 state.hasPermanentLicense = snapshot.hasPermanentLicense
+                state.trial = snapshot.trial
                 return nil
             }
             // Stream updates and accepted request results supersede every
@@ -123,6 +124,7 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
             requests.acceptResult()
             state.isPro = snapshot.isPro
             state.hasPermanentLicense = snapshot.hasPermanentLicense
+            state.trial = snapshot.trial
             state.isLoading = requests.isLoading
             state.error = nil
 

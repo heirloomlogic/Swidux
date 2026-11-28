@@ -38,9 +38,11 @@ Reaching the attempt limit starts a cooldown that refuses all answers until its 
 
 ## 3. The paywall gate is client state
 
-`PaywallState.isGateSatisfied` is `isPro || hasPermanentLicense`. Both operands are plain public `var`s on a struct that lives in app state, settable by any code that holds it. The gate reflects what the entitlement provider last said; it does not prove it.
+`PaywallState.isGateSatisfied` is `isPro || hasPermanentLicense || trial.isActive`. Those properties are plain public `var`s on a struct that lives in app state, settable by any code that holds it. The gate reflects what the entitlement provider last said; it does not prove it.
 
-`ResilientPaywallService` deliberately widens this: it vouches for a cached last-known-good entitlement while the provider is unreachable, so a transient network failure never presents a paying user as free. Its *Threat model* section spells out what the cache does and does not defend against — back it with `KeychainKeyValueStore` rather than `UserDefaults`, because a plist is user-editable and restorable from a doctored backup. See <doc:HowToAddAPaywall> and <doc:PluginPaywallReference>.
+In `SwiduxStoreKitPaywall`, app-level free trials default to anchoring on Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) without calling `AppTransaction.refresh()` automatically, and guard against backward device-clock rollbacks. When a `KeyValueStore` is used as a trial fallback or primary anchor, back it with `KeychainKeyValueStore` rather than `UserDefaults` so deleting the app or editing a plist does not reset the trial.
+
+`ResilientPaywallService` deliberately widens this: it vouches for a cached last-known-good entitlement while the provider is unreachable, so a transient network failure never presents a paying user as free (while still expiring cached active trials once their deadline passes). Its *Threat model* section spells out what the cache does and does not defend against — back it with `KeychainKeyValueStore` rather than `UserDefaults`, because a plist is user-editable and restorable from a doctored backup. See <doc:HowToAddAPaywall> and <doc:PluginPaywallReference>.
 
 **Why.** Client-side entitlement state is what makes the UI fast and correct offline. A paid user on a plane must keep their features. The cost of that is that the same state is forgeable on a device someone fully controls — and no client-side design fixes it, because the attacker owns the process. Obfuscation only raises the effort; it does not change the outcome.
 

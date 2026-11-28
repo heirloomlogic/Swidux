@@ -26,8 +26,17 @@ public struct MockPaywallService: PaywallService {
     private let snapshot: EntitlementSnapshot
 
     /// Creates a mock service returning the given entitlement status.
-    public init(isPro: Bool = false, hasPermanentLicense: Bool = false) {
-        self.snapshot = EntitlementSnapshot(isPro: isPro, hasPermanentLicense: hasPermanentLicense)
+    ///
+    /// - Parameters:
+    ///   - isPro: Whether the mock user holds an active pro subscription.
+    ///   - hasPermanentLicense: Whether the mock user owns a permanent license.
+    ///   - trial: Free-trial status returned in every snapshot.
+    public init(isPro: Bool = false, hasPermanentLicense: Bool = false, trial: TrialStatus = .none) {
+        self.snapshot = EntitlementSnapshot(
+            isPro: isPro,
+            hasPermanentLicense: hasPermanentLicense,
+            trial: trial
+        )
     }
 
     /// Fetches the current entitlement status.

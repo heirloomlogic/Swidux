@@ -37,12 +37,28 @@ struct SimulatedPaywallServiceTests {
         #expect(next == EntitlementSnapshot(isPro: true))
     }
 
-    @Test("grantTrial yields isPro and survives a later refresh")
+    @Test("grantTrial yields an active trial that satisfies the gate and survives refresh")
     func grantTrialSurvivesRefresh() async throws {
         let service = SimulatedPaywallService()
-        await service.grantTrial()
+        await service.grantTrial(duration: .seconds(7 * 86_400))
         let refreshed = try await service.customerInfo()
-        #expect(refreshed.isPro == true)
+        #expect(refreshed.isPro == false)
+        #expect(refreshed.hasPermanentLicense == false)
+        #expect(refreshed.isPaid == false)
+        #expect(refreshed.trial.isActive == true)
+        #expect(refreshed.isGateSatisfied == true)
+        #expect(refreshed.trial.daysRemaining == 7)
+    }
+
+    @Test("expireTrial transitions to expired trial and drops gate satisfaction")
+    func expireTrialDropsGate() async throws {
+        let service = SimulatedPaywallService()
+        await service.grantTrial()
+        await service.expireTrial()
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.trial.isExpired == true)
+        #expect(snapshot.isGateSatisfied == false)
+        #expect(snapshot.isPaid == false)
     }
 
     @Test("grantPermanentLicense and setFree update entitlement")
