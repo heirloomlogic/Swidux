@@ -573,21 +573,6 @@ struct FeatureFlagsPluginTests {
         #expect(log.all.map(\.value) == [.bool(true), .bool(false)])
     }
 
-    @available(*, deprecated, message: "Exercises the deprecated key-only exposure.")
-    @Test("the deprecated key-only exposure shares the value dedupe")
-    func keyOnlyExposureSharesDedupe() async throws {
-        let log = ExposureLog()
-        let plugin = exposurePlugin(log)
-        var state = TestState()
-        state.featureFlags.config = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 100)])
-
-        try await record(.recordExposure(key: "k"), with: plugin, in: &state)
-        try await record(.recordExposure(of: BoolFlag("k")), with: plugin, in: &state)
-        try await record(.recordExposure(key: "k"), with: plugin, in: &state)
-
-        #expect(log.all.map(\.value) == [.bool(true)])
-    }
-
     private func idOnSameSide(
         of id: String,
         key: String,

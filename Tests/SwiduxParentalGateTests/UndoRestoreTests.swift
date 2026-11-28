@@ -59,8 +59,7 @@ struct ParentalGateUndoRestoreTests {
                 }
                 return nil
             },
-            plugins: plugins,
-            undoPlugin: undo
+            plugins: plugins
         )
     }
 

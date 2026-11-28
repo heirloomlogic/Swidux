@@ -31,7 +31,6 @@ struct AnalyticsIdentityTests {
     ) -> AnalyticsPlugin<State, Action> {
         AnalyticsPlugin(
             state: \.analytics,
-            action: Action.analytics,
             extractAction: {
                 if case .analytics(let a) = $0 { return a }
                 return nil

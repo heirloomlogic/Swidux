@@ -48,7 +48,6 @@ import Swidux
 /// ```swift
 /// AnalyticsPlugin(
 ///     state: \.analytics,
-///     action: AppAction.analytics,
 ///     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
 ///     service: mixpanel,
 ///     onConsentChange: { optedOut in
@@ -143,47 +142,6 @@ public final class AnalyticsPlugin<RootState, RootAction>: SwiduxPlugin {
         self.mapper = mapper
         self.identity = identity
         self.onConsentChange = onConsentChange
-    }
-
-    /// Creates an analytics plugin wired into the host app, preserving the
-    /// legacy `action:` parameter for source compatibility.
-    ///
-    /// - Parameters:
-    ///   - state: WritableKeyPath into the root state where the plugin's
-    ///     ``AnalyticsState`` slice lives.
-    ///   - toRootAction: Lifts an ``AnalyticsAction`` into the host's root
-    ///     action enum (e.g. `AppAction.analytics`). The plugin sends no
-    ///     actions, so the closure is not used; prefer
-    ///     ``init(state:extractAction:service:mapper:identity:onConsentChange:)``
-    ///     for new call sites.
-    ///   - extractAction: Unwraps an ``AnalyticsAction`` from the host's root
-    ///     action when present, returning `nil` for unrelated actions.
-    ///   - service: Backend implementation conforming to ``AnalyticsService``.
-    ///   - mapper: Optional declarative `(state, action) -> [AnalyticsEvent]`
-    ///     run in `afterReduce` for every non-analytics action.
-    ///   - identity: Optional identity source. When present, the plugin
-    ///     auto-fires `service.identify` / `service.reset` whenever the
-    ///     userID transitions across dispatches.
-    ///   - onConsentChange: Optional hook invoked on every `.setOptedOut`
-    ///     dispatch with the new opted-out value. See
-    ///     ``AnalyticsAction/setOptedOut(_:)``.
-    public convenience init(
-        state: WritableKeyPath<RootState, AnalyticsState>,
-        action toRootAction: @escaping @Sendable (AnalyticsAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> AnalyticsAction?,
-        service: any AnalyticsService,
-        mapper: AnalyticsMapper<RootState, RootAction> = .none,
-        identity: AnalyticsIdentity<RootState>? = nil,
-        onConsentChange: (@Sendable (Bool) async -> Void)? = nil
-    ) {
-        self.init(
-            state: state,
-            extractAction: extractAction,
-            service: service,
-            mapper: mapper,
-            identity: identity,
-            onConsentChange: onConsentChange
-        )
     }
 
     // MARK: - Reduce (explicit AnalyticsAction handling)

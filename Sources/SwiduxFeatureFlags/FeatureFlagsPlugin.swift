@@ -183,15 +183,6 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             state.localOverrides.removeAll()
             return nil
 
-        case .recordExposure(let key):
-            let bucketingID = state.defaultBucketingID
-            return fireExposure(
-                key: key,
-                bucketingID: bucketingID,
-                value: evaluateUntyped(state: state, key: key),
-                in: &state
-            )
-
         case .recordFlagExposure(let exposure):
             let bucketingID = exposure.bucketingID ?? state.defaultBucketingID
             let value = exposure.evaluate(state.config, state.localOverrides, bucketingID)
@@ -230,32 +221,6 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         let callback = self.onExposure
         return Effect { _ in
             callback?(key, value)
-        }
-    }
-
-    /// Resolves the value to record for the deprecated key-only exposure.
-    /// Returns `nil` if the flag isn't present in the config.
-    ///
-    /// Without the flag's type this can't follow the read path: it records
-    /// any local override verbatim and a remote variant whether or not the
-    /// app can parse it, and it buckets by the default identity only.
-    /// ``FeatureFlagsAction/recordFlagExposure(_:)`` has none of these gaps.
-    private func evaluateUntyped(state: FeatureFlagsState, key: String) -> FlagValue? {
-        if let override = state.localOverrides[key] { return override }
-        guard let definition = state.config.flags[key] else { return nil }
-        switch definition {
-        case .boolean(let rollout):
-            let bucket = Bucketing.bucket(id: state.defaultBucketingID, flagKey: key)
-            return .bool(Bucketing.isInRollout(bucket: bucket, rollout: rollout))
-        case .variant(let variants):
-            // Decoded configs guarantee non-empty variants, but a config can
-            // also be constructed programmatically — never index with -1.
-            guard !variants.isEmpty else { return nil }
-            let bucket = Bucketing.bucket(id: state.defaultBucketingID, flagKey: key)
-            let index = Bucketing.variantIndex(bucket: bucket, variantWeights: variants.lazy.map { $0.weight })
-            return .string(variants[index].value)
-        case .value(let value):
-            return value
         }
     }
 
