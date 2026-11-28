@@ -23,6 +23,10 @@ public enum SyncStatus: Sendable, Equatable {
     case syncing
     /// Entitled but no iCloud account is signed in (user-recoverable).
     case unavailableNotSignedIn
+    /// iCloud status could not be determined or CloudKit is temporarily
+    /// unavailable (for example, offline or a transient service outage).
+    /// Not user-actionable — retry on the next foreground transition.
+    case unavailableTemporarily
     /// iCloud is unavailable due to a device restriction (MDM/parental).
     case unavailableRestricted
     /// Sync was requested but the app is not entitled — a build/signing bug.
@@ -36,8 +40,8 @@ public enum SyncStatus: Sendable, Equatable {
         switch self {
         case .syncing, .localOnlyByChoice:
             return false
-        case .unavailableNotSignedIn, .unavailableRestricted, .misconfiguredNoEntitlement,
-            .unavailableRebuildFailed:
+        case .unavailableNotSignedIn, .unavailableTemporarily, .unavailableRestricted,
+            .misconfiguredNoEntitlement, .unavailableRebuildFailed:
             return true
         }
     }

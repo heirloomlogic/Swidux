@@ -123,6 +123,7 @@ The entitlement check is not the iCloud Drive identity (`FileManager.ubiquityIde
 | `.localOnlyByChoice` | User opted out | Healthy; running on-device. |
 | `.syncing` | Entitled, signed in, active | Healthy. |
 | `.unavailableNotSignedIn` | Entitled, no iCloud account | Show a gentle "Sign in to iCloud" banner; never assert. |
+| `.unavailableTemporarily` | Offline, transient CloudKit outage, or status could not be determined | Not user-actionable; stay local without prompting sign-in and re-probe on the next foreground transition. |
 | `.unavailableRestricted` | MDM/parental restriction | Inform; run local-only. |
 | `.unavailableRebuildFailed` | A toggle's container rebuild threw. | Nothing changed: the previous database stays active and the choice isn't saved. The log names the cause; a schema error is a build bug. |
 | `.misconfiguredNoEntitlement` | Sync requested but **not entitled**, or CloudKit rejected the build's container — a build/signing bug | Degrade to local-only; turning sync on hits an `assertionFailure` in **DEBUG only**, never crashes release. |

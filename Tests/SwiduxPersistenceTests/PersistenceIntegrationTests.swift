@@ -108,16 +108,20 @@ struct SyncStatusPropertyTests {
         #expect(SyncStatus.syncing.isDegraded == false)
         #expect(SyncStatus.localOnlyByChoice.isDegraded == false)
         #expect(SyncStatus.unavailableNotSignedIn.isDegraded)
+        #expect(SyncStatus.unavailableTemporarily.isDegraded)
         #expect(SyncStatus.unavailableRestricted.isDegraded)
         #expect(SyncStatus.misconfiguredNoEntitlement.isDegraded)
+        #expect(SyncStatus.unavailableRebuildFailed.isDegraded)
     }
 
     @Test("isUserActionable is true only for not-signed-in")
     func isUserActionable() {
         #expect(SyncStatus.unavailableNotSignedIn.isUserActionable)
+        #expect(SyncStatus.unavailableTemporarily.isUserActionable == false)
         #expect(SyncStatus.syncing.isUserActionable == false)
         #expect(SyncStatus.localOnlyByChoice.isUserActionable == false)
         #expect(SyncStatus.unavailableRestricted.isUserActionable == false)
         #expect(SyncStatus.misconfiguredNoEntitlement.isUserActionable == false)
+        #expect(SyncStatus.unavailableRebuildFailed.isUserActionable == false)
     }
 }
