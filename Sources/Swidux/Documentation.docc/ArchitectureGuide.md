@@ -20,14 +20,6 @@ The `@Swidux` macro generates the observer class tree and `SwiduxObservable` con
 
 > Note: Explicit equality guards (`if x != state.x { x = state.x }`) are unnecessary. `@Observable` already checks equality on `set`. Unconditional assignment is safe.
 
-## Dispatch Loop Detection
-
-``PersistencePlugin`` warns if more than 100 changes are drained within a single debounce interval (the `loopThreshold` parameter; 250 ms by default). It counts only dispatches that changed an ``EntityStore``, and it reports once per burst — the count starts over after a whole debounce interval with no drains. This usually means an effect or plugin dispatches an action on every state change, feeding the cycle it reacts to. A steady stream of edits, such as a slider drag, stays well under the threshold and is not reported.
-
-## Debounced Persistence
-
-Each drain restarts the flush's debounce timer, so a burst of edits is written once. The timer is never pushed further than `maxWait` past the oldest pending change (four debounce intervals, and at least a second, by default), so continuous edits still reach storage while they continue. A retry of a failed flush keeps its own schedule; a new edit postpones it only when the flush it schedules is due first and carries the failed batch anyway.
-
 ## Reducer Weight
 
 Reducers run synchronously on the MainActor. Move O(n²) work into an ``Effect`` and dispatch the result back as an action.

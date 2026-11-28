@@ -161,7 +161,7 @@ The public `reduce` method follows a fixed pattern: guard-extract the local acti
 ```swift
 @Swidux
 struct AppState: Equatable, Sendable {
-    var items: EntityStore<Item> = .init()
+    var items: [Item] = []
     // ...
     var announcements: AnnouncementState = .init()
 }

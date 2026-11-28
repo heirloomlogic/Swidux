@@ -77,7 +77,6 @@ let parentalGatePlugin = ParentalGatePlugin<AppState, AppAction>(
 
 let plugins = PluginHost<AppState, AppAction>()
 plugins.register(undoPlugin)
-plugins.register(persistencePlugin)
 plugins.register(parentalGatePlugin)
 ```
 

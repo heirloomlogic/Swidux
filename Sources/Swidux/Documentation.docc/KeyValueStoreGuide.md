@@ -4,8 +4,7 @@ Persist scalar preferences like theme, sort order, or last-seen version — test
 
 ## Overview
 
-``KeyValueStore`` is a small protocol for one-shot scalar values that don't fit
-the ``EntityStore`` model. Three implementations ship:
+``KeyValueStore`` is a small protocol for one-shot scalar values that don't belong in a full database. Three implementations ship:
 
 - ``UserDefaultsKeyValueStore`` — production, backed by any `UserDefaults` suite
 - ``KeychainKeyValueStore`` — production, backed by the system Keychain (survives reinstall)
@@ -32,14 +31,12 @@ which pairs a backing-store name with its `Codable` value type at compile time.
 
 | Need | Use |
 |---|---|
-| Collection of identifiable entities (decks, cards, sessions) | ``EntityStore`` + ``PersistencePlugin`` |
+| Collection of domain records (decks, cards, sessions) | Your database in `AppEnvironment` (see <doc:HowToAddPersistence>) |
 | Scalar preference (theme, sort order, last-seen version) | ``KeyValueStore`` (UserDefaults) |
 | Anonymous device identity that must survive reinstall | ``KeyValueStore`` (Keychain) |
 | Last-known-good entitlement cache (offline pro gate) | ``KeyValueStore`` (Keychain) — backs `ResilientPaywallService` |
 
-`EntityStore` is for many-of-a-kind data with change tracking and batched
-writes. `KeyValueStore` is for one-of-a-kind values that you read once at
-startup and overwrite on change.
+Your database handles many-of-a-kind data with queries and migrations. `KeyValueStore` is for one-of-a-kind values that you read once at startup and overwrite on change.
 
 ### UserDefaults vs Keychain
 

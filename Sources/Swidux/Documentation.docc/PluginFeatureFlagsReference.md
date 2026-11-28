@@ -151,8 +151,6 @@ Pass the typed flag, not its key. The plugin evaluates the exposure through the 
 
 The plugin records the first exposure of each (flag, value) pair per session and fires the optional `onExposure` callback (passed at plugin init) for it. A reassignment — sign-in switching the bucketing identity, or a refresh changing the rollout — renders a value the flag hasn't reported yet, so it is recorded once and exposure analytics see the treatment the user now has. A value that comes back later in the session (an override toggled off and on, two views bucketing the same flag by different identities) isn't recorded again. Wire the callback to your analytics plugin to forward exposures as events.
 
-The key-only `recordExposure(key:)` is deprecated: without the flag's type it records overrides and remote variants verbatim and always buckets by the default identity.
-
 ## Refresh policy
 
 ```swift

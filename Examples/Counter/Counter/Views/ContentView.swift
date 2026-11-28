@@ -8,7 +8,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List(store.counters.values) { counter in
+            List(store.counters) { counter in
                 CounterRow(counterID: counter.id)
                     .listRowBackground(
                         store.ui.selectedCounterID == counter.id

@@ -1,6 +1,6 @@
 # ``Swidux``
 
-Redux-style state management for SwiftUI, with macros for observability and ready-made plugins for persistence, undo, paywalls, version killswitches, and parental gates.
+Redux-style state management for SwiftUI, with macros for observability and ready-made plugins for undo, paywalls, version killswitches, and parental gates.
 
 @Metadata {
     @DisplayName("Swidux")
@@ -10,7 +10,7 @@ Redux-style state management for SwiftUI, with macros for observability and read
 
 ![Swidux logo](Swidux-logo)
 
-Swidux is a Redux-style state-management library for SwiftUI. State lives in one observable store, mutations go through reducers, and side effects run as async effects. Macros generate the observability boilerplate. Built-in plugins handle persistence and undo/redo. Optional plugins ship ready-made paywalls (RevenueCat or StoreKit-shaped), version killswitches, parental gates, analytics (Mixpanel or any backend), feature flags, and SwiftData/iCloud persistence.
+Swidux is a Redux-style state-management library for SwiftUI. State lives in one observable store, mutations go through reducers, and side effects run as async effects. Macros generate the observability boilerplate. The built-in ``UndoPlugin`` handles undo/redo, and optional plugins ship ready-made paywalls (RevenueCat or StoreKit-shaped), version killswitches, parental gates, analytics (Mixpanel or any backend), and feature flags.
 
 The dispatch cycle:
 
@@ -19,7 +19,7 @@ View → store.send(.action)
   → willReduce hooks (UndoPlugin snapshots here)
   → reducer mutates state in place, optionally returns Effect
   → plugin reducers handle their own actions
-  → afterReduce hooks (PersistencePlugin drains EntityStore changelogs here)
+  → afterReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
   → observer tree updates only changed properties (per-property observation)
   → effects run on a background actor; results dispatch back via @MainActor send
 ```
@@ -49,7 +49,6 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 - <doc:HostingRemoteConfig>
 - <doc:HowToCancelEffects>
 - <doc:HowToAddPersistence>
-- <doc:HowToAddICloudSync>
 - <doc:BuildingADomainPlugin>
 
 ### Reference
@@ -60,10 +59,6 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 - <doc:PluginPaywallReference>
 - <doc:PluginAnalyticsReference>
 - <doc:PluginFeatureFlagsReference>
-- <doc:EntityStoreGuide>
-- <doc:EntityEditingGuide>
-- <doc:PersistedAssociations>
-- <doc:PersistenceMiddlewareGuide>
 - <doc:KeyValueStoreGuide>
 - <doc:UndoRedo>
 - <doc:GettingStarted>
@@ -88,17 +83,8 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 - ``cancellable(id:cancelInFlight:_:)``
 - ``cancel(id:)``
 
-### Data
+### Undo
 
-- ``EntityStore``
-- ``EntityEditSession``
-- ``EntityAssociation``
-- ``ChangeSet``
-
-### Persistence & Undo
-
-- ``PersistencePlugin``
-- ``StateWriter``
 - ``UndoPlugin``
 
 ### Preferences

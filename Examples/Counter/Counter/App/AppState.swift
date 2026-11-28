@@ -4,7 +4,7 @@ import SwiduxFeatureFlags
 
 @Swidux
 nonisolated struct AppState: Equatable, Sendable {
-    var counters: EntityStore<Counter> = .init()
+    var counters: [Counter] = []
     @Slice var ui: UIState = .init()
     @Slice var featureFlags: FeatureFlagsState = .init()
 
@@ -15,7 +15,7 @@ nonisolated struct AppState: Equatable, Sendable {
     var deviceID: String = ""
 
     init(
-        counters: EntityStore<Counter> = EntityStore(),
+        counters: [Counter] = [],
         ui: UIState = UIState(),
         featureFlags: FeatureFlagsState = FeatureFlagsState(),
         deviceID: String = ""

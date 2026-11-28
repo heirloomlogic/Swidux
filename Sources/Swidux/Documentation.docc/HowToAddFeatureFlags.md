@@ -82,7 +82,7 @@ let flags = FeatureFlagsPlugin<AppState, AppAction>(
 )
 
 let plugins = PluginHost<AppState, AppAction>()
-// … register persistence and other plugins first
+// … register undo and other plugins first
 plugins.register(flags)
 
 let reducer = AppReducer()

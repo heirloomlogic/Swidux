@@ -48,7 +48,6 @@ For other backends (Amplitude, PostHog, Segment, custom), implement `AnalyticsSe
 ```swift
 public init(
     state: WritableKeyPath<RootState, AnalyticsState>,
-    action toRootAction: @escaping @Sendable (AnalyticsAction) -> RootAction,
     extractAction: @escaping @Sendable (RootAction) -> AnalyticsAction?,
     service: any AnalyticsService,
     mapper: AnalyticsMapper<RootState, RootAction> = .none,
@@ -59,7 +58,7 @@ public init(
 
 `onConsentChange` fires on every `.setOptedOut` dispatch with the new opted-out value. Use it to drive a vendor SDK's own consent API — see *Consent* below.
 
-The plugin is a `final class` (not a struct) because it queues service calls off the dispatch path and tracks them so that `flush()` can deterministically await them — same reason `PersistencePlugin` and `UndoPlugin` are classes.
+The plugin is a `final class` (not a struct) because it queues service calls off the dispatch path and tracks them so that `flush()` can deterministically await them — same reason `UndoPlugin` is a class.
 
 ### `AnalyticsState`
 

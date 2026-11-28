@@ -4,7 +4,7 @@ Add stack-based undo/redo to your app with ``UndoPlugin``.
 
 ## Overview
 
-``UndoPlugin`` captures state snapshots before each undoable action. Undo history lives in memory (lost on relaunch), but restored state is persisted normally via ``EntityStore``'s `restore(from:)`.
+``UndoPlugin`` captures state snapshots before each undoable action. Undo history lives in memory (lost on relaunch).
 
 If you don't use ``UndoPlugin``, nothing changes. It's fully opt-in.
 
@@ -33,12 +33,11 @@ let undoPlugin = UndoPlugin<AppState, AppAction>(
 
 ### 2. Register it
 
-Register the plugin with ``PluginHost``, first, so it snapshots before anything else touches state. ``Store`` finds it there — as it finds a registered ``PersistencePlugin`` — so registering once is enough:
+Register the plugin with ``PluginHost``, first, so it snapshots before anything else touches state. ``Store`` finds it there, so registering once is enough:
 
 ```swift
 let plugins = PluginHost<AppState, AppAction>()
 plugins.register(undoPlugin)
-plugins.register(persistencePlugin)
 
 return Store(
     initialState: AppState(),
@@ -49,9 +48,9 @@ return Store(
 )
 ```
 
-`Store` handles the rest internally: snapshotting state before undoable actions, restoring via `applyRestore` on undo/redo, draining persistence changes, updating `canUndo`/`canRedo`, and registering each undo step with the platform `UndoManager`. The `undoPlugin:` and `persistencePlugin:` initializer parameters still exist, for driving a plugin that isn't registered, but the defaults follow the registered plugins.
+`Store` handles the rest internally: snapshotting state before undoable actions, restoring via `applyRestore` on undo/redo, updating `canUndo`/`canRedo`, and registering each undo step with the platform `UndoManager`.
 
-The Edit menu offers exactly the steps the plugin snapshotted, in the same order, so the two can't disagree about which step is next. `Store`'s old `isUndoable:` parameter, which filtered platform registration separately, is deprecated and ignored: a filter narrower than the plugin's predicate made an Edit ▸ Undo step revert whichever snapshot was newest rather than the one it offered. Put the predicate on `UndoPlugin(isUndoable:)`.
+The Edit menu offers exactly the steps the plugin snapshotted, in the same order, so the two can't disagree about which step is next. Put the predicate on `UndoPlugin(isUndoable:)`.
 
 ### 3. Wire platform UI
 
@@ -114,25 +113,11 @@ nonisolated struct SessionState: Equatable, Sendable {
 
 A parent's generated `applyRestore` then keeps the current value of every property of that type, through undo and redo alike. This holds whether the property is marked `@Slice` or held as a plain value, and when it is held as an optional (`SessionState?`) or an array (`[SessionState]`). Other containers, such as a dictionary of state, are restored from the snapshot as a whole.
 
-Plugin-owned slices are never restored. `KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState` and `PersistenceState` all opt out. Their values mirror something outside the state, such as a server verdict, a consent decision, a cooldown or an in-flight request, and only the plugin's own reducer keeps the two in step. Restoring them from a snapshot would lift a killswitch block, reverse an analytics opt-out without running the consent hook, hand back a revoked parental-gate pass, or latch a flag refresh that no request is left to clear.
-
-## Undo and sync
-
-Undo is scoped to changes the local user made. If another device deletes an entity and the merge surfaces that mid-session, `restore(from:)` will not bring the row back, even though older undo snapshots still contain it.
-
-That has to be the rule, because the alternative is worse than a missing undo step: restoring the row records it as a **creation**, which syncs out and re-seeds every peer that had already agreed it was gone. One person's undo would undo everybody's delete.
-
-``EntityStore`` tracks this in `remotelyRemovedIDs`. An ID leaves the set the moment it becomes local again — the user creates it, or the row reappears on disk because the other device undid *its* delete — so nothing is permanently un-undoable. See <doc:EntityStoreGuide> for the mechanics.
-
-The same holds in the other direction. If another device creates an entity and the merge surfaces it after an undo snapshot was taken, undoing past that snapshot keeps the row instead of deleting it — a deletion would sync out and remove the other device's creation everywhere. Redo follows the same rule. The row is still the local user's to edit and delete, and undo and redo of *those* changes work as usual.
-
-Hydration counts as arriving from storage too. If an action is dispatched before `PersistenceCoordinator.hydrate(into:)` finishes loading a live store — an `.onAppear`, a restored search field — its snapshot holds the still-empty store, and undoing it keeps every hydrated row rather than deleting them all from disk. A hand-written hydration that replaces a live ``EntityStore`` should build it with `EntityStore(hydrating:)` for the same reason.
-
-Apps that don't sync still get the hydration rule; beyond that nothing is recorded, and undo behaves exactly as it always has.
+Plugin-owned slices are never restored. `KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, and `PaywallState` all opt out. Their values mirror something outside the state, such as a server verdict, a consent decision, a cooldown or an in-flight request, and only the plugin's own reducer keeps the two in step. Restoring them from a snapshot would lift a killswitch block, reverse an analytics opt-out without running the consent hook, hand back a revoked parental-gate pass, or latch a flag refresh that no request is left to clear.
 
 ## Memory
 
-Each snapshot is a value-type copy of your state. Cost is proportional to the number of entities across all stores. Use `maxDepth` to bound memory for large state:
+Each snapshot is a value-type copy of your state. Cost is proportional to the size of your state. Use `maxDepth` to bound memory for large state:
 
 ```swift
 let undoPlugin = UndoPlugin<AppState, AppAction>(maxDepth: 50, ...)
