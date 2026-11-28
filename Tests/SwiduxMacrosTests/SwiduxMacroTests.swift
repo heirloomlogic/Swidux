@@ -174,27 +174,27 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    // MARK: EntityStore Properties
+    // MARK: Collection Properties
 
-    func testEntityStoreProperty() throws {
+    func testGenericCollectionProperty() throws {
         assertMacroExpansion(
             """
             @Swidux
             struct StoreState: Equatable, Sendable {
-                var items: EntityStore<Item> = .init()
+                var items: IdentifiedArrayOf<Item> = .init()
             }
             """,
             expandedSource: """
                 struct StoreState: Equatable, Sendable {
-                    var items: EntityStore<Item> = .init()
+                    var items: IdentifiedArrayOf<Item> = .init()
                 }
 
                 @Observable
                 @MainActor
                 final class StoreStateObserver: @unchecked Sendable {
-                    var items: EntityStore<Item>
+                    var items: IdentifiedArrayOf<Item>
 
-                    init(items: EntityStore<Item> = .init()) {
+                    init(items: IdentifiedArrayOf<Item> = .init()) {
                         self.items = items
                     }
                 }
@@ -234,63 +234,64 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testMultipleEntityStores() throws {
+    func testMultipleCollections() throws {
         assertMacroExpansion(
             """
             @Swidux
-            struct MultiEntityState: Equatable, Sendable {
-                var decks: EntityStore<Deck> = .init()
-                var cards: EntityStore<Card> = .init()
+            struct MultiCollectionState: Equatable, Sendable {
+                var decks: [Deck] = []
+                var cards: [Card] = []
             }
             """,
             expandedSource: """
-                struct MultiEntityState: Equatable, Sendable {
-                    var decks: EntityStore<Deck> = .init()
-                    var cards: EntityStore<Card> = .init()
+                struct MultiCollectionState: Equatable, Sendable {
+                    var decks: [Deck] = []
+                    var cards: [Card] = []
                 }
 
                 @Observable
                 @MainActor
-                final class MultiEntityStateObserver: @unchecked Sendable {
-                    var decks: EntityStore<Deck>
-                    var cards: EntityStore<Card>
+                final class MultiCollectionStateObserver: @unchecked Sendable {
+                    var decks: [Deck]
+                    var cards: [Card]
 
-                    init(decks: EntityStore<Deck> = .init(), cards: EntityStore<Card> = .init()) {
+                    init(decks: [Deck] = [], cards: [Card] = []) {
                         self.decks = decks
                         self.cards = cards
                     }
                 }
 
-                extension MultiEntityState: SwiduxObservable {
-                    typealias Observer = MultiEntityStateObserver
+                extension MultiCollectionState: SwiduxObservable {
+                    typealias Observer = MultiCollectionStateObserver
 
                     @MainActor
-                    init(observer: MultiEntityStateObserver) {
+                    init(observer: MultiCollectionStateObserver) {
                         self.decks = observer.decks
                         self.cards = observer.cards
                     }
 
                     @MainActor
-                    static func makeObserver(from state: MultiEntityState) -> MultiEntityStateObserver {
-                        MultiEntityStateObserver(
+                    static func makeObserver(from state: MultiCollectionState) -> MultiCollectionStateObserver {
+                        MultiCollectionStateObserver(
                             decks: state.decks,
                             cards: state.cards
                         )
                     }
 
                     @MainActor
-                    static func apply(_ snapshot: MultiEntityState, to observer: MultiEntityStateObserver) {
+                    static func apply(_ snapshot: MultiCollectionState, to observer: MultiCollectionStateObserver) {
                         observer.decks = snapshot.decks
                         observer.cards = snapshot.cards
                     }
 
                     @MainActor
-                    static func applyRestore(from snapshot: MultiEntityState, to current: inout MultiEntityState) {
-                        current = MultiEntityState(swiduxRestoring: current, from: snapshot)
+                    static func applyRestore(\
+                from snapshot: MultiCollectionState, to current: inout MultiCollectionState) {
+                        current = MultiCollectionState(swiduxRestoring: current, from: snapshot)
                     }
 
                     @MainActor
-                    private init(swiduxRestoring current: MultiEntityState, from snapshot: MultiEntityState) {
+                    private init(swiduxRestoring current: MultiCollectionState, from snapshot: MultiCollectionState) {
                         self.decks = SwiduxRestore.restored(current.decks, from: snapshot.decks)
                         self.cards = SwiduxRestore.restored(current.cards, from: snapshot.cards)
                     }
@@ -375,23 +376,23 @@ final class SwiduxMacroTests: XCTestCase {
             """
             @Swidux
             struct AppState: Equatable, Sendable {
-                var counters: EntityStore<Counter> = .init()
+                var counters: IdentifiedArrayOf<Counter> = .init()
                 @Slice var ui: UIState = .init()
             }
             """,
             expandedSource: """
                 struct AppState: Equatable, Sendable {
-                    var counters: EntityStore<Counter> = .init()
+                    var counters: IdentifiedArrayOf<Counter> = .init()
                     var ui: UIState = .init()
                 }
 
                 @Observable
                 @MainActor
                 final class AppStateObserver: @unchecked Sendable {
-                    var counters: EntityStore<Counter>
+                    var counters: IdentifiedArrayOf<Counter>
                     let ui: UIStateObserver
 
-                    init(counters: EntityStore<Counter> = .init(), \
+                    init(counters: IdentifiedArrayOf<Counter> = .init(), \
                 ui: UIStateObserver = UIState.makeObserver(from: .init())) {
                         self.counters = counters
                         self.ui = ui
@@ -518,7 +519,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed/persisted",
+                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed",
                     line: 4,
                     column: 9
                 )
@@ -586,7 +587,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed/persisted",
+                        "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed",
                     line: 4,
                     column: 5
                 )
@@ -810,7 +811,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed/persisted",
+                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed",
                     line: 4,
                     column: 9
                 )
