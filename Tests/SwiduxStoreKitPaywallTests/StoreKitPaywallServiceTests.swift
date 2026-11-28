@@ -82,7 +82,9 @@ struct StoreKitPaywallServiceTests {
 
     @Test("active trial automatically emits .expired on customerInfoStream when deadline arrives")
     func liveTrialExpiryEmitsOnStream() async throws {
-        let start = Date()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(start)
+        let gate = SleepGate()
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: start,
@@ -92,15 +94,22 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.kitaka.lifetime",
-                trial: .duration(.milliseconds(80))
+                trial: .days(14)
             ),
-            backend: backend
+            backend: backend,
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await gate.wait() }
         )
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
         let first = try #require(await iterator.next())
-        #expect(first.trial.isActive == true)
+        try #require(first.trial.isActive == true)
         #expect(first.isGateSatisfied == true)
+
+        // Advance past the 14-day trial window and release the expiry timer.
+        await gate.waitUntilSleeping()
+        clock.withLock { $0 = start.addingTimeInterval(14 * 86_400 + 1) }
+        await gate.release()
 
         let second = try #require(await iterator.next())
         #expect(second.trial.isExpired == true)
@@ -640,7 +649,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     private var appTx: StoreKitAppTransactionInfo?
     private var catalog: [StoreKitProductMetadata]
     private var nextPurchaseOutcome: StoreKitBackendPurchaseOutcome = .userCancelled
-    private var updateContinuations: [UUID: AsyncStream<StoreKitTransactionRecord>.Continuation] = [:]
+    private let updateContinuations = Mutex<[UUID: AsyncStream<StoreKitTransactionRecord>.Continuation]>([:])
     private(set) var syncCount = 0
 
     init(
@@ -666,7 +675,8 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     }
 
     func emitTransactionUpdate(_ record: StoreKitTransactionRecord) {
-        for continuation in updateContinuations.values {
+        let targets = updateContinuations.withLock { Array($0.values) }
+        for continuation in targets {
             continuation.yield(record)
         }
     }
@@ -678,10 +688,9 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     nonisolated func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
         let id = UUID()
         return AsyncStream { continuation in
-            let task = Task { await self.addUpdateContinuation(id, continuation) }
-            continuation.onTermination = { _ in
-                task.cancel()
-                Task { await self.removeUpdateContinuation(id) }
+            self.updateContinuations.withLock { $0[id] = continuation }
+            continuation.onTermination = { [weak self] _ in
+                self?.updateContinuations.withLock { $0[id] = nil }
             }
         }
     }
@@ -701,17 +710,50 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     func sync() async throws {
         syncCount += 1
     }
+}
 
-    private func addUpdateContinuation(
-        _ id: UUID,
-        _ continuation: AsyncStream<StoreKitTransactionRecord>.Continuation
-    ) {
-        guard !Task.isCancelled else { return }
-        updateContinuations[id] = continuation
+private actor SleepGate {
+    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func wait() async throws {
+        if released { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if released || Task.isCancelled {
+                    continuation.resume(
+                        with: Task.isCancelled ? .failure(CancellationError()) : .success(())
+                    )
+                    return
+                }
+                sleeper = continuation
+                waiter?.resume()
+                waiter = nil
+            }
+        } onCancel: {
+            Task { await self.cancelSleeper() }
+        }
     }
 
-    private func removeUpdateContinuation(_ id: UUID) {
-        updateContinuations[id] = nil
+    func waitUntilSleeping() async {
+        guard sleeper == nil, !released else { return }
+        await withCheckedContinuation { continuation in
+            waiter = continuation
+        }
+    }
+
+    func release() {
+        released = true
+        sleeper?.resume()
+        sleeper = nil
+        waiter?.resume()
+        waiter = nil
+    }
+
+    private func cancelSleeper() {
+        sleeper?.resume(throwing: CancellationError())
+        sleeper = nil
     }
 }
 

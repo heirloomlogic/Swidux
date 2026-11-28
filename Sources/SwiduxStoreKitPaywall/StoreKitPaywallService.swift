@@ -42,6 +42,7 @@ public actor StoreKitPaywallService: PaywallService {
 
     private let backend: any StoreKitBackend
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let logger: Logger
 
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
@@ -95,12 +96,14 @@ public actor StoreKitPaywallService: PaywallService {
         configuration: StoreKitPaywallConfiguration,
         backend: any StoreKitBackend,
         now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         subsystem: String = "Swidux",
         category: String = "StoreKitPaywall"
     ) {
         self.configuration = configuration
         self.backend = backend
         self.now = now
+        self.sleep = sleep
         self.logger = Logger(subsystem: subsystem, category: category)
     }
 
@@ -357,6 +360,7 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         let now = self.now
+        let sleep = self.sleep
         trialExpiryTask = Task { [weak self] in
             // Sleep in bounded chunks (at most 24 hours per iteration) so
             // distant expiry dates never overflow `Duration` and wall-clock
@@ -367,7 +371,7 @@ public actor StoreKitPaywallService: PaywallService {
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
                 do {
-                    try await Task.sleep(for: .seconds(sleepSeconds))
+                    try await sleep(.seconds(sleepSeconds))
                 } catch {
                     return
                 }
