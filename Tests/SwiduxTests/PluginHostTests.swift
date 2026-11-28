@@ -154,7 +154,7 @@ struct PluginHostTests {
                 state: inout TestState, action: TestAction
             ) -> Effect<TestAction>? {
                 if case .insert = action {
-                    state.items[entity.id] = entity
+                    state.items.append(entity)
                 }
                 return nil
             }
@@ -166,7 +166,7 @@ struct PluginHostTests {
         _ = host.reduce(state: &state, action: .insert(entity))
 
         #expect(state.items.count == 1)
-        #expect(state.items[entity.id]?.name == "test")
+        #expect(state.items.first { $0.id == entity.id }?.name == "test")
     }
 
     // MARK: - Flush

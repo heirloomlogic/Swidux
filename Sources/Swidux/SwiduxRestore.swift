@@ -12,14 +12,10 @@
 /// ## Why overloads rather than the macro deciding
 ///
 /// How a property restores depends on its *type*, and a macro only sees
-/// spelling: `EntityStore<Card>`, `typealias Cards = EntityStore<Card>` and
-/// `Swidux.EntityStore<Card>` are one type the syntax can't tell apart. So the
-/// generator emits the same call for every property and overload resolution,
-/// which runs on the resolved type, picks the behavior:
+/// spelling: a typealias or module-qualified name still resolves to the same
+/// underlying type. So the generator emits the same call for every property and
+/// overload resolution, which runs on the resolved type, picks the behavior:
 ///
-/// - An ``EntityStore`` diffs against the snapshot through
-///   ``EntityStore/restore(from:)``, so the restored rows reach persistence as
-///   changes rather than arriving with the snapshot's already-drained change set.
 /// - A ``SwiduxObservable`` value recurses into its own `applyRestore`, unless
 ///   its type opts out through ``SwiduxObservable/restoresOnUndo`` — with or
 ///   without `@Slice`.
@@ -41,16 +37,6 @@ public enum SwiduxRestore {
     /// The restored value of a plain property: the snapshot's.
     public static func restored<Value>(_ current: Value, from snapshot: Value) -> Value {
         snapshot
-    }
-
-    /// The restored entity store, with the difference recorded as pending changes.
-    public static func restored<Entity>(
-        _ current: EntityStore<Entity>,
-        from snapshot: EntityStore<Entity>
-    ) -> EntityStore<Entity> {
-        var restored = current
-        restored.restore(from: snapshot)
-        return restored
     }
 
     /// The restored nested state, through its own `applyRestore` — or `current`

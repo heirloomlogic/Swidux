@@ -25,8 +25,8 @@ import Foundation
 ///         environment: AppEnvironment
 ///     ) -> Effect<AppAction>? {
 ///         switch action {
-///         case .increment(let id):
-///             state.counters.modify(id) { $0.count += 1 }
+///         case .increment:
+///             state.count += 1
 ///         }
 ///         return nil
 ///     }

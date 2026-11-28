@@ -33,7 +33,7 @@ struct StoreEffectLifecycleTests {
                     }
                 }
             case .insert(let entity):
-                state.items[entity.id] = entity
+                state.items.append(entity)
                 return nil
             default:
                 return nil
@@ -89,7 +89,7 @@ struct StoreEffectLifecycleTests {
         // The store remains fully usable afterwards.
         let entity = TestEntity(name: "After cancel")
         store.send(.insert(entity))
-        #expect(store.items[entity.id] == entity)
+        #expect(store.items.first { $0.id == entity.id } == entity)
     }
 
     @Test("a cancelled effect can still dispatch from its catch block")
@@ -115,7 +115,7 @@ struct StoreEffectLifecycleTests {
                         }
                     }
                 case .insert(let entity):
-                    state.items[entity.id] = entity
+                    state.items.append(entity)
                     return nil
                 default:
                     return nil
@@ -133,8 +133,8 @@ struct StoreEffectLifecycleTests {
         // an `isFetching`-style flag and clears it in `catch` does not strand
         // the flag on teardown — pinned here because the alternative is a
         // spinner that never stops, and nothing else would notice.
-        try await poll(until: { store.items[marker.id] != nil })
-        #expect(store.items[marker.id] == marker)
+        try await poll(until: { store.items.contains(marker) })
+        #expect(store.items.contains(marker))
     }
 
     @Test("completed effects remove themselves from the registry")
@@ -178,7 +178,7 @@ struct StoreEffectLifecycleTests {
                         throw EffectError()
                     }
                 case .insert(let entity):
-                    state.items[entity.id] = entity
+                    state.items.append(entity)
                     return nil
                 default:
                     return nil
@@ -196,7 +196,7 @@ struct StoreEffectLifecycleTests {
         // The error is logged, not propagated — dispatch keeps working.
         let entity = TestEntity(name: "Still alive")
         store.send(.insert(entity))
-        #expect(store.items[entity.id] == entity)
+        #expect(store.items.first { $0.id == entity.id } == entity)
         #expect(!store.hasInFlightEffects)
     }
 }

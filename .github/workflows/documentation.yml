@@ -53,8 +53,6 @@ jobs:
             --target SwiduxParentalGate \
             --target SwiduxPaywall \
             --target SwiduxDevPaywallUI \
-            --target SwiduxPersistence \
-            --target SwiduxCloudKitSync \
             --enable-experimental-combined-documentation \
             --disable-indexing \
             --transform-for-static-hosting \
@@ -111,7 +109,7 @@ jobs:
       - name: Extract docs
         run: |
           mkdir docs
-          tar -xzf "${{ runner.temp }}/docs-artifact/docs.tar.gz" -C docs
+          tar --no-same-owner --no-same-permissions -xzf "${{ runner.temp }}/docs-artifact/docs.tar.gz" -C docs
           test -f docs/.nojekyll
 
       - name: Deploy to GitHub Pages

@@ -13,7 +13,6 @@
 /// ```swift
 /// let plugins = PluginHost<AppState, AppAction>()
 /// plugins.register(UndoPlugin(...))
-/// plugins.register(PersistencePlugin(...))
 /// plugins.register(KillswitchPlugin(...))
 ///
 /// // In send():

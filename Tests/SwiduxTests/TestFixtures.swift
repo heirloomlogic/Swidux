@@ -7,10 +7,11 @@
 
 import Foundation
 import Swidux
+import Synchronization
 
 // MARK: - Test Entity
 
-/// Minimal entity for testing EntityStore and StateWriter.
+/// Minimal entity for testing stores, reducers, and plugins.
 struct TestEntity: Identifiable, Equatable, Sendable {
     let id: UUID
     var name: String
@@ -23,10 +24,10 @@ struct TestEntity: Identifiable, Equatable, Sendable {
 
 // MARK: - Test State
 
-/// Root state containing one or two EntityStores for middleware tests.
+/// Root state containing item collections for store and plugin tests.
 struct TestState: Sendable, Equatable {
-    var items: EntityStore<TestEntity> = EntityStore()
-    var extras: EntityStore<TestEntity> = EntityStore()
+    var items: [TestEntity] = []
+    var extras: [TestEntity] = []
 }
 
 // MARK: - Test Action
@@ -40,11 +41,20 @@ enum TestAction: Sendable, Equatable {
     case effectAction(String)
 }
 
-// MARK: - Test Errors
+// MARK: - Sendable Box
 
-/// Stands in for a storage error in tests that drive the failure path.
-struct TestPersistError: Error, Equatable {
-    var label: String = "boom"
+/// Thread-safe mutable box for capturing values across concurrency boundaries in tests.
+final class SendableBox<Value: Sendable>: Sendable {
+    private let storage: Mutex<Value>
+
+    init(_ value: Value) {
+        self.storage = Mutex(value)
+    }
+
+    var value: Value {
+        get { storage.withLock { $0 } }
+        set { storage.withLock { $0 = newValue } }
+    }
 }
 
 // MARK: - Waiting

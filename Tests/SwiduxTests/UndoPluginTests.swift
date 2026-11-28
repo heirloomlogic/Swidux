@@ -19,7 +19,7 @@ struct UndoPluginTests {
         let s0 = TestState()
         var s1 = TestState()
         let s1Entity = TestEntity(name: "added")
-        s1.items[s1Entity.id] = s1Entity
+        s1.items.append(s1Entity)
 
         undo.willReduce(state: s0, action: .insert(TestEntity()))
 
@@ -34,7 +34,7 @@ struct UndoPluginTests {
         let s0 = TestState()
         var s1 = TestState()
         let s1Entity = TestEntity(name: "added")
-        s1.items[s1Entity.id] = s1Entity
+        s1.items.append(s1Entity)
 
         undo.willReduce(state: s0, action: .insert(TestEntity()))
 
@@ -71,7 +71,7 @@ struct UndoPluginTests {
             undo.willReduce(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
             var next = states.last!
             let nextEntity = TestEntity(name: "step \(i)")
-            next.items[nextEntity.id] = nextEntity
+            next.items.append(nextEntity)
             states.append(next)
         }
 
@@ -95,7 +95,7 @@ struct UndoPluginTests {
             undo.willReduce(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
             var next = states.last!
             let nextEntity = TestEntity(name: "step \(i)")
-            next.items[nextEntity.id] = nextEntity
+            next.items.append(nextEntity)
             states.append(next)
         }
 
@@ -123,7 +123,7 @@ struct UndoPluginTests {
         let s0 = TestState()
         var s1 = TestState()
         let s1Entity = TestEntity(name: "first")
-        s1.items[s1Entity.id] = s1Entity
+        s1.items.append(s1Entity)
 
         undo.willReduce(state: s0, action: .insert(TestEntity()))
         let _ = undo.undo(current: s1)
@@ -161,7 +161,7 @@ struct UndoPluginTests {
         for i in 0..<5 {
             var state = TestState()
             let stateEntity = TestEntity(name: "step \(i)")
-            state.items[stateEntity.id] = stateEntity
+            state.items.append(stateEntity)
             undo.willReduce(state: state, action: .noOp)
         }
 
@@ -205,10 +205,10 @@ struct UndoPluginTests {
         let s0 = TestState()
         var s1 = TestState()
         let s1Entity = TestEntity(name: "typed")
-        s1.items[s1Entity.id] = s1Entity
+        s1.items.append(s1Entity)
         var s2 = TestState()
         let s2Entity = TestEntity(name: "incremented")
-        s2.items[s2Entity.id] = s2Entity
+        s2.items.append(s2Entity)
 
         // Coalescing keystrokes
         undo.willReduce(state: s0, action: .rename(id, "a"))
@@ -234,7 +234,7 @@ struct UndoPluginTests {
         let s0 = TestState()
         var s1 = TestState()
         let s1Entity = TestEntity(name: "action")
-        s1.items[s1Entity.id] = s1Entity
+        s1.items.append(s1Entity)
 
         undo.willReduce(state: s0, action: .insert(TestEntity()))
         undo.willReduce(state: s1, action: .rename(id, "a"))
