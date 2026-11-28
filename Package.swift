@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "SwiduxKillswitch", targets: ["SwiduxKillswitch"]),
         .library(name: "SwiduxParentalGate", targets: ["SwiduxParentalGate"]),
         .library(name: "SwiduxPaywall", targets: ["SwiduxPaywall"]),
+        .library(name: "SwiduxStoreKitPaywall", targets: ["SwiduxStoreKitPaywall"]),
         .library(name: "SwiduxDevPaywallUI", targets: ["SwiduxDevPaywallUI"]),
     ],
     dependencies: [
@@ -38,6 +39,7 @@ let package = Package(
         .target(name: "SwiduxKillswitch", dependencies: ["Swidux"]),
         .target(name: "SwiduxParentalGate", dependencies: ["Swidux"]),
         .target(name: "SwiduxPaywall", dependencies: ["Swidux"]),
+        .target(name: "SwiduxStoreKitPaywall", dependencies: ["Swidux", "SwiduxPaywall"]),
         .target(name: "SwiduxDevPaywallUI", dependencies: ["SwiduxPaywall"]),
         .testTarget(name: "SwiduxTests", dependencies: ["Swidux"]),
         .testTarget(
@@ -56,6 +58,10 @@ let package = Package(
         ),
         .testTarget(name: "SwiduxParentalGateTests", dependencies: ["Swidux", "SwiduxParentalGate"]),
         .testTarget(name: "SwiduxPaywallTests", dependencies: ["Swidux", "SwiduxPaywall"]),
+        .testTarget(
+            name: "SwiduxStoreKitPaywallTests",
+            dependencies: ["Swidux", "SwiduxPaywall", "SwiduxStoreKitPaywall"]
+        ),
         .testTarget(
             name: "SwiduxDevPaywallUITests",
             dependencies: ["SwiduxPaywall", "SwiduxDevPaywallUI"]

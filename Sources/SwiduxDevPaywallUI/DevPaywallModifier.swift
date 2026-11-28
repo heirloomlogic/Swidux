@@ -104,6 +104,15 @@ public struct DevPaywallView: View {
             }
         }
 
+        @MainActor var trial: TrialStatus {
+            switch self {
+            case .snapshot(let state):
+                state.trial
+            case .observer(let observer):
+                observer.trial
+            }
+        }
+
         @MainActor var isGateSatisfied: Bool {
             switch self {
             case .snapshot(let state):
@@ -183,6 +192,7 @@ public struct DevPaywallView: View {
                     LabeledContent("Reason", value: state.requestedReason ?? "—")
                         .accessibilityValue(state.requestedReason ?? "None")
                     LabeledContent("Gate satisfied", value: state.isGateSatisfied ? "Yes" : "No")
+                    LabeledContent("Trial", value: trialSummary)
                     LabeledContent("Loading", value: state.isLoading ? "Yes" : "No")
                     LabeledContent("Error", value: state.error ?? "—")
                         .accessibilityValue(state.error ?? "None")
@@ -195,6 +205,11 @@ public struct DevPaywallView: View {
                         Task { await service.grantTrial() }
                     } label: {
                         Label("Start trial", systemImage: "gift")
+                    }
+                    Button {
+                        Task { await service.expireTrial() }
+                    } label: {
+                        Label("Expire trial", systemImage: "hourglass.bottomhalf.filled")
                     }
                 }
 
@@ -309,6 +324,21 @@ public struct DevPaywallView: View {
                 Task { await service.setArtificialDelay(.seconds(newValue)) }
             }
         )
+    }
+
+    private var trialSummary: String {
+        switch state.trial {
+        case .none:
+            "—"
+        case .active:
+            if let days = state.trial.daysRemaining {
+                "Active (\(days)d left)"
+            } else {
+                "Active"
+            }
+        case .expired:
+            "Expired"
+        }
     }
 
     private static func seconds(of delay: Duration) -> Double {

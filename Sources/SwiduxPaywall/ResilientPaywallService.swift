@@ -14,19 +14,35 @@ public struct CachedEntitlement: Codable, Sendable, Equatable {
     public var isPro: Bool
     /// `true` when the user owned a permanent/lifetime license at the time of caching.
     public var hasPermanentLicense: Bool
+    /// Trial status at the time of caching.
+    public var trial: TrialStatus
     /// When this snapshot was captured from a live read. Drives the staleness
     /// policy in ``ResilientPaywallService``.
     public var cachedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case isPro
+        case hasPermanentLicense
+        case trial
+        case cachedAt
+    }
 
     /// Creates a cached entitlement with the given status.
     ///
     /// - Parameters:
     ///   - isPro: Whether an active pro subscription was held.
     ///   - hasPermanentLicense: Whether a permanent/lifetime license was owned.
+    ///   - trial: Free-trial status at the time of caching.
     ///   - cachedAt: When the snapshot was captured from a live read.
-    public init(isPro: Bool, hasPermanentLicense: Bool, cachedAt: Date = Date()) {
+    public init(
+        isPro: Bool,
+        hasPermanentLicense: Bool,
+        trial: TrialStatus = .none,
+        cachedAt: Date = Date()
+    ) {
         self.isPro = isPro
         self.hasPermanentLicense = hasPermanentLicense
+        self.trial = trial
         self.cachedAt = cachedAt
     }
 
@@ -38,18 +54,39 @@ public struct CachedEntitlement: Codable, Sendable, Equatable {
     public init(_ snapshot: EntitlementSnapshot, cachedAt: Date = Date()) {
         self.isPro = snapshot.isPro
         self.hasPermanentLicense = snapshot.hasPermanentLicense
+        self.trial = snapshot.trial
         self.cachedAt = cachedAt
+    }
+
+    /// Decodes a cached entitlement, defaulting `trial` to `.none` when absent
+    /// so entries written by earlier versions remain readable.
+    ///
+    /// - Parameter decoder: The decoder to read from.
+    /// - Throws: `DecodingError` if required fields are missing or malformed.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isPro = try container.decode(Bool.self, forKey: .isPro)
+        self.hasPermanentLicense = try container.decode(Bool.self, forKey: .hasPermanentLicense)
+        self.trial = try container.decodeIfPresent(TrialStatus.self, forKey: .trial) ?? .none
+        self.cachedAt = try container.decode(Date.self, forKey: .cachedAt)
     }
 
     /// The equivalent ``EntitlementSnapshot``, identified as a cached read.
     public var snapshot: EntitlementSnapshot {
-        EntitlementSnapshot(isPro: isPro, hasPermanentLicense: hasPermanentLicense, source: .cache)
+        EntitlementSnapshot(
+            isPro: isPro,
+            hasPermanentLicense: hasPermanentLicense,
+            trial: trial,
+            source: .cache
+        )
     }
 
     /// Equality compares entitlement content only — `cachedAt` is transient
     /// bookkeeping.
     public static func == (lhs: CachedEntitlement, rhs: CachedEntitlement) -> Bool {
-        lhs.isPro == rhs.isPro && lhs.hasPermanentLicense == rhs.hasPermanentLicense
+        lhs.isPro == rhs.isPro
+            && lhs.hasPermanentLicense == rhs.hasPermanentLicense
+            && lhs.trial == rhs.trial
     }
 }
 
@@ -389,21 +426,41 @@ public struct ResilientPaywallService: PaywallService {
         }
     }
 
-    /// Applies the staleness policy. Fresh cache: full snapshot. Stale cache
-    /// with a permanent license: license kept, `isPro` dropped. Stale
-    /// subscription-only cache: `nil` (treated as a cache miss). A small
-    /// backward clock-skew tolerance (`min(60, maxCacheAge)`) accommodates
-    /// minor NTP adjustments without letting a rolled-back clock keep a
-    /// subscription cache fresh indefinitely.
+    /// Applies the staleness policy. Fresh cache: full snapshot, with any
+    /// cached `.active` trial transitioned to `.expired` once `now()` passes
+    /// its deadline (or rolls back past its start beyond the skew tolerance).
+    /// Stale cache with a permanent license: license kept, `isPro` and `trial`
+    /// dropped. Stale non-permanent cache: `nil` (treated as a cache miss). A
+    /// small backward clock-skew tolerance (`min(60, maxCacheAge)`)
+    /// accommodates minor NTP adjustments without letting a rolled-back clock
+    /// keep a subscription or trial cache fresh indefinitely.
     private func usableSnapshot(
         from cached: CachedEntitlement,
         source: EntitlementSnapshot.Source = .cache
     ) -> EntitlementSnapshot? {
-        let age = now().timeIntervalSince(cached.cachedAt)
+        let currentTime = now()
+        let age = currentTime.timeIntervalSince(cached.cachedAt)
         let skewTolerance = min(60, maxCacheAgeInterval)
         if age >= -skewTolerance, age <= maxCacheAgeInterval {
+            let resolvedTrial: TrialStatus =
+                switch cached.trial {
+                case .active(let startedAt, let expiresAt):
+                    if currentTime >= expiresAt
+                        || currentTime < startedAt.addingTimeInterval(-skewTolerance)
+                    {
+                        .expired(endedAt: expiresAt)
+                    } else {
+                        .active(startedAt: startedAt, expiresAt: expiresAt)
+                    }
+                case .none, .expired:
+                    cached.trial
+                }
             return EntitlementSnapshot(
-                isPro: cached.isPro, hasPermanentLicense: cached.hasPermanentLicense, source: source)
+                isPro: cached.isPro,
+                hasPermanentLicense: cached.hasPermanentLicense,
+                trial: resolvedTrial,
+                source: source
+            )
         }
         guard cached.hasPermanentLicense else { return nil }
         return EntitlementSnapshot(isPro: false, hasPermanentLicense: true, source: source)

@@ -84,9 +84,35 @@ let service = RevenueCatPaywallService(entitlementID: "pro")
 
 `entitlementID` is the RevenueCat entitlement identifier that grants pro; pass `permanentLicenseEntitlementID:` too if you sell a lifetime unlock. The companion package also ships `SwiduxRevenueCatPaywallUI`, a SwiftUI sheet built on RevenueCatUI. The sheet only dispatches presentation actions (`.dismiss`, `.dismissCustomerCenter`); a completed purchase reaches the plugin through `customerInfoStream()`, which is why you start `.observeCustomerInfo` in Step 5. See its [DocC reference](https://heirloomlogic.github.io/SwiduxRevenueCatPaywall/documentation/swiduxrevenuecatpaywall/) for configuration (API key, entitlement identifiers).
 
-### Path B: StoreKit or custom backend
+### Path B: Native StoreKit 2 (`SwiduxStoreKitPaywall`)
 
-For any non-RevenueCat backend, implement `PaywallService` directly. The protocol is small:
+For apps using Apple's native StoreKit 2 directly — especially one-time lifetime unlocks with a free trial, subscriptions, hybrid catalogs, or version-based grandfathering — add the in-repo `SwiduxStoreKitPaywall` product alongside `SwiduxPaywall`. It has zero third-party dependencies and bundles zero UI so your app owns its paywall presentation completely.
+
+```swift
+import SwiduxStoreKitPaywall
+
+// One-liner preset: 14-day full-usage trial + one-time lifetime unlock
+let storeKit = StoreKitPaywallService(
+    configuration: .lifetime(
+        productID: "com.example.app.lifetime",
+        trial: .days(14).anchored(.appTransaction(fallbackStore: keychain))
+    )
+)
+
+// Or use the declarative DSL for subscriptions, lifetime, trial, and grandfathering
+let hybridStoreKit = StoreKitPaywallService {
+    Subscription("com.example.pro.monthly", "com.example.pro.annual")
+    Lifetime("com.example.pro.lifetime")
+    Trial.weeks(2).anchored(.appTransaction(fallbackStore: keychain))
+    Grandfather(beforeAppVersion: "2.0")
+}
+```
+
+Hold a reference to `storeKit` in your app environment so your custom paywall view can load localized prices via `try await storeKit.products()` and trigger purchases via `try await storeKit.purchase(productID)`. Verified purchases finish automatically and broadcast through `customerInfoStream()`.
+
+### Path C: Custom backend
+
+For any other backend, implement `PaywallService` directly. The protocol is small:
 
 ```swift
 import SwiduxPaywall
@@ -110,8 +136,6 @@ struct MyPaywallService: PaywallService {
     }
 }
 ```
-
-A vanilla StoreKit conformer iterates `Transaction.currentEntitlements` and listens to `Transaction.updates`; a custom server conformer hits whatever endpoint reports the user's entitlement.
 
 ### Previews and tests
 
@@ -202,9 +226,9 @@ Trigger presentation by dispatching `.paywall(.request(reason:))` with a short i
 store.send(.paywall(.request(reason: "export-pdf")))
 ```
 
-## Step 7: Gate a feature
+## Step 7: Gate a feature and show trial status
 
-Read `PaywallState.isGateSatisfied` before running gated work. If it's `false`, dispatch `.request` instead:
+Read `PaywallState.isGateSatisfied` before running gated work — it is `true` while the user holds a subscription, a permanent license, or an active free trial. If it's `false`, dispatch `.request` instead:
 
 ```swift
 Button("Export PDF") {
@@ -212,6 +236,23 @@ Button("Export PDF") {
         store.send(.export(.exportPDF))
     } else {
         store.send(.paywall(.request(reason: "export-pdf")))
+    }
+}
+```
+
+Use `store.paywall.trial` and `store.paywall.isPaid` for trial banners or post-trial prompts:
+
+```swift
+if !store.paywall.isPaid {
+    switch store.paywall.trial {
+    case .active:
+        if let days = store.paywall.trial.daysRemaining {
+            Text("\(days) days left in your free trial")
+        }
+    case .expired:
+        Text("Your free trial has ended — unlock lifetime access")
+    case .none:
+        EmptyView()
     }
 }
 ```

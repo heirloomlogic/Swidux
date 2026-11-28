@@ -17,10 +17,11 @@ Add the product to your target dependencies in `Package.swift` alongside `Swidux
 
 ## Provided implementations
 
-The plugin ships with two in-repo conformers, both provider-agnostic and SDK-free:
+Swidux ships three in-repo conformers, all free of third-party dependencies:
 
 - `MockPaywallService` — fixed snapshot, stream finishes immediately; for previews and tests.
-- `SimulatedPaywallService` — a stateful, fully driveable service. Paired with the `SwiduxDevPaywallUI` debug sheet, it lets a developer or QA tester grant Pro/Trial/Permanent, restore, and simulate failure/latency — all flowing through the real plugin pipeline, with no SDK and no vendor commitment. Use it as the `service:` while the paywall vendor decision is still open.
+- `SimulatedPaywallService` — a stateful, fully driveable service. Paired with the `SwiduxDevPaywallUI` debug sheet, it lets a developer or QA tester grant Pro/Trial/Permanent, expire trials, restore, and simulate failure/latency — all flowing through the real plugin pipeline, with no SDK and no vendor commitment. Use it as the `service:` while the paywall vendor decision is still open.
+- `StoreKitPaywallService` (in the opt-in `SwiduxStoreKitPaywall` product) — native StoreKit 2 conformer with zero bundled UI and a declarative configuration DSL supporting lifetime unlocks, auto-renewable subscriptions, app-level free trials (anchored to Apple-signed `AppTransaction.shared` or a `KeyValueStore`), native StoreKit introductory trials, and version-based grandfathering.
 
 For production RevenueCat integrations, the [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall) companion package provides:
 
@@ -30,7 +31,7 @@ For production RevenueCat integrations, the [`SwiduxRevenueCatPaywall`](https://
 
 Full API documentation lives in the package's own [DocC reference](https://heirloomlogic.github.io/SwiduxRevenueCatPaywall/documentation/swiduxrevenuecatpaywall/).
 
-For other backends (StoreKit, custom server), implement `PaywallService` directly — see <doc:HowToAddAPaywall> Step 3, Path B.
+For custom server backends, implement `PaywallService` directly — see <doc:HowToAddAPaywall> Step 3, Path C.
 
 ### Resilient last-known-good decorator
 
@@ -100,6 +101,7 @@ The default `openURL` handler calls `UIApplication.shared.open` on UIKit and `NS
 public struct PaywallState: Sendable, Equatable {
     public var isPro: Bool
     public var hasPermanentLicense: Bool
+    public var trial: TrialStatus
     public var isPresented: Bool
     public var requestedReason: String?
     public var isLoading: Bool
@@ -110,6 +112,7 @@ public struct PaywallState: Sendable, Equatable {
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        trial: TrialStatus = .none,
         isPresented: Bool = false,
         requestedReason: String? = nil,
         isLoading: Bool = false,
@@ -118,11 +121,32 @@ public struct PaywallState: Sendable, Equatable {
         isObservingCustomerInfo: Bool = false
     )
 
-    public var isGateSatisfied: Bool { isPro || hasPermanentLicense }
+    public var isPaid: Bool { isPro || hasPermanentLicense }
+    public var isGateSatisfied: Bool { isPaid || trial.isActive }
 }
 ```
 
-`isGateSatisfied` is the single read your feature code should consult before running gated work. It is `true` when the user holds an active pro subscription or a permanent license.
+`isGateSatisfied` is the single read your feature code should consult before running gated work. It is `true` when the user holds an active pro subscription, a permanent license, or an active free trial. `isPaid` distinguishes a paid unlock from an active unpaid trial so views can display trial-countdown banners.
+
+### `TrialStatus`
+
+Lifecycle state of a free trial, exposed on both `EntitlementSnapshot` and `PaywallState`:
+
+```swift
+public enum TrialStatus: Sendable, Equatable, Codable {
+    case none
+    case active(startedAt: Date, expiresAt: Date)
+    case expired(endedAt: Date)
+
+    public var isActive: Bool
+    public var isExpired: Bool
+    public var startedAt: Date?
+    public var expiresAt: Date?
+    public var daysRemaining: Int?
+    public func timeRemaining(from now: Date = Date()) -> TimeInterval?
+    public func daysRemaining(from now: Date = Date()) -> Int?
+}
+```
 
 ### `PaywallAction`
 
@@ -158,9 +182,18 @@ public struct EntitlementSnapshot: Sendable, Equatable {
 
     public let isPro: Bool
     public let hasPermanentLicense: Bool
+    public let trial: TrialStatus
     public let source: Source
 
-    public init(isPro: Bool = false, hasPermanentLicense: Bool = false, source: Source = .live)
+    public init(
+        isPro: Bool = false,
+        hasPermanentLicense: Bool = false,
+        trial: TrialStatus = .none,
+        source: Source = .live
+    )
+
+    public var isPaid: Bool
+    public var isGateSatisfied: Bool
 }
 ```
 
@@ -206,21 +239,50 @@ public actor SimulatedPaywallService: PaywallService {
 
     // Simulation surface (not part of PaywallService — driven by the dev UI):
     public func grantPro()
-    public func grantTrial()
+    public func grantTrial(duration: Duration = .seconds(14 * 86_400))
+    public func expireTrial()
     public func grantPermanentLicense()
     public func setFree()
+    public func setPro(_ isPro: Bool)
+    public func setPermanentLicense(_ hasPermanentLicense: Bool)
+    public func setTrial(_ trial: TrialStatus)
+    public func setEntitlement(isPro: Bool, hasPermanentLicense: Bool, trial: TrialStatus = .none)
     public func setRestoreShouldFail(_ shouldFail: Bool)
     public func setRefreshShouldFail(_ shouldFail: Bool)
     public func setArtificialDelay(_ delay: Duration)
 }
 
-public enum SimulatedPaywallError: Error, Equatable {
+public enum SimulatedPaywallError: LocalizedError, Equatable {
     case restoreFailed
     case refreshFailed
 }
 ```
 
-`EntitlementSnapshot` only models `isPro` / `hasPermanentLicense`, so `grantTrial()` yields `isPro == true` and is distinguished from `grantPro()` only in the log line.
+### `SwiduxStoreKitPaywall`
+
+An opt-in library product (`import SwiduxStoreKitPaywall`) providing a native StoreKit 2 `PaywallService` (`StoreKitPaywallService`) with zero third-party dependencies and zero bundled UI.
+
+Configure it with a preset one-liner or the declarative `@resultBuilder` DSL:
+
+```swift
+// Lifetime unlock + 14-day free trial
+let service = StoreKitPaywallService(
+    configuration: .lifetime(
+        productID: "com.example.app.lifetime",
+        trial: .days(14).anchored(.appTransaction(fallbackStore: keychain))
+    )
+)
+
+// Subscriptions + lifetime + trial + version grandfathering
+let service = StoreKitPaywallService {
+    Subscription("com.example.pro.monthly", "com.example.pro.annual")
+    Lifetime("com.example.pro.lifetime")
+    Trial.weeks(2).anchored(.appTransaction(fallbackStore: keychain))
+    Grandfather(beforeAppVersion: "2.0")
+}
+```
+
+For custom paywall views, `StoreKitPaywallService` exposes `products() async throws -> [StoreKitProduct]`, `product(for:) async throws -> StoreKitProduct`, and `purchase(_:) async throws -> StoreKitPurchaseResult`. Active app-level trials automatically emit `.expired(endedAt:)` on `customerInfoStream()` when `expiresAt` passes while the app is open, and clear to `.none` once a lifetime unlock is purchased.
 
 ### `SwiduxDevPaywallUI`
 

@@ -32,13 +32,10 @@ public enum SimulatedPaywallError: LocalizedError, Equatable {
 /// `PaywallPlugin` pipeline and survive later refresh/restore — exactly as a
 /// RevenueCat/StoreKit service would.
 ///
-/// The simulation surface (`grantPro()`, `setRestoreShouldFail(_:)`, …) is not
-/// part of ``PaywallService``; the dev paywall UI in `SwiduxDevPaywallUI`
+/// The simulation surface (`grantPro()`, `grantTrial(duration:)`, `setRestoreShouldFail(_:)`, …)
+/// is not part of ``PaywallService``; the dev paywall UI in `SwiduxDevPaywallUI`
 /// drives it. Hold a single instance and pass it to both `Store.configured()`
 /// and the `.devPaywall(...)` view.
-///
-/// `EntitlementSnapshot` only models `isPro` / `hasPermanentLicense`, so a
-/// "trial" yields `isPro == true` and is distinguished only in the log line.
 ///
 /// > Warning: This service simulates purchases — nothing is charged and no
 /// > receipt exists. Release builds are supported so TestFlight/QA can drive
@@ -57,13 +54,25 @@ public actor SimulatedPaywallService: PaywallService {
     private let logger: Logger
 
     /// Creates a simulated paywall service with an initial entitlement.
+    ///
+    /// - Parameters:
+    ///   - isPro: Initial subscription flag.
+    ///   - hasPermanentLicense: Initial permanent-license flag.
+    ///   - trial: Initial free-trial status.
+    ///   - subsystem: Unified logging subsystem.
+    ///   - category: Unified logging category.
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        trial: TrialStatus = .none,
         subsystem: String = "Swidux",
         category: String = "Paywall"
     ) {
-        self.current = EntitlementSnapshot(isPro: isPro, hasPermanentLicense: hasPermanentLicense)
+        self.current = EntitlementSnapshot(
+            isPro: isPro,
+            hasPermanentLicense: hasPermanentLicense,
+            trial: trial
+        )
         self.logger = Logger(subsystem: subsystem, category: category)
         #if !DEBUG
         // Deliberate for TestFlight/QA, fatal for the App Store. Loud and
@@ -137,9 +146,24 @@ public actor SimulatedPaywallService: PaywallService {
         update(EntitlementSnapshot(isPro: true), label: "grant pro")
     }
 
-    /// Grants a trial. Modeled as `isPro == true`; logged as a trial.
-    public func grantTrial() {
-        update(EntitlementSnapshot(isPro: true), label: "grant trial")
+    /// Grants an active free trial starting now for `duration` (14 days by
+    /// default) and broadcasts it.
+    ///
+    /// - Parameter duration: Length of the simulated trial window.
+    public func grantTrial(duration: Duration = .seconds(14 * 86_400)) {
+        let start = Date()
+        let seconds = max(0, Self.interval(of: duration))
+        let trial: TrialStatus =
+            seconds > 0
+            ? .active(startedAt: start, expiresAt: start.addingTimeInterval(seconds))
+            : .expired(endedAt: start)
+        update(EntitlementSnapshot(trial: trial), label: "grant trial")
+    }
+
+    /// Transitions the simulated state to an expired trial with no paid unlock
+    /// and broadcasts it.
+    public func expireTrial() {
+        update(EntitlementSnapshot(trial: .expired(endedAt: Date())), label: "expire trial")
     }
 
     /// Grants a permanent/lifetime license and broadcasts it.
@@ -153,30 +177,66 @@ public actor SimulatedPaywallService: PaywallService {
     }
 
     /// Sets whether an active pro subscription is granted while preserving the
-    /// current `hasPermanentLicense` flag, and broadcasts the result if changed.
+    /// current `hasPermanentLicense` and `trial` values, and broadcasts the
+    /// result if changed.
     public func setPro(_ isPro: Bool) {
         update(
-            EntitlementSnapshot(isPro: isPro, hasPermanentLicense: current.hasPermanentLicense),
+            EntitlementSnapshot(
+                isPro: isPro,
+                hasPermanentLicense: current.hasPermanentLicense,
+                trial: current.trial
+            ),
             label: "set pro"
         )
     }
 
-    /// Sets whether a permanent/lifetime license is granted while preserving the
-    /// current `isPro` flag, and broadcasts the result if changed.
+    /// Sets whether a permanent/lifetime license is granted while preserving
+    /// the current `isPro` and `trial` values, and broadcasts the result if
+    /// changed.
     public func setPermanentLicense(_ hasPermanentLicense: Bool) {
         update(
-            EntitlementSnapshot(isPro: current.isPro, hasPermanentLicense: hasPermanentLicense),
+            EntitlementSnapshot(
+                isPro: current.isPro,
+                hasPermanentLicense: hasPermanentLicense,
+                trial: current.trial
+            ),
             label: "set permanent license"
+        )
+    }
+
+    /// Sets the trial status while preserving `isPro` and `hasPermanentLicense`,
+    /// and broadcasts the result if changed.
+    public func setTrial(_ trial: TrialStatus) {
+        update(
+            EntitlementSnapshot(
+                isPro: current.isPro,
+                hasPermanentLicense: current.hasPermanentLicense,
+                trial: trial
+            ),
+            label: "set trial"
         )
     }
 
     /// Sets the entitlement from independent flags and broadcasts it.
     ///
     /// Unlike ``grantPro()`` / ``grantPermanentLicense()`` (which are mutually
-    /// exclusive), this lets callers set both bits at once.
-    public func setEntitlement(isPro: Bool, hasPermanentLicense: Bool) {
+    /// exclusive), this lets callers set any combination at once.
+    ///
+    /// - Parameters:
+    ///   - isPro: Whether an active pro subscription is granted.
+    ///   - hasPermanentLicense: Whether a permanent license is granted.
+    ///   - trial: Free-trial status to apply.
+    public func setEntitlement(
+        isPro: Bool,
+        hasPermanentLicense: Bool,
+        trial: TrialStatus = .none
+    ) {
         update(
-            EntitlementSnapshot(isPro: isPro, hasPermanentLicense: hasPermanentLicense),
+            EntitlementSnapshot(
+                isPro: isPro,
+                hasPermanentLicense: hasPermanentLicense,
+                trial: trial
+            ),
             label: "set entitlement"
         )
     }
@@ -232,6 +292,20 @@ public actor SimulatedPaywallService: PaywallService {
     }
 
     private func describe(_ snapshot: EntitlementSnapshot) -> String {
-        "isPro=\(snapshot.isPro) hasPermanentLicense=\(snapshot.hasPermanentLicense)"
+        let trialSummary: String =
+            switch snapshot.trial {
+            case .none:
+                "none"
+            case .active(_, let expiresAt):
+                "active(expiresAt=\(expiresAt.ISO8601Format()))"
+            case .expired(let endedAt):
+                "expired(endedAt=\(endedAt.ISO8601Format()))"
+            }
+        return "isPro=\(snapshot.isPro) hasPermanentLicense=\(snapshot.hasPermanentLicense) trial=\(trialSummary)"
+    }
+
+    private static func interval(of duration: Duration) -> TimeInterval {
+        TimeInterval(duration.components.seconds)
+            + TimeInterval(duration.components.attoseconds) * 1e-18
     }
 }

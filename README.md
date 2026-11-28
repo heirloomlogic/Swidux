@@ -28,6 +28,7 @@
 - `SwiduxKillswitch` — version-blocking plugin (optional)
 - `SwiduxParentalGate` — math-challenge gate plugin (optional)
 - `SwiduxPaywall` — paywall + entitlement plugin (optional)
+- `SwiduxStoreKitPaywall` — native StoreKit 2 service + DSL (lifetime, subscriptions, free trials, grandfathering; zero UI bloat) (optional)
 - `SwiduxDevPaywallUI` — SDK-free debug paywall sheet for `SwiduxPaywall` (optional)
 - `SwiduxAnalytics` — event-tracking plugin (optional)
 - `SwiduxFeatureFlags` — typed feature flags + A/B variants plugin (optional)
@@ -41,6 +42,7 @@
 ```swift
 .product(name: "Swidux", package: "Swidux"),
 .product(name: "SwiduxPaywall", package: "Swidux"),        // optional
+.product(name: "SwiduxStoreKitPaywall", package: "Swidux"),// optional
 .product(name: "SwiduxDevPaywallUI", package: "Swidux"),   // optional
 .product(name: "SwiduxKillswitch", package: "Swidux"),     // optional
 .product(name: "SwiduxParentalGate", package: "Swidux"),   // optional
@@ -104,10 +106,14 @@ plugins.register(ParentalGatePlugin(state: \.parentalGate, action: AppAction.par
 
 ### Paywall
 
-Manage paywall presentation, entitlement observation, and purchase restoration. The plugin is purchase-agnostic — it doesn't know about products or prices. You implement a `PaywallService` against StoreKit, RevenueCat, or a custom backend; the plugin handles state. For RevenueCat, drop in the ready-made adapter from [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall) — it ships `RevenueCatPaywallService` and a SwiftUI sheet built on RevenueCatUI. Wrap the service in `ResilientPaywallService`, backed by `KeychainKeyValueStore`, so a transient read failure never gates a paid user as free. Check `store.paywall.isGateSatisfied` before running a pro feature. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall).
+Manage paywall presentation, entitlement observation, free-trial state (`TrialStatus`), and purchase restoration. The plugin is purchase-agnostic — it doesn't know about products or prices. For native StoreKit 2 (lifetime unlocks with free trials, subscriptions, hybrid catalogs, version grandfathering, zero bundled UI), add the in-repo `SwiduxStoreKitPaywall` product and configure `StoreKitPaywallService` with its preset or DSL. For RevenueCat, drop in [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall). Wrap either service in `ResilientPaywallService`, backed by `KeychainKeyValueStore`, so a transient read failure never gates a paid user as free. Check `store.paywall.isGateSatisfied` before running a gated feature, and read `store.paywall.trial` for trial-countdown messaging. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall).
 
 ```swift
-plugins.register(PaywallPlugin(state: \.paywall, action: AppAction.paywall, extractAction: { if case .paywall(let a) = $0 { return a }; return nil }, service: ResilientPaywallService(base: RevenueCatPaywallService(entitlementID: "pro"), store: KeychainKeyValueStore(service: "com.example.myapp"))))
+let storeKit = StoreKitPaywallService {
+    Lifetime("com.example.app.lifetime")
+    Trial.days(14).anchored(.appTransaction(fallbackStore: keychain))
+}
+plugins.register(PaywallPlugin(state: \.paywall, action: AppAction.paywall, extractAction: { if case .paywall(let a) = $0 { return a }; return nil }, service: ResilientPaywallService(base: storeKit, store: keychain)))
 ```
 
 ### Dev paywall UI

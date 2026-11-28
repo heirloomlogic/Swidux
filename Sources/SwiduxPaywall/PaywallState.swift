@@ -18,6 +18,8 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     public var isPro: Bool = false
     /// `true` when the user owns a permanent license.
     public var hasPermanentLicense: Bool = false
+    /// Lifecycle state of the user's free trial, if any.
+    public var trial: TrialStatus = .none
     /// `true` while the paywall sheet is presented.
     public var isPresented: Bool = false
     /// Reason supplied when the paywall was requested.
@@ -36,6 +38,7 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        trial: TrialStatus = .none,
         isPresented: Bool = false,
         requestedReason: String? = nil,
         isLoading: Bool = false,
@@ -45,6 +48,7 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     ) {
         self.isPro = isPro
         self.hasPermanentLicense = hasPermanentLicense
+        self.trial = trial
         self.isPresented = isPresented
         self.requestedReason = requestedReason
         self.isLoading = isLoading
@@ -53,11 +57,21 @@ public nonisolated struct PaywallState: Sendable, Equatable {
         self.isObservingCustomerInfo = isObservingCustomerInfo
     }
 
-    /// `true` when the user is entitled via subscription or permanent license.
-    public var isGateSatisfied: Bool { isPro || hasPermanentLicense }
+    /// `true` when the user holds a paid subscription or permanent license
+    /// (excludes an unpaid free trial).
+    public var isPaid: Bool { isPro || hasPermanentLicense }
+
+    /// `true` when the user is entitled via subscription, permanent license, or
+    /// an active free trial.
+    public var isGateSatisfied: Bool { isPaid || trial.isActive }
 }
 
 extension PaywallStateObserver {
-    /// `true` when the user is entitled via subscription or permanent license.
-    public var isGateSatisfied: Bool { isPro || hasPermanentLicense }
+    /// `true` when the user holds a paid subscription or permanent license
+    /// (excludes an unpaid free trial).
+    public var isPaid: Bool { isPro || hasPermanentLicense }
+
+    /// `true` when the user is entitled via subscription, permanent license, or
+    /// an active free trial.
+    public var isGateSatisfied: Bool { isPaid || trial.isActive }
 }
