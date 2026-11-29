@@ -77,11 +77,12 @@ public enum TrialAnchor: Sendable {
     /// `AppTransaction.refresh()` sign-in sheet.
     ///
     /// When `fallbackStore` is supplied (prefer `KeychainKeyValueStore`), it
-    /// is used if `AppTransaction.shared` is unavailable or unverified (for
-    /// example, in unsigned local development builds) and retains the earliest
-    /// observed start date across launches. When `fallbackStore` is `nil` and
-    /// `AppTransaction.shared` is unavailable, the trial fails closed to
-    /// `TrialStatus.none`.
+    /// is used if `AppTransaction.shared` is unavailable, unverified, or
+    /// running in Apple's Sandbox environment (TestFlight and App Store Review,
+    /// where Apple hardcodes `originalPurchaseDate` to August 1, 2013), and
+    /// retains the earliest observed non-sandbox start date across launches.
+    /// When `fallbackStore` is `nil` and `AppTransaction.shared` is
+    /// unavailable or sandboxed, the trial fails closed to `TrialStatus.none`.
     case appTransaction(fallbackStore: (any KeyValueStore)? = nil)
 
     /// Anchors the trial start to the first-launch timestamp recorded in the

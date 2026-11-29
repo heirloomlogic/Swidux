@@ -500,25 +500,52 @@ public actor StoreKitPaywallService: PaywallService {
         return .active(startedAt: startedAt, expiresAt: expiresAt)
     }
 
+    /// Apple's hardcoded `AppTransaction.originalPurchaseDate` in Sandbox
+    /// (`2013-08-01T07:00:00Z`), documented by Apple for TestFlight and App
+    /// Store Review receipts.
+    static let sandboxPlaceholderPurchaseDate = Date(timeIntervalSince1970: 1_375_340_400)
+
     private func resolveTrialStartDate(using trial: Trial, now currentTime: Date) async -> Date? {
         switch trial.anchor {
         case .appTransaction(let fallbackStore):
-            let appTxDate = await resolvedAppTransaction()?.originalPurchaseDate
+            let appTx = await resolvedAppTransaction()
+            // In Apple's Sandbox environment (TestFlight and App Store Review),
+            // `AppTransaction.originalPurchaseDate` is always August 1, 2013
+            // rather than the real install date. Ignore it for trial anchoring
+            // so testers and reviewers receive a real trial anchored to
+            // `fallbackStore`, while Production continues using the Apple-signed
+            // receipt timestamp.
+            let appTxDate: Date? =
+                if let appTx, !appTx.isSandbox {
+                    appTx.originalPurchaseDate
+                } else {
+                    nil
+                }
             if let fallbackStore {
                 let storedDate = fallbackStore.value(.storeKitTrialStartDate)
+                let usableStoredDate: Date? =
+                    if let storedDate,
+                        storedDate == Self.sandboxPlaceholderPurchaseDate
+                            || (appTx?.isSandbox == true && storedDate == appTx?.originalPurchaseDate)
+                    {
+                        nil
+                    } else {
+                        storedDate
+                    }
                 if let appTxDate {
-                    let earliest = storedDate.map { min($0, appTxDate) } ?? appTxDate
+                    let earliest = usableStoredDate.map { min($0, appTxDate) } ?? appTxDate
                     if storedDate != earliest {
                         _ = fallbackStore.setValue(earliest, for: .storeKitTrialStartDate)
                     }
                     return earliest
                 }
-                if let storedDate {
-                    return storedDate
+                if let usableStoredDate {
+                    return usableStoredDate
                 }
-                // AppTransaction unavailable (e.g. unsigned dev build); record
-                // first-seen launch timestamp in the fallback store. Fail
-                // closed if the store rejects the write (e.g. locked keychain).
+                // AppTransaction unavailable (e.g. unsigned dev build) or
+                // sandboxed (TestFlight / App Review); record first-seen launch
+                // timestamp in the fallback store. Fail closed if the store
+                // rejects the write (e.g. locked keychain).
                 guard fallbackStore.setValue(currentTime, for: .storeKitTrialStartDate) else {
                     logger.warning(
                         "Unable to persist fallback trial start date; trial inactive until store is writable."
@@ -532,7 +559,7 @@ public actor StoreKitPaywallService: PaywallService {
                 return appTxDate
             }
             logger.warning(
-                "AppTransaction.shared unavailable and no fallbackStore configured; trial fails closed to .none."
+                "AppTransaction.shared unavailable or sandboxed and no fallbackStore configured; trial fails closed to .none."
             )
             return nil
 

@@ -188,6 +188,89 @@ struct StoreKitPaywallServiceTests {
         #expect(kvStore.value(.storeKitTrialStartDate) == earlier)
     }
 
+    @Test("Sandbox AppTransaction ignores synthetic 2013 purchase date and anchors to fallbackStore")
+    func sandboxAppTransactionFallsBackToKeyValueStore() async throws {
+        let now = Date(timeIntervalSince1970: 1_795_991_000)
+        let kvStore = InMemoryKeyValueStore()
+        let backend = FakeStoreKitBackend(
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: StoreKitPaywallService.sandboxPlaceholderPurchaseDate,
+                originalAppVersion: "1.0",
+                isSandbox: true
+            )
+        )
+
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.heirloomlogic.gibbous.observatory",
+                trial: .days(14).anchored(.appTransaction(fallbackStore: kvStore))
+            ),
+            backend: backend,
+            now: { now }
+        )
+
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.isGateSatisfied == true)
+        #expect(snapshot.isPaid == false)
+        #expect(snapshot.trial == .active(startedAt: now, expiresAt: now.addingTimeInterval(14 * 86_400)))
+        #expect(kvStore.value(.storeKitTrialStartDate) == now)
+    }
+
+    @Test("Previously persisted Sandbox 2013 placeholder date self-heals on upgrade")
+    func poisonedSandboxDateInFallbackStoreSelfHeals() async throws {
+        let now = Date(timeIntervalSince1970: 1_795_991_000)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(StoreKitPaywallService.sandboxPlaceholderPurchaseDate, for: .storeKitTrialStartDate)
+
+        // Sandbox upgrade (TestFlight Build 4 -> Build 5) heals to `now`.
+        let sandboxBackend = FakeStoreKitBackend(
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: StoreKitPaywallService.sandboxPlaceholderPurchaseDate,
+                originalAppVersion: "1.0",
+                isSandbox: true
+            )
+        )
+        let sandboxService = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.heirloomlogic.gibbous.observatory",
+                trial: .days(14).anchored(.appTransaction(fallbackStore: kvStore))
+            ),
+            backend: sandboxBackend,
+            now: { now }
+        )
+
+        let healedSandbox = try await sandboxService.customerInfo()
+        #expect(healedSandbox.trial == .active(startedAt: now, expiresAt: now.addingTimeInterval(14 * 86_400)))
+        #expect(kvStore.value(.storeKitTrialStartDate) == now)
+
+        // TestFlight-to-Production upgrade also heals to the real production receipt date.
+        let prodStore = InMemoryKeyValueStore()
+        _ = prodStore.setValue(StoreKitPaywallService.sandboxPlaceholderPurchaseDate, for: .storeKitTrialStartDate)
+        let prodInstall = now.addingTimeInterval(-2 * 86_400)
+        let prodBackend = FakeStoreKitBackend(
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: prodInstall,
+                originalAppVersion: "1.0",
+                isSandbox: false
+            )
+        )
+        let prodService = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.heirloomlogic.gibbous.observatory",
+                trial: .days(14).anchored(.appTransaction(fallbackStore: prodStore))
+            ),
+            backend: prodBackend,
+            now: { now }
+        )
+
+        let healedProd = try await prodService.customerInfo()
+        #expect(
+            healedProd.trial
+                == .active(startedAt: prodInstall, expiresAt: prodInstall.addingTimeInterval(14 * 86_400))
+        )
+        #expect(prodStore.value(.storeKitTrialStartDate) == prodInstall)
+    }
+
     @Test("keyValueStore anchor ignores older AppTransaction and fails closed when store is unwritable")
     func keyValueStoreAnchorAndLockedStore() async throws {
         let oldInstall = Date(timeIntervalSince1970: 1_600_000_000)
