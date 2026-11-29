@@ -49,6 +49,21 @@ struct StoreKitTransactionRecord: Sendable {
 struct StoreKitAppTransactionInfo: Sendable, Equatable {
     let originalPurchaseDate: Date
     let originalAppVersion: String
+    /// `true` when `AppTransaction.environment == .sandbox` (TestFlight and
+    /// App Store Review), where Apple hardcodes `originalPurchaseDate` to
+    /// August 1, 2013 (`2013-08-01T07:00:00Z`) rather than the user's real
+    /// install date.
+    let isSandbox: Bool
+
+    init(
+        originalPurchaseDate: Date,
+        originalAppVersion: String,
+        isSandbox: Bool = false
+    ) {
+        self.originalPurchaseDate = originalPurchaseDate
+        self.originalAppVersion = originalAppVersion
+        self.isSandbox = isSandbox
+    }
 }
 
 /// Raw StoreKit product metadata returned before classifying `.lifetime` vs
@@ -113,7 +128,8 @@ struct LiveStoreKitBackend: StoreKitBackend {
         case .verified(let appTransaction):
             return StoreKitAppTransactionInfo(
                 originalPurchaseDate: appTransaction.originalPurchaseDate,
-                originalAppVersion: appTransaction.originalAppVersion
+                originalAppVersion: appTransaction.originalAppVersion,
+                isSandbox: appTransaction.environment == .sandbox
             )
         case .unverified:
             return nil
