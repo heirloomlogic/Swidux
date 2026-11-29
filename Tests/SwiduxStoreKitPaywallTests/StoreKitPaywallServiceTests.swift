@@ -264,7 +264,10 @@ struct StoreKitPaywallServiceTests {
         )
 
         let healedProd = try await prodService.customerInfo()
-        #expect(healedProd.trial == .active(startedAt: prodInstall, expiresAt: prodInstall.addingTimeInterval(14 * 86_400)))
+        #expect(
+            healedProd.trial
+                == .active(startedAt: prodInstall, expiresAt: prodInstall.addingTimeInterval(14 * 86_400))
+        )
         #expect(prodStore.value(.storeKitTrialStartDate) == prodInstall)
     }
 
