@@ -41,6 +41,7 @@ struct KillswitchBlockerModifier<Blocker: View>: ViewModifier {
         content
             .disabled(verdict.isBlocked)
             .accessibilityHidden(verdict.isBlocked)
+            .allowsHitTesting(!verdict.isBlocked)
             .overlay {
                 if case .blocked(let title, let message, _) = verdict {
                     // Offer the Update button only for URLs the plugin will
@@ -61,7 +62,7 @@ struct KillswitchBlockerView: View {
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(.ultraThinMaterial)
+                .fill(.regularMaterial)
                 .ignoresSafeArea()
 
             GeometryReader { proxy in
@@ -69,20 +70,29 @@ struct KillswitchBlockerView: View {
                     VStack(spacing: 16) {
                         Text(title ?? "Update Required")
                             .font(.title2.bold())
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
 
                         Text(message ?? "This version is no longer supported.")
                             .font(.body)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-
-                        if let onUpdate {
-                            Button("Update", action: onUpdate)
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.large)
-                        }
                     }
                     .padding(32)
                     .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                }
+                .safeAreaInset(edge: .bottom) {
+                    if let onUpdate {
+                        Button(action: onUpdate) {
+                            Text("Update")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .accessibilityHint("Opens the update page in your browser or App Store")
+                        .padding(.horizontal, 32)
+                        .padding(.vertical, 16)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())

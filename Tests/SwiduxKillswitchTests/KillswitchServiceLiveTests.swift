@@ -215,6 +215,19 @@ struct KillswitchServiceLiveTests {
         _ = KillswitchService.live(endpoint: URL(static: "HTTPS://example.test/killswitch.json"))
     }
 
+    @Test("live loadCached hits the in-memory fresh cache even after disk deletion")
+    func inMemoryFreshCacheServesWithoutDiskRead() async throws {
+        defer { Self.removeCacheFile() }
+        let endpoint = URL(static: "https://example.test/killswitch-mem.json")
+        let session = StubURLSession.with(data: Data(), response: .ok(url: endpoint))
+        let service = KillswitchService.live(endpoint: endpoint, session: session)
+        let config = KillswitchConfig(minimumSupportedVersion: "4.0.0")
+
+        service.saveCached(config)
+        Self.removeCacheFile()
+        #expect(service.loadCached() == config)
+    }
+
     /// Removes the whole scoped cache directory so a round-trip test leaves no
     /// residue for other tests or runs.
     private static func removeCacheFile() {

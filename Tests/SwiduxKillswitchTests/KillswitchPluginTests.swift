@@ -586,6 +586,82 @@ struct KillswitchPluginTests {
         let state = KillswitchState(verdict: verdict)
         #expect(state.canOpenUpdateURL == expected)
     }
+
+    @Test("KillswitchAction Equatable and KillswitchStateObserver convenience properties match")
+    func actionEquatableAndObserverProperties() {
+        #expect(KillswitchAction.fetch == KillswitchAction.fetch)
+        #expect(KillswitchAction.fetch != KillswitchAction.forceFetch)
+        #expect(KillswitchAction.fetchFailed("a") == KillswitchAction.fetchFailed("a"))
+
+        let blocked = KillswitchState.makeObserver(
+            from: KillswitchState(
+                verdict: .blocked(
+                    title: nil,
+                    message: nil,
+                    updateURL: URL(static: "https://example.com/update")
+                )
+            )
+        )
+        #expect(blocked.isBlocked == true)
+        #expect(blocked.canOpenUpdateURL == true)
+
+        let allowed = KillswitchState.makeObserver(from: KillswitchState(verdict: .allowed))
+        #expect(allowed.isBlocked == false)
+        #expect(allowed.canOpenUpdateURL == false)
+    }
+
+    @Test("fetchFailed sanitizes control characters and caps length")
+    func fetchFailedSanitizesAndCaps() async throws {
+        struct NoisyError: LocalizedError {
+            var errorDescription: String? {
+                "line1\nline2\t" + String(repeating: "x", count: 600)
+            }
+        }
+        let service = KillswitchService(
+            fetch: { throw NoisyError() },
+            loadCached: { nil },
+            saveCached: { _ in },
+            cacheLifetime: 60
+        )
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        let actions = try await collectActions(from: plugin.reduce(state: &state, action: .killswitch(.forceFetch)))
+        guard case .fetchFailed(let message) = actions.first else {
+            Issue.record("Expected fetchFailed, got \(actions)")
+            return
+        }
+        #expect(!message.contains("\n"))
+        #expect(!message.contains("\t"))
+        #expect(message.count <= 512)
+    }
+
+    @Test("cancelling an in-flight bounded fetch unblocks promptly without waiting for fetchTimeout")
+    func cancellationUnblocksBoundedFetchPromptly() async throws {
+        let pending = PendingKillswitchFetch(honorsCancellation: false)
+        let service = KillswitchService(
+            fetch: { try await pending.fetch() },
+            loadCached: { nil },
+            saveCached: { _ in },
+            cacheLifetime: 60,
+            fetchTimeout: 30
+        )
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.forceFetch)))
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        let task = Task {
+            try await effect { _ in }
+        }
+        var iterator = pending.started.makeAsyncIterator()
+        _ = await iterator.next()
+
+        task.cancel()
+        _ = await task.result
+        #expect(clock.now - started < .seconds(5))
+        pending.release()
+    }
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.

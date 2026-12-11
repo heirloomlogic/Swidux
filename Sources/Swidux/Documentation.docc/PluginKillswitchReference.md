@@ -60,14 +60,14 @@ public struct KillswitchState: Sendable, Equatable {
 }
 ```
 
-`isBlocked` and `canOpenUpdateURL` are convenience computed properties. Bind UI off them rather than pattern-matching `verdict` everywhere. `canOpenUpdateURL` is `verdict.openableUpdateURL != nil`, so a blocked verdict whose `updateURL` uses any other scheme (`http`, say) shows the default blocker without an Update button.
+`isBlocked` and `canOpenUpdateURL` are also exposed on `KillswitchStateObserver`, so SwiftUI views can bind directly without pattern-matching `verdict` everywhere. `canOpenUpdateURL` is `verdict.openableUpdateURL != nil`, requiring `https`, `itms-apps`, or `macappstore`, a non-empty host, and no embedded userinfo credentials (`url.user == nil && url.password == nil`). Blocking verdicts carrying any other URL render without an Update button rather than opening an untrusted or credential-bearing link.
 
 ### KillswitchAction
 
-The plugin's local action enum. Wrap these in your root action through the case you provide at registration.
+The plugin's local action enum (`Sendable`, `Equatable`). Wrap these in your root action through the case you provide at registration.
 
 ```swift
-public enum KillswitchAction: Sendable {
+public enum KillswitchAction: Sendable, Equatable {
     case fetch
     case forceFetch
     case verdictReceived(KillswitchVerdict, fromNetwork: Bool)
@@ -102,7 +102,7 @@ public struct KillswitchService: Sendable {
         endpoint: URL,
         fetchTimeout: TimeInterval = 10,
         cacheLifetime: TimeInterval = 3600,
-        session: URLSession = .shared
+        session: URLSession? = nil
     ) -> KillswitchService
 
     public static func mock(
@@ -113,7 +113,7 @@ public struct KillswitchService: Sendable {
 }
 ```
 
-`live(endpoint:)` decodes JSON from `endpoint` with a `reloadIgnoringLocalCacheData` policy and persists the result to `swidux-killswitch.json` in a **bundle-scoped subdirectory** of the user's caches directory. The stored payload records the endpoint it came from, and a cache written for a different endpoint reads as absent — the cached config produces a verdict with the same authority a fetched one does, so it is scoped and checked rather than trusted. See <doc:SecurityPosture> §5a. `mock(result:cached:)` keeps an in-memory cache and lets a test inject a closure that returns or throws.
+When `session` is `nil`, `live(endpoint:)` uses a shared ephemeral `URLSession` configured with persistent cookie/URL-cache/credential storage disabled (never leaving remote-config artifacts in app HTTP caches). It decodes JSON from `endpoint` with `reloadIgnoringLocalCacheData` and persists the result to `swidux-killswitch.json` in a **bundle-scoped subdirectory** of the user's caches directory (kept warm via an in-memory freshness cache alongside the disk store). The stored payload records the endpoint it came from, and a cache written for a different endpoint reads as absent — the cached config produces a verdict with the same authority a fetched one does, so it is scoped and checked rather than trusted. See <doc:SecurityPosture> §5a. `mock(result:cached:)` keeps an in-memory cache and lets a test inject a closure that returns or throws.
 
 `fetchTimeout` is the plugin's own bound on `fetch`, whatever the service does inside it. Only one network fetch runs at a time, so a custom `fetch` that never returned would otherwise hold `isFetching`, and every later `.fetch` and `.forceFetch`, for the session. Past the bound the plugin abandons the call, even one that ignores cancellation, and handles it as a failure (`URLError.timedOut`): cache fallback plus `.fetchFailed`. It defaults to 30 seconds for a custom service; `live` uses its own `fetchTimeout`. A value that isn't finite and positive means no bound.
 

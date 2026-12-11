@@ -6,7 +6,7 @@
 //
 
 /// Actions that drive the killswitch feature.
-public enum KillswitchAction: Sendable {
+public enum KillswitchAction: Sendable, Equatable {
     /// Fetch config, using cache when fresh.
     case fetch
     /// Fetch config from the network, bypassing the cache freshness check.

@@ -183,4 +183,21 @@ struct KillswitchVerdictTests {
         _ = Text("App").killswitchBlocker(verdict: .allowed, onUpdate: {})
         _ = KillswitchBlockerView(title: "Update", message: "Please update.", onUpdate: {})
     }
+
+    @Test("openableUpdateURL rejects URLs containing embedded user credentials")
+    func rejectsURLWithCredentials() {
+        let withUser = KillswitchVerdict.blocked(
+            title: nil,
+            message: nil,
+            updateURL: URL(string: "https://apple.com@evil.example/update")
+        )
+        #expect(withUser.openableUpdateURL == nil)
+
+        let withUserAndPass = KillswitchVerdict.blocked(
+            title: nil,
+            message: nil,
+            updateURL: URL(string: "https://user:pass@example.com/update")
+        )
+        #expect(withUserAndPass.openableUpdateURL == nil)
+    }
 }
