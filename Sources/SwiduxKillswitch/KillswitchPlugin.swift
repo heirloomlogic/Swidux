@@ -58,7 +58,9 @@ public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
         appVersion: @escaping @Sendable () -> String,
         openURL: @escaping @Sendable (URL) async -> Void = { url in
             #if canImport(UIKit)
-            await MainActor.run { UIApplication.shared.open(url) }
+            await Task { @MainActor in
+                _ = await UIApplication.shared.open(url)
+            }.value
             #elseif canImport(AppKit)
             await MainActor.run { _ = NSWorkspace.shared.open(url) }
             #endif
@@ -198,8 +200,18 @@ public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
                 )
                 await send(.verdictReceived(verdict, fromNetwork: false))
             }
-            await send(.fetchFailed(error.localizedDescription))
+            await send(.fetchFailed(Self.sanitizeErrorMessage(error.localizedDescription)))
         }
+    }
+
+    nonisolated private static func sanitizeErrorMessage(_ message: String) -> String {
+        let scalars = message.unicodeScalars.map { scalar -> UnicodeScalar in
+            (scalar.value < 0x20 || scalar.value == 0x7F) ? UnicodeScalar(0x20) : scalar
+        }
+        let cleaned = String(String.UnicodeScalarView(scalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count > 512 else { return cleaned }
+        return String(cleaned.prefix(511)) + "\u{2026}"
     }
 
     /// Runs `service.fetch()` for at most `service.fetchTimeout`.
@@ -212,9 +224,10 @@ public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
         from service: KillswitchService
     ) async throws -> KillswitchConfig {
         try Task.checkCancellation()
-        guard let limit = BoundedResponse.deadline(forTimeout: service.fetchTimeout) else {
+        guard let rawLimit = BoundedResponse.deadline(forTimeout: service.fetchTimeout) else {
             return try await service.fetch()
         }
+        let limit = min(rawLimit, .seconds(31_536_000))
         let (outcomes, outcome) = AsyncStream<Result<KillswitchConfig, any Error>>.makeStream()
         let work = Task {
             do {
@@ -227,14 +240,20 @@ public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
             try await Task.sleep(for: limit)
             outcome.yield(.failure(URLError(.timedOut)))
         }
-        defer {
+        return try await withTaskCancellationHandler {
+            defer {
+                work.cancel()
+                timer.cancel()
+                outcome.finish()
+            }
+            var first = outcomes.makeAsyncIterator()
+            guard let result = await first.next() else { throw CancellationError() }
+            try Task.checkCancellation()
+            return try result.get()
+        } onCancel: {
             work.cancel()
             timer.cancel()
             outcome.finish()
         }
-        var first = outcomes.makeAsyncIterator()
-        guard let result = await first.next() else { throw CancellationError() }
-        try Task.checkCancellation()
-        return try result.get()
     }
 }

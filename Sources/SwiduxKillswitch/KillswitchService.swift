@@ -8,6 +8,7 @@
 import CryptoKit
 import Foundation
 import Swidux
+import Synchronization
 import os
 
 /// Logs what the live service notices about a config it still accepts.
@@ -108,14 +109,17 @@ public struct KillswitchService: Sendable {
         endpoint: URL,
         fetchTimeout: TimeInterval = 10,
         cacheLifetime: TimeInterval = 3600,
-        session: URLSession = .shared
+        session: URLSession? = nil
     ) -> KillswitchService {
         precondition(
             Self.isAllowedEndpoint(endpoint),
             "KillswitchService endpoint must use HTTPS: \(endpoint)"
         )
+        BoundedResponse.warnIfLoopbackInRelease(endpoint, channel: "Killswitch")
         let cacheURL = Self.cacheFileURL()
         let origin = Self.endpointDigest(for: endpoint)
+        let freshCache = InMemoryFreshCache()
+        let resolvedSession = session ?? BoundedResponse.ephemeralSession
 
         var service = KillswitchService(
             fetch: {
@@ -123,7 +127,7 @@ public struct KillswitchService: Sendable {
                 request.timeoutInterval = fetchTimeout
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 let data = try await BoundedResponse.data(
-                    for: request, session: session, limit: Self.maxResponseBytes,
+                    for: request, session: resolvedSession, limit: Self.maxResponseBytes,
                     deadline: BoundedResponse.deadline(forTimeout: fetchTimeout)
                 )
                 let config = try JSONDecoder().decode(KillswitchConfig.self, from: data)
@@ -140,13 +144,18 @@ public struct KillswitchService: Sendable {
                 return config
             },
             loadCached: {
+                if let inMemory = freshCache.load() {
+                    return inMemory
+                }
                 guard let data = try? Data(contentsOf: cacheURL),
                     let cached = try? JSONDecoder().decode(CachedConfig.self, from: data),
                     cached.endpoint == origin
                 else { return nil }
+                freshCache.save(cached.config)
                 return cached.config
             },
             saveCached: { config in
+                freshCache.save(config)
                 guard let data = try? JSONEncoder().encode(CachedConfig(endpoint: origin, config: config))
                 else { return }
                 try? FileManager.default.createDirectory(
@@ -158,6 +167,18 @@ public struct KillswitchService: Sendable {
         )
         service.endpoint = endpoint
         return service
+    }
+
+    private final class InMemoryFreshCache: Sendable {
+        private let cached = Mutex<KillswitchConfig?>(nil)
+
+        func load() -> KillswitchConfig? {
+            cached.withLock { $0 }
+        }
+
+        func save(_ config: KillswitchConfig) {
+            cached.withLock { $0 = config }
+        }
     }
 
     /// A cached config plus the SHA-256 digest of the endpoint it was fetched from.
@@ -174,14 +195,7 @@ public struct KillswitchService: Sendable {
 
     /// Returns `true` when `endpoint` uses `https` or a loopback `http` host.
     static func isAllowedEndpoint(_ endpoint: URL) -> Bool {
-        let scheme = endpoint.scheme?.lowercased()
-        if scheme == "https" {
-            return true
-        }
-        guard scheme == "http", let host = endpoint.host()?.lowercased() else {
-            return false
-        }
-        return ["localhost", "127.0.0.1", "::1"].contains(host)
+        BoundedResponse.isAllowedEndpoint(endpoint)
     }
 
     /// SHA-256 hex digest of `endpoint.absoluteString`, avoiding plaintext URLs

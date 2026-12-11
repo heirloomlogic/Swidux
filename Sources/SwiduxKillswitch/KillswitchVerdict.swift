@@ -92,16 +92,18 @@ public enum KillswitchVerdict: Sendable, Equatable {
     }
 
     /// The blocked verdict's update URL, but only when its scheme is safe to
-    /// open and it includes a non-empty host. The URL comes from remote config,
-    /// so only schemes that lead to an update (web or App Store) are honored —
-    /// never arbitrary ones.
+    /// open, it carries no embedded credentials, and it includes a non-empty host.
+    /// The URL comes from remote config, so only schemes that lead to an update
+    /// (web or App Store) without userinfo tricks are honored.
     public var openableUpdateURL: URL? {
         guard case .blocked(_, _, let url) = self,
             let url,
             let scheme = url.scheme?.lowercased(),
             ["https", "itms-apps", "macappstore"].contains(scheme),
             let host = url.host(),
-            !host.isEmpty
+            !host.isEmpty,
+            url.user == nil,
+            url.password == nil
         else { return nil }
         return url
     }

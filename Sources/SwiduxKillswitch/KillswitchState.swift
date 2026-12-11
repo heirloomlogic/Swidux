@@ -53,3 +53,12 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
         self.isFetching = isFetching
     }
 }
+
+extension KillswitchStateObserver {
+    /// `true` when the verdict is `.blocked`.
+    public var isBlocked: Bool { verdict.isBlocked }
+
+    /// `true` when the verdict is `.blocked` and includes an openable update URL
+    /// (`https`, `itms-apps`, or `macappstore`).
+    public var canOpenUpdateURL: Bool { verdict.openableUpdateURL != nil }
+}
