@@ -51,6 +51,12 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
         self.cooldownUntil = cooldownUntil
     }
 
+    /// `true` when a parental-gate sheet is currently requested (`pendingReason != nil`).
+    public var isPresented: Bool { pendingReason != nil }
+
+    /// `true` while answers are temporarily paused behind a cooldown.
+    public var isInCooldown: Bool { cooldownUntil != nil }
+
     /// Builds an initial state carrying the attempt count and cooldown that
     /// ``ParentalGatePlugin`` persisted to `store`.
     ///
@@ -62,6 +68,27 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
         guard let lockout = store.value(.parentalGateLockout) else { return ParentalGateState() }
         return ParentalGateState(attempts: max(0, lockout.attempts), cooldownUntil: lockout.cooldownUntil)
     }
+
+    /// Builds an initial state carrying persisted attempt counts and cooldown,
+    /// discarding any cooldown that has already elapsed by `now`.
+    ///
+    /// - Parameters:
+    ///   - store: Key-value store holding persisted lockout state.
+    ///   - now: Reference wall-clock timestamp used to prune expired cooldowns.
+    /// - Returns: Hydrated ``ParentalGateState``.
+    public static func hydrated(from store: any KeyValueStore, now: Date) -> ParentalGateState {
+        let base = hydrated(from: store)
+        guard let until = base.cooldownUntil, until <= now else { return base }
+        return ParentalGateState(attempts: base.attempts, cooldownUntil: nil)
+    }
+}
+
+extension ParentalGateStateObserver {
+    /// `true` when a parental-gate sheet is currently requested (`pendingReason != nil`).
+    public var isPresented: Bool { pendingReason != nil }
+
+    /// `true` while answers are temporarily paused behind a cooldown.
+    public var isInCooldown: Bool { cooldownUntil != nil }
 }
 
 /// The part of the gate that has to outlive the process: without it,

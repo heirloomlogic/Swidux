@@ -19,6 +19,11 @@ public struct MathChallenge: Sendable, Equatable {
         self.op = op
     }
 
+    /// Formatted prompt string suitable for displaying to users (e.g. `"14 + 19"`).
+    public var prompt: String {
+        "\(left) \(op.symbol) \(right)"
+    }
+
     /// The correct answer for this challenge.
     public var expected: Int {
         switch op {

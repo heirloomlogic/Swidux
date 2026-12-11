@@ -4,7 +4,7 @@
 //
 
 /// Actions for the parental gate challenge flow.
-public enum ParentalGateAction: Sendable {
+public enum ParentalGateAction: Sendable, Equatable {
     /// Present the gate for the given reason. If the reason has already been
     /// passed this session, dispatches `.answerAccepted` immediately instead.
     case request(reason: String)

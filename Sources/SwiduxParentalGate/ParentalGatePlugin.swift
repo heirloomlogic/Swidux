@@ -35,11 +35,11 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
     private let attemptLimit: Int
     private let cooldown: Duration
     private let now: @Sendable () -> Date
-    private let lockoutWriter: LockoutWriter?
+    private let persister: LockoutPersister?
     private let cooldownClock = CooldownClock()
     private let expiryID = UUID()
 
-    private static var maxRemainingSeconds: TimeInterval { TimeInterval(Int64.max / 2) }
+    private static var maxRemainingSeconds: TimeInterval { 31_536_000 }
 
     /// Creates a parental-gate plugin wired into the host app.
     ///
@@ -71,9 +71,9 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
         self.extractAction = extractAction
         self.challengeSource = challengeSource
         self.attemptLimit = max(1, attemptLimit)
-        self.cooldown = max(.zero, cooldown)
+        self.cooldown = min(max(.zero, cooldown), .seconds(31_536_000))
         self.now = now
-        self.lockoutWriter = keyValueStore.map(LockoutWriter.init)
+        self.persister = keyValueStore.map(LockoutPersister.init)
     }
 
     /// Routes parental-gate actions and returns effects for async work.
@@ -82,23 +82,17 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
         let before = ParentalGateLockout(state[keyPath: stateKeyPath])
         let lifted = reduceLocal(state: &state[keyPath: stateKeyPath], action: local)?.map(toRootAction)
         let after = ParentalGateLockout(state[keyPath: stateKeyPath])
-        guard let lockoutWriter, after != before else { return lifted }
-        lockoutWriter.stage(after)
-        // Written before anything else the effect does: the limit's effect
-        // then sleeps out the cooldown, and a force-quit mid-sleep is exactly
-        // what the write has to survive.
-        return Effect { send in
-            lockoutWriter.flush()
-            try await lifted?(send)
+        guard let persister, after != before else { return lifted }
+        persister.stage(after)
+        let persist = Effect<RootAction> { _ in
+            await persister.flush()
         }
+        return .merge(persist, lifted)
     }
 
     /// Flushes any pending lockout persistence to the configured key-value store.
     public func flush() async {
-        let writer = self.lockoutWriter
-        await Task.detached {
-            writer?.flush()
-        }.value
+        await persister?.flush()
     }
 
     private func reduceLocal(
@@ -110,8 +104,10 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
             if state.passedReasons.contains(reason) {
                 return Effect { send in await send(.answerAccepted(reason: reason)) }
             }
-            state.pendingReason = reason
-            state.challenge = challengeSource.generate()
+            if state.pendingReason != reason || state.challenge == nil {
+                state.pendingReason = reason
+                state.challenge = challengeSource.generate()
+            }
             // A cooldown may have nothing counting it down: hydrated from a
             // previous launch, or its effect cancelled with the scene. Re-arm
             // it, so a host that disables Submit until `.cooldownExpired`
@@ -124,8 +120,14 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
             state.challenge = nil
 
         case .regenerateChallenge:
-            guard state.pendingReason != nil else { return nil }
-            state.challenge = challengeSource.generate()
+            guard state.pendingReason != nil, state.cooldownUntil == nil else { return nil }
+            let previous = state.challenge
+            var next = challengeSource.generate()
+            for _ in 0..<8 {
+                guard next == previous else { break }
+                next = challengeSource.generate()
+            }
+            state.challenge = next
 
         case .submitAnswer(let answer):
             if let deadline = cooldownDeadline(&state) {
@@ -133,6 +135,7 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
                 // so the limit can't be raced. `.cooldownExpired` clears it.
                 guard ContinuousClock.now >= deadline else { return nil }
                 state.cooldownUntil = nil
+                cooldownClock.clear()
             }
             guard let challenge = state.challenge, let reason = state.pendingReason else { return nil }
             if answer == challenge.expected {
@@ -149,10 +152,12 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
             state.challenge = challengeSource.generate()
             var deadline: ContinuousClock.Instant?
             if state.attempts >= attemptLimit {
-                let until = now().addingTimeInterval(cooldownInterval)
                 state.attempts = 0
-                state.cooldownUntil = until
-                deadline = cooldownClock.pin(until, remaining: cooldown)
+                if cooldown > .zero {
+                    let until = now().addingTimeInterval(cooldown.timeInterval)
+                    state.cooldownUntil = until
+                    deadline = cooldownClock.pin(until, remaining: cooldown)
+                }
             }
             let expiryEffect = deadline.map { expiry(at: $0) }
             return Effect { send in
@@ -174,6 +179,7 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
                 return expiry(at: deadline)
             }
             state.cooldownUntil = nil
+            cooldownClock.clear()
             if state.pendingReason != nil { state.challenge = challengeSource.generate() }
         }
         return nil
@@ -194,9 +200,10 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
         let now = self.now()
         guard until > now else {
             state.cooldownUntil = nil
+            cooldownClock.clear()
             return nil
         }
-        let latest = now.addingTimeInterval(cooldownInterval)
+        let latest = now.addingTimeInterval(cooldown.timeInterval)
         if until > latest {
             until = latest
             state.cooldownUntil = latest
@@ -218,11 +225,6 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
             await send(.cooldownExpired)
         }
     }
-
-    private var cooldownInterval: TimeInterval {
-        TimeInterval(cooldown.components.seconds)
-            + TimeInterval(cooldown.components.attoseconds) * 1e-18
-    }
 }
 
 /// Pins a cooldown's wall-clock deadline to the monotonic clock.
@@ -241,10 +243,14 @@ private final class CooldownClock {
     }
 
     func pin(_ until: Date, remaining: Duration) -> ContinuousClock.Instant {
-        let clamped = min(max(.zero, remaining), .seconds(Int64.max / 2))
+        let clamped = min(max(.zero, remaining), .seconds(31_536_000))
         let deadline = ContinuousClock.now.advanced(by: clamped)
         pinned = (until, deadline)
         return deadline
+    }
+
+    func clear() {
+        pinned = nil
     }
 }
 
@@ -253,26 +259,23 @@ private final class CooldownClock {
 /// Each change is written by its own effect, and the store runs effects
 /// concurrently, so two writes can land in either order: a slow Keychain
 /// write of "one wrong answer" landing after "cooldown until T" would leave a
-/// relaunch with no cooldown. So the reducer stages the value synchronously,
-/// in dispatch order, and every flush writes whatever is newest *when it
-/// holds the lock*. The last write to land is then always the newest value.
-private final class LockoutWriter: Sendable {
+/// relaunch with no cooldown. Staging stays synchronous in dispatch order via
+/// `Mutex`, and actor-serialized flushes always write whatever is newest when
+/// the persistence turn runs.
+private actor LockoutPersister {
     private let store: any KeyValueStore
     private let latest = Mutex<ParentalGateLockout?>(nil)
-    private let writing = Mutex(())
 
     init(_ store: any KeyValueStore) {
         self.store = store
     }
 
-    func stage(_ lockout: ParentalGateLockout) {
+    nonisolated func stage(_ lockout: ParentalGateLockout) {
         latest.withLock { $0 = lockout }
     }
 
     func flush() {
-        writing.withLock { _ in
-            guard let lockout = latest.withLock({ $0 }) else { return }
-            _ = store.setValue(lockout, for: .parentalGateLockout)
-        }
+        guard let lockout = latest.withLock({ $0 }) else { return }
+        _ = store.setValue(lockout, for: .parentalGateLockout)
     }
 }

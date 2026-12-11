@@ -52,7 +52,7 @@ The three wiring closures follow the standard domain-plugin shape described in <
 
 ### ParentalGateState
 
-The state slice the plugin owns.
+The state slice the plugin owns (`isPresented` and `isInCooldown` are available on both `ParentalGateState` and `ParentalGateStateObserver`).
 
 ```swift
 public struct ParentalGateState: Sendable, Equatable {
@@ -61,6 +61,9 @@ public struct ParentalGateState: Sendable, Equatable {
     public var attempts: Int
     public var passedReasons: Set<String>
     public var cooldownUntil: Date?
+
+    public var isPresented: Bool { pendingReason != nil }
+    public var isInCooldown: Bool { cooldownUntil != nil }
 
     public init(
         pendingReason: String? = nil,
@@ -71,20 +74,21 @@ public struct ParentalGateState: Sendable, Equatable {
     )
 
     public static func hydrated(from store: any KeyValueStore) -> ParentalGateState
+    public static func hydrated(from store: any KeyValueStore, now: Date) -> ParentalGateState
 }
 ```
 
-- `pendingReason` — non-`nil` while a challenge is active. Drives sheet presentation.
+- `pendingReason` — non-`nil` while a challenge is active (`isPresented` is `pendingReason != nil`).
 - `challenge` — the currently-presented arithmetic problem.
 - `attempts` — count of incorrect submissions since the last success or cooldown; preserved when reopening the gate.
 - `passedReasons` — reasons already cleared this session (see action semantics below).
-- `cooldownUntil` — while non-`nil`, every answer is refused. Survives `.dismiss` and `.request`. Disable the submit control and show a countdown to it.
-- `hydrated(from:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, and nothing else.
+- `cooldownUntil` — while non-`nil` (`isInCooldown`), every answer is refused. Survives `.dismiss` and `.request`. Disable the submit control and show a countdown to it.
+- `hydrated(from:)` / `hydrated(from:now:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, and nothing else. `hydrated(from:)` preserves an elapsed persisted deadline so `.request` transitions cleanly; `hydrated(from:now:)` clears an already-elapsed `cooldownUntil` immediately.
 
 ### ParentalGateAction
 
 ```swift
-public enum ParentalGateAction: Sendable {
+public enum ParentalGateAction: Sendable, Equatable {
     case request(reason: String)
     case dismiss
     case regenerateChallenge
@@ -105,6 +109,7 @@ public struct MathChallenge: Sendable, Equatable {
 
     public init(left: Int, right: Int, op: Op)
 
+    public var prompt: String
     public var expected: Int
 
     public enum Op: String, Sendable, CaseIterable {
@@ -115,7 +120,7 @@ public struct MathChallenge: Sendable, Equatable {
 }
 ```
 
-`expected` computes the correct answer from `left`, `right`, and `op`. `Op.symbol` returns a display-friendly Unicode glyph (minus sign U+2212, multiplication sign U+00D7).
+`prompt` formats `"\(left) \(op.symbol) \(right)"`, and `expected` computes the correct answer. `Op.symbol` returns a display-friendly Unicode glyph (minus sign U+2212, multiplication sign U+00D7).
 
 ### ParentalChallengeSource
 
@@ -132,17 +137,37 @@ public struct ParentalChallengeSource: Sendable {
 }
 ```
 
-- `ParentalChallengeSource.standard` — random, age-appropriate challenges. Plus adds two operands in 10–20. Minus subtracts a right operand in 1 to one less than the left from a left operand in 20–40, so the answer is always positive. Times multiplies two operands in 3–9.
+- `ParentalChallengeSource.standard` — random, age-appropriate challenges. Plus adds two operands in 10–20. Minus subtracts a right operand in `5...(left - 5)` from a left operand in 20–40, so the answer is always positive and non-trivial. Times multiplies two operands in 3–9.
 - `ParentalChallengeSource.fixed(_:)` — always returns the supplied challenge. Use this in tests.
 
 ## Action semantics
 
 Each `ParentalGateAction` case mutates the state slice as follows:
 
-- **`.request(reason:)`** — If `passedReasons` already contains `reason`, the plugin returns an effect that immediately dispatches `.answerAccepted(reason:)` and leaves `pendingReason` unchanged. Otherwise, it sets `pendingReason`, generates a fresh `challenge`, and preserves the attempt count. During a cooldown it also re-arms the timer that dispatches `.cooldownExpired`.
+- **`.request(reason:)`** — If `passedReasons` already contains `reason`, the plugin returns an effect that immediately dispatches `.answerAccepted(reason:)` and leaves `pendingReason` unchanged. Otherwise, it sets `pendingReason`, generates a fresh `challenge` (or keeps the existing active challenge if a duplicate `.request` arrives for the same `pendingReason`), and preserves the attempt count. During a cooldown it also re-arms the timer that dispatches `.cooldownExpired`.
 - **`.dismiss`** — Clears `pendingReason` and `challenge`. Preserves attempts, cooldown, and `passedReasons`.
-- **`.regenerateChallenge`** — Replaces `challenge` with a freshly generated one. Useful for a "new question" button.
-- **`.submitAnswer(Int)`** — Validates against `challenge.expected` synchronously. A correct answer grants the pending reason and clears the challenge and attempts. A wrong answer increments attempts, generates a new challenge, and starts a cooldown at the limit. The returned effect dispatches the corresponding notification. No-op during cooldown or when no challenge is pending.
+- **`.regenerateChallenge`** — Replaces `challenge` with a freshly generated distinct one (retrying up to 8 times) while a prompt is active and not in cooldown; ignored during cooldown.
+- **`.submitAnswer(Int)`** — Validates against `challenge.expected` synchronously. A correct answer grants the pending reason and clears the challenge and attempts. A wrong answer increments attempts, generates a new challenge, and (when `cooldown > .zero`) starts a cooldown at the limit (when `cooldown == .zero`, `attempts` resets without setting `cooldownUntil`). The returned effect dispatches the corresponding notification. No-op during cooldown or when no challenge is pending.
+
+## SwiftUI modifier
+
+`SwiduxParentalGate` includes a ready-made cross-platform sheet modifier bound to `ParentalGateStateObserver.isPresented` (`@Environment`-friendly overloads for `Store` or observed slice, plus custom-content overloads):
+
+```swift
+// Built-in sheet (challenge prompt, cooldown countdown, Regenerate/Cancel/Submit):
+RootContent()
+    .parentalGate(store: store, state: \.parentalGate, action: AppAction.parentalGate)
+
+// Observed-slice overload:
+RootContent()
+    .parentalGate(state: store.parentalGate) { store.send(.parentalGate($0)) }
+
+// Custom sheet content:
+RootContent()
+    .parentalGate(store: store, state: \.parentalGate, action: AppAction.parentalGate) {
+        CustomGateSheet()
+    }
+```
 - **`.answerAccepted(reason:)`** — Notifies the host of an already-granted reason; does not mutate gate state.
 - **`.answerRejected`** — Notifies the host of an already-counted wrong answer; does not mutate gate state.
 - **`.cooldownExpired`** — Clears the cooldown and issues a fresh challenge if the deadline has elapsed. Early (a stale timer from an earlier cooldown), it re-arms for the time remaining instead, so it cannot clear a newer cooldown and cannot be lost.
