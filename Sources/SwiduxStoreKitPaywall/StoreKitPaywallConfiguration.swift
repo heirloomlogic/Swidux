@@ -5,6 +5,7 @@
 
 import Foundation
 import Swidux
+import os
 
 extension KVKey where Value == Date {
     /// Persisted timestamp marking the start of an app-level StoreKit free
@@ -12,6 +13,12 @@ extension KVKey where Value == Date {
     /// fallback.
     public static let storeKitTrialStartDate = KVKey<Date>(
         "swidux.storekit.trialStartDate.v1"
+    )
+
+    /// High-water wall-clock timestamp recorded alongside StoreKit app-level
+    /// trials so rolling the device clock backward cannot re-open a trial.
+    public static let storeKitTrialLastSeenDate = KVKey<Date>(
+        "swidux.storekit.trialLastSeenDate.v1"
     )
 }
 
@@ -128,25 +135,25 @@ public struct Trial: StoreKitPaywallRule, Sendable {
         self.clockSkewTolerance = clockSkewTolerance < .zero ? .zero : clockSkewTolerance
     }
 
-    /// Creates a trial lasting `count` days (24-hour periods).
+    /// Creates a trial lasting `count` days (24-hour periods), clamped to `[0, 36_500]`.
     ///
     /// - Parameters:
     ///   - count: Number of days (non-positive values clamp to zero).
     ///   - anchor: Where the trial start date is anchored.
     /// - Returns: A configured ``Trial`` rule.
     public static func days(_ count: Int, anchor: TrialAnchor = .appTransaction()) -> Trial {
-        let clamped = max(0, count)
+        let clamped = min(max(0, count), 36_500)
         return Trial(duration: .seconds(Int64(clamped) * 86_400), anchor: anchor)
     }
 
-    /// Creates a trial lasting `count` weeks (7-day periods).
+    /// Creates a trial lasting `count` weeks (7-day periods), clamped to `[0, 5_200]`.
     ///
     /// - Parameters:
     ///   - count: Number of weeks (non-positive values clamp to zero).
     ///   - anchor: Where the trial start date is anchored.
     /// - Returns: A configured ``Trial`` rule.
     public static func weeks(_ count: Int, anchor: TrialAnchor = .appTransaction()) -> Trial {
-        let clamped = max(0, count)
+        let clamped = min(max(0, count), 5_200)
         return Trial(duration: .seconds(Int64(clamped) * 7 * 86_400), anchor: anchor)
     }
 
@@ -181,19 +188,13 @@ public struct Trial: StoreKitPaywallRule, Sendable {
     }
 
     var durationInterval: TimeInterval {
-        Self.interval(of: duration)
+        let interval = duration.timeInterval
+        return interval.isFinite ? max(0, interval) : 0
     }
 
     var clockSkewToleranceInterval: TimeInterval {
-        Self.interval(of: clockSkewTolerance)
-    }
-
-    private static func interval(of duration: Duration) -> TimeInterval {
-        max(
-            0,
-            TimeInterval(duration.components.seconds)
-                + TimeInterval(duration.components.attoseconds) * 1e-18
-        )
+        let interval = clockSkewTolerance.timeInterval
+        return interval.isFinite ? max(0, interval) : 0
     }
 }
 
@@ -216,6 +217,19 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Sendable {
     ///   numerically by dot-separated components.
     public init(beforeAppVersion: String) {
         self.beforeAppVersion = beforeAppVersion
+    }
+
+    /// Creates a grandfathering rule with platform-specific version cutoffs.
+    ///
+    /// - Parameters:
+    ///   - iOSBuildBefore: Exclusive iOS build-number cutoff (`CFBundleVersion`).
+    ///   - macOSVersionBefore: Exclusive macOS marketing-version cutoff (`CFBundleShortVersionString`).
+    public init(iOSBuildBefore: String, macOSVersionBefore: String) {
+        #if os(macOS)
+        self.beforeAppVersion = macOSVersionBefore
+        #else
+        self.beforeAppVersion = iOSBuildBefore
+        #endif
     }
 }
 
@@ -281,6 +295,17 @@ public enum StoreKitPaywallConfigurationBuilder {
     ) -> [any StoreKitPaywallRule] {
         components.flatMap { $0 }
     }
+
+    /// Supports availability-gated rules (such as `if #available(...)`) inside the
+    /// configuration builder.
+    ///
+    /// - Parameter component: Rules produced by the availability branch.
+    /// - Returns: The branch's rules.
+    public static func buildLimitedAvailability(
+        _ component: [any StoreKitPaywallRule]
+    ) -> [any StoreKitPaywallRule] {
+        component
+    }
 }
 
 /// Declarative configuration for ``StoreKitPaywallService``.
@@ -336,6 +361,14 @@ public struct StoreKitPaywallConfiguration: Sendable {
         self.lifetimeProductIDs = lifetimeProductIDs
         self.trial = trial
         self.grandfatherBeforeAppVersion = grandfatherBeforeAppVersion
+        #if DEBUG
+        Self.validateInDebug(
+            subscriptionProductIDs: subscriptionProductIDs,
+            lifetimeProductIDs: lifetimeProductIDs,
+            trial: trial,
+            grandfatherBeforeAppVersion: grandfatherBeforeAppVersion
+        )
+        #endif
     }
 
     /// Creates a configuration using the declarative DSL.
@@ -365,11 +398,43 @@ public struct StoreKitPaywallConfiguration: Sendable {
             }
         }
 
-        self.subscriptionProductIDs = subscriptions
-        self.lifetimeProductIDs = lifetimes
-        self.trial = trial
-        self.grandfatherBeforeAppVersion = grandfather
+        self.init(
+            subscriptionProductIDs: subscriptions,
+            lifetimeProductIDs: lifetimes,
+            trial: trial,
+            grandfatherBeforeAppVersion: grandfather
+        )
     }
+
+    #if DEBUG
+    private static func validateInDebug(
+        subscriptionProductIDs: Set<String>,
+        lifetimeProductIDs: Set<String>,
+        trial: Trial?,
+        grandfatherBeforeAppVersion: String?
+    ) {
+        let logger = Logger(subsystem: "Swidux", category: "StoreKitPaywall")
+        let overlap = subscriptionProductIDs.intersection(lifetimeProductIDs)
+        if !overlap.isEmpty {
+            let ids = overlap.sorted().joined(separator: ", ")
+            logger.warning(
+                """
+                StoreKitPaywallConfiguration registered product IDs as both Subscription \
+                and Lifetime: \(ids, privacy: .public)
+                """
+            )
+        }
+        if subscriptionProductIDs.isEmpty
+            && lifetimeProductIDs.isEmpty
+            && trial == nil
+            && grandfatherBeforeAppVersion == nil
+        {
+            logger.warning(
+                "StoreKitPaywallConfiguration has no products, trial, or grandfathering configured."
+            )
+        }
+    }
+    #endif
 
     /// Preset for a one-time lifetime unlock with an optional app-level free
     /// trial and optional grandfathering cutoff.

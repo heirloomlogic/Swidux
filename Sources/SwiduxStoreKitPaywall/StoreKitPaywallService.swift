@@ -8,6 +8,29 @@ import Swidux
 import SwiduxPaywall
 import os
 
+enum TrialDateLookupResult: Sendable, Equatable {
+    case found(Date)
+    case missing
+    case unreadable
+}
+
+protocol TrialDateLookupStore: KeyValueStore {
+    func lookupTrialDate(_ key: KVKey<Date>) -> TrialDateLookupResult
+}
+
+extension KeychainKeyValueStore: TrialDateLookupStore {
+    func lookupTrialDate(_ key: KVKey<Date>) -> TrialDateLookupResult {
+        switch lookup(key) {
+        case .found(let date):
+            .found(date)
+        case .missing, .undecodable:
+            .missing
+        case .unreadable:
+            .unreadable
+        }
+    }
+}
+
 /// Native StoreKit 2 ``/SwiduxPaywall/PaywallService`` with zero third-party
 /// dependencies and zero bundled UI.
 ///
@@ -47,8 +70,13 @@ public actor StoreKitPaywallService: PaywallService {
 
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
     private var updatesTask: Task<Void, Never>?
+    private var explicitlyListening = false
     private var trialExpiryTask: Task<Void, Never>?
+    private var scheduledTrialExpiryDate: Date?
     private var lastBroadcast: EntitlementSnapshot?
+    private var evaluationGeneration: UInt64 = 0
+    private var committedGeneration: UInt64 = 0
+    private var highestObservedClock: Date?
     private var cachedAppTransaction: StoreKitAppTransactionInfo?
 
     /// Creates a StoreKit 2 paywall service with an explicit configuration.
@@ -81,7 +109,7 @@ public actor StoreKitPaywallService: PaywallService {
     public init(
         subsystem: String = "Swidux",
         category: String = "StoreKitPaywall",
-        @StoreKitPaywallConfigurationBuilder configuration: () -> [any StoreKitPaywallRule]
+        @StoreKitPaywallConfigurationBuilder configuration: @Sendable () -> [any StoreKitPaywallRule]
     ) {
         self.init(
             configuration: StoreKitPaywallConfiguration(configuration),
@@ -96,7 +124,9 @@ public actor StoreKitPaywallService: PaywallService {
         configuration: StoreKitPaywallConfiguration,
         backend: any StoreKitBackend,
         now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await ContinuousClock().sleep(for: $0)
+        },
         subsystem: String = "Swidux",
         category: String = "StoreKitPaywall"
     ) {
@@ -115,6 +145,14 @@ public actor StoreKitPaywallService: PaywallService {
         }
     }
 
+    /// Starts listening to `Transaction.updates` eagerly, even before any
+    /// ``customerInfoStream()`` subscriber attaches, and keeps the listener
+    /// active even if all stream subscribers later disconnect.
+    public func startListening() {
+        explicitlyListening = true
+        ensureTransactionListenerStarted()
+    }
+
     // MARK: - PaywallService
 
     /// Evaluates current StoreKit entitlements, grandfathering, and free-trial
@@ -123,13 +161,18 @@ public actor StoreKitPaywallService: PaywallService {
     /// - Returns: The live ``/SwiduxPaywall/EntitlementSnapshot``.
     public func customerInfo() async throws -> EntitlementSnapshot {
         try Task.checkCancellation()
+        let generation = beginEvaluation()
         let snapshot = await evaluateSnapshot()
-        if lastBroadcast != nil, snapshot != lastBroadcast {
-            broadcast(snapshot)
-        } else {
-            scheduleTrialExpiryIfNeeded(for: snapshot)
+        if generation >= committedGeneration {
+            committedGeneration = generation
+            if lastBroadcast != nil, snapshot != lastBroadcast {
+                broadcast(snapshot)
+            } else {
+                scheduleTrialExpiryIfNeeded(for: snapshot)
+            }
+            return snapshot
         }
-        return snapshot
+        return lastBroadcast ?? snapshot
     }
 
     /// Long-lived multicast stream that emits the current entitlement snapshot
@@ -161,9 +204,18 @@ public actor StoreKitPaywallService: PaywallService {
         try await backend.sync()
         try Task.checkCancellation()
         cachedAppTransaction = nil
+        let generation = beginEvaluation()
         let snapshot = await evaluateSnapshot()
-        broadcast(snapshot)
-        return snapshot
+        if generation >= committedGeneration {
+            committedGeneration = generation
+            if lastBroadcast == nil || snapshot != lastBroadcast {
+                broadcast(snapshot)
+            } else {
+                scheduleTrialExpiryIfNeeded(for: snapshot)
+            }
+            return snapshot
+        }
+        return lastBroadcast ?? snapshot
     }
 
     // MARK: - Products & Purchases (Zero UI)
@@ -191,8 +243,10 @@ public actor StoreKitPaywallService: PaywallService {
                 description: item.description,
                 displayPrice: item.displayPrice,
                 price: item.price,
+                currencyCode: item.currencyCode,
                 kind: kind,
-                subscriptionPeriod: item.subscriptionPeriod
+                subscriptionPeriod: item.subscriptionPeriod,
+                introductoryOffer: item.introductoryOffer
             )
         }
         .sorted { lhs, rhs in
@@ -226,8 +280,10 @@ public actor StoreKitPaywallService: PaywallService {
             description: item.description,
             displayPrice: item.displayPrice,
             price: item.price,
+            currencyCode: item.currencyCode,
             kind: kind,
-            subscriptionPeriod: item.subscriptionPeriod
+            subscriptionPeriod: item.subscriptionPeriod,
+            introductoryOffer: item.introductoryOffer
         )
     }
 
@@ -260,9 +316,14 @@ public actor StoreKitPaywallService: PaywallService {
                 )
             }
             await transaction.finish()
+            let generation = beginEvaluation()
             let snapshot = await evaluateSnapshot(including: transaction)
-            broadcast(snapshot)
-            return .purchased(snapshot)
+            if generation >= committedGeneration {
+                committedGeneration = generation
+                broadcast(snapshot)
+                return .purchased(snapshot)
+            }
+            return .purchased(lastBroadcast ?? snapshot)
         case .pending:
             return .pending
         case .userCancelled:
@@ -292,11 +353,19 @@ public actor StoreKitPaywallService: PaywallService {
         guard !Task.isCancelled else { return }
         continuations[id] = continuation
         ensureTransactionListenerStarted()
+        let generation = beginEvaluation()
         let snapshot = await evaluateSnapshot()
         guard !Task.isCancelled, continuations[id] != nil else { return }
-        lastBroadcast = snapshot
-        continuation.yield(snapshot)
-        scheduleTrialExpiryIfNeeded(for: snapshot)
+        if generation >= committedGeneration {
+            committedGeneration = generation
+            lastBroadcast = snapshot
+            continuation.yield(snapshot)
+            scheduleTrialExpiryIfNeeded(for: snapshot)
+        } else {
+            let current = lastBroadcast ?? snapshot
+            continuation.yield(current)
+            scheduleTrialExpiryIfNeeded(for: current)
+        }
     }
 
     private func removeContinuation(_ id: UUID) {
@@ -304,8 +373,11 @@ public actor StoreKitPaywallService: PaywallService {
         if continuations.isEmpty {
             trialExpiryTask?.cancel()
             trialExpiryTask = nil
-            updatesTask?.cancel()
-            updatesTask = nil
+            scheduledTrialExpiryDate = nil
+            if !explicitlyListening {
+                updatesTask?.cancel()
+                updatesTask = nil
+            }
         }
     }
 
@@ -333,7 +405,10 @@ public actor StoreKitPaywallService: PaywallService {
         // Finish verified transactions for configured products — including
         // revocations — so StoreKit stops redelivering them on every launch.
         await transaction.finish()
+        let generation = beginEvaluation()
         let snapshot = await evaluateSnapshot()
+        guard generation >= committedGeneration else { return }
+        committedGeneration = generation
         if snapshot != lastBroadcast {
             broadcast(snapshot)
         } else {
@@ -350,14 +425,22 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     private func scheduleTrialExpiryIfNeeded(for snapshot: EntitlementSnapshot) {
-        trialExpiryTask?.cancel()
-        trialExpiryTask = nil
-
         guard !continuations.isEmpty,
             case .active(_, let expiresAt) = snapshot.trial
         else {
+            trialExpiryTask?.cancel()
+            trialExpiryTask = nil
+            scheduledTrialExpiryDate = nil
             return
         }
+
+        if scheduledTrialExpiryDate == expiresAt, trialExpiryTask != nil {
+            return
+        }
+
+        trialExpiryTask?.cancel()
+        trialExpiryTask = nil
+        scheduledTrialExpiryDate = expiresAt
 
         let now = self.now
         let sleep = self.sleep
@@ -382,13 +465,23 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     private func refreshAfterTrialExpiry() async {
+        trialExpiryTask = nil
+        scheduledTrialExpiryDate = nil
         guard !continuations.isEmpty else { return }
+        let generation = beginEvaluation()
         let snapshot = await evaluateSnapshot()
+        guard generation >= committedGeneration else { return }
+        committedGeneration = generation
         if snapshot != lastBroadcast {
             broadcast(snapshot)
         } else {
             scheduleTrialExpiryIfNeeded(for: snapshot)
         }
+    }
+
+    private func beginEvaluation() -> UInt64 {
+        evaluationGeneration += 1
+        return evaluationGeneration
     }
 
     // MARK: - Entitlement & Trial evaluation
@@ -434,8 +527,15 @@ public actor StoreKitPaywallService: PaywallService {
             }
         }
 
+        if !isPro, !configuration.subscriptionProductIDs.isEmpty {
+            if await backend.isInBillingGracePeriod(for: configuration.subscriptionProductIDs) {
+                isPro = true
+            }
+        }
+
         if !hasPermanentLicense, let cutoff = configuration.grandfatherBeforeAppVersion {
             if let appTx = await resolvedAppTransaction(),
+                appTx.environment == .production,
                 StoreKitAppVersion.isEarlier(appTx.originalAppVersion, than: cutoff)
             {
                 hasPermanentLicense = true
@@ -494,6 +594,45 @@ public actor StoreKitPaywallService: PaywallService {
         if currentTime < startedAt.addingTimeInterval(-trialConfig.clockSkewToleranceInterval) {
             return .expired(endedAt: expiresAt)
         }
+
+        let anchorStore: (any KeyValueStore)? =
+            switch trialConfig.anchor {
+            case .appTransaction(let fallbackStore):
+                fallbackStore
+            case .keyValueStore(let store):
+                store
+            }
+
+        var highWater = highestObservedClock
+        if let anchorStore {
+            switch readDate(.storeKitTrialLastSeenDate, from: anchorStore) {
+            case .found(let persistedLastSeen):
+                highWater = highWater.map { max($0, persistedLastSeen) } ?? persistedLastSeen
+            case .missing, .unreadable:
+                break
+            }
+        }
+
+        if let highWater,
+            currentTime < highWater.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+        {
+            return .expired(endedAt: expiresAt)
+        }
+
+        highestObservedClock = highWater.map { max($0, currentTime) } ?? currentTime
+        if let anchorStore {
+            switch readDate(.storeKitTrialLastSeenDate, from: anchorStore) {
+            case .found(let persistedLastSeen):
+                if currentTime > persistedLastSeen {
+                    _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
+                }
+            case .missing:
+                _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
+            case .unreadable:
+                break
+            }
+        }
+
         if currentTime >= expiresAt {
             return .expired(endedAt: expiresAt)
         }
@@ -505,28 +644,50 @@ public actor StoreKitPaywallService: PaywallService {
     /// Store Review receipts.
     static let sandboxPlaceholderPurchaseDate = Date(timeIntervalSince1970: 1_375_340_400)
 
+    private func readDate(_ key: KVKey<Date>, from store: any KeyValueStore) -> TrialDateLookupResult {
+        if let lookupStore = store as? any TrialDateLookupStore {
+            return lookupStore.lookupTrialDate(key)
+        }
+        if let date = store.value(key) {
+            return .found(date)
+        }
+        return .missing
+    }
+
     private func resolveTrialStartDate(using trial: Trial, now currentTime: Date) async -> Date? {
         switch trial.anchor {
         case .appTransaction(let fallbackStore):
             let appTx = await resolvedAppTransaction()
-            // In Apple's Sandbox environment (TestFlight and App Store Review),
-            // `AppTransaction.originalPurchaseDate` is always August 1, 2013
-            // rather than the real install date. Ignore it for trial anchoring
-            // so testers and reviewers receive a real trial anchored to
-            // `fallbackStore`, while Production continues using the Apple-signed
-            // receipt timestamp.
+            // In Apple's Sandbox and Xcode testing environments,
+            // `AppTransaction.originalPurchaseDate` is hardcoded to August 1,
+            // 2013 rather than the real install date. Ignore it for trial
+            // anchoring so testers and reviewers receive a real trial anchored
+            // to `fallbackStore`, while Production continues using the
+            // Apple-signed receipt timestamp.
             let appTxDate: Date? =
-                if let appTx, !appTx.isSandbox {
+                if let appTx, appTx.environment == .production {
                     appTx.originalPurchaseDate
                 } else {
                     nil
                 }
             if let fallbackStore {
-                let storedDate = fallbackStore.value(.storeKitTrialStartDate)
+                let storedDate: Date?
+                switch readDate(.storeKitTrialStartDate, from: fallbackStore) {
+                case .found(let date):
+                    storedDate = date
+                case .missing:
+                    storedDate = nil
+                case .unreadable:
+                    logger.warning(
+                        "Unable to read fallback trial start date from Keychain; trial inactive until readable."
+                    )
+                    return nil
+                }
                 let usableStoredDate: Date? =
                     if let storedDate,
                         storedDate == Self.sandboxPlaceholderPurchaseDate
-                            || (appTx?.isSandbox == true && storedDate == appTx?.originalPurchaseDate)
+                            || (appTx?.environment != .production
+                                && storedDate == appTx?.originalPurchaseDate)
                     {
                         nil
                     } else {
@@ -543,9 +704,9 @@ public actor StoreKitPaywallService: PaywallService {
                     return usableStoredDate
                 }
                 // AppTransaction unavailable (e.g. unsigned dev build) or
-                // sandboxed (TestFlight / App Review); record first-seen launch
-                // timestamp in the fallback store. Fail closed if the store
-                // rejects the write (e.g. locked keychain).
+                // non-production (TestFlight / App Review / Xcode); record
+                // first-seen launch timestamp in the fallback store. Fail closed
+                // if the store rejects the write (e.g. locked keychain).
                 guard fallbackStore.setValue(currentTime, for: .storeKitTrialStartDate) else {
                     logger.warning(
                         "Unable to persist fallback trial start date; trial inactive until store is writable."
@@ -559,13 +720,21 @@ public actor StoreKitPaywallService: PaywallService {
                 return appTxDate
             }
             logger.warning(
-                "AppTransaction.shared unavailable or sandboxed and no fallbackStore configured; trial fails closed to .none."
+                "AppTransaction.shared unavailable or non-production and no fallbackStore configured; trial fails closed to .none."
             )
             return nil
 
         case .keyValueStore(let store):
-            if let storedDate = store.value(.storeKitTrialStartDate) {
+            switch readDate(.storeKitTrialStartDate, from: store) {
+            case .found(let storedDate):
                 return storedDate
+            case .missing:
+                break
+            case .unreadable:
+                logger.warning(
+                    "Unable to read trial start date from Keychain; trial inactive until readable."
+                )
+                return nil
             }
             guard store.setValue(currentTime, for: .storeKitTrialStartDate) else {
                 logger.warning(

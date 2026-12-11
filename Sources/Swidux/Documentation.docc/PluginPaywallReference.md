@@ -121,12 +121,14 @@ public struct PaywallState: Sendable, Equatable {
         isObservingCustomerInfo: Bool = false
     )
 
-    public var isPaid: Bool { isPro || hasPermanentLicense }
+    public var isPaid: Bool { hasPermanentLicense || (isPro && !trial.isActive) }
     public var isGateSatisfied: Bool { isPaid || trial.isActive }
 }
 ```
 
-`isGateSatisfied` is the single read your feature code should consult before running gated work. It is `true` when the user holds an active pro subscription, a permanent license, or an active free trial. `isPaid` distinguishes a paid unlock from an active unpaid trial so views can display trial-countdown banners.
+`isGateSatisfied` is the single read your feature code should consult before running gated work. It is `true` when the user holds a paid subscription, a permanent license, or an active free trial. `isPaid` is `true` only once the user has paid for access beyond any active free trial (for instance, excluding active StoreKit subscription introductory trials), so views can display trial-countdown banners.
+
+`SwiduxPaywall` also ships SwiftUI `.paywallSheet(store:state:action:content:)`, `.paywallSheet(store:action:content:)`, and `.paywallSheet(state:onAction:content:)` helpers wired to `PaywallStateObserver.isPresented` and `.dismiss`.
 
 ### `TrialStatus`
 
@@ -139,6 +141,7 @@ public enum TrialStatus: Sendable, Equatable, Codable {
     case expired(endedAt: Date)
 
     public var isActive: Bool
+    public func isActive(at now: Date) -> Bool
     public var isExpired: Bool
     public var startedAt: Date?
     public var expiresAt: Date?
@@ -282,7 +285,7 @@ let service = StoreKitPaywallService {
 }
 ```
 
-For custom paywall views, `StoreKitPaywallService` exposes `products() async throws -> [StoreKitProduct]`, `product(for:) async throws -> StoreKitProduct`, and `purchase(_:) async throws -> StoreKitPurchaseResult`. Active app-level trials automatically emit `.expired(endedAt:)` on `customerInfoStream()` when `expiresAt` passes while the app is open, and clear to `.none` once a lifetime unlock is purchased.
+For custom paywall views, `StoreKitPaywallService` exposes `products() async throws -> [StoreKitProduct]`, `product(for:) async throws -> StoreKitProduct`, and `purchase(_:) async throws -> StoreKitPurchaseResult`, plus `.storeKitPaywallService(_:)` for SwiftUI environment injection. Active app-level trials automatically emit `.expired(endedAt:)` on `customerInfoStream()` when `expiresAt` passes while the app is open, and clear to `.none` once a lifetime unlock is purchased. See <doc:PluginStoreKitPaywallReference> for the complete StoreKit 2 API reference.
 
 ### `SwiduxDevPaywallUI`
 
@@ -352,7 +355,7 @@ Sets `isPresented = false` and clears `requestedReason`. Returns an effect that 
 
 ### `observeCustomerInfo`
 
-Returns a long-lived effect that consumes `PaywallService.customerInfoStream()` and dispatches `.customerInfoUpdated` for every snapshot. Dispatch once on app launch (typically from a `.task` on the root view). The effect lives for the duration of the stream. Idempotent: `isObservingCustomerInfo` guards against double-subscription, so a re-dispatched `.task` (view identity change, scene reconnect) won't start a duplicate stream.
+Returns a long-lived effect keyed by `PaywallPlugin.observeEffectID` that consumes `PaywallService.customerInfoStream()` and dispatches `.customerInfoUpdated` for every snapshot. Dispatch once on app launch (typically from a `.task` on the root view). Idempotent: `isObservingCustomerInfo` guards against double-subscription, so a re-dispatched `.task` (view identity change, scene reconnect) won't start a duplicate stream.
 
 ### `refreshCustomerInfo`
 
@@ -397,4 +400,5 @@ A typical RevenueCat conformer holds a reference to the SDK and bridges its dele
 ## See Also
 
 - <doc:HowToAddAPaywall>
+- <doc:PluginStoreKitPaywallReference>
 - <doc:PluginArchitecture>

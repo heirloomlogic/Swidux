@@ -41,6 +41,7 @@ struct DevPaywallUITests {
             from: PaywallState(isPro: true, isPresented: true)
         )
 
+        #expect(observer.isPaid == true)
         #expect(observer.isGateSatisfied == true)
         _ = DevPaywallView(
             state: observer,
@@ -52,5 +53,22 @@ struct DevPaywallUITests {
             service: service,
             onAction: { _ in }
         )
+    }
+
+    @Test("DevPaywallView accepts trial and free snapshots via body construction")
+    func devPaywallAcceptsTrialAndFreeSnapshots() {
+        let service = SimulatedPaywallService()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let end = start.addingTimeInterval(7 * 86_400)
+        let trialState = PaywallState(
+            isPro: true,
+            trial: .active(startedAt: start, expiresAt: end),
+            requestedReason: "Export PDF"
+        )
+        #expect(trialState.isPaid == false)
+        #expect(trialState.isGateSatisfied == true)
+
+        _ = DevPaywallView(state: trialState, service: service, onAction: { _ in })
+        _ = DevPaywallView(state: PaywallState(), service: service, onAction: { _ in })
     }
 }

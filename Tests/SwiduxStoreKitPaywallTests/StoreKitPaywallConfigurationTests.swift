@@ -113,4 +113,36 @@ struct StoreKitPaywallConfigurationTests {
         #expect(StoreKitAppVersion.isEarlier("abc", than: "2.0") == false)
         #expect(StoreKitAppVersion.isEarlier("1..0", than: "2.0") == false)
     }
+
+    @Test("Trial.days and Trial.weeks clamp huge counts without overflowing Duration")
+    func massiveTrialValuesClampSafely() {
+        let maxDays = Trial.days(Int.max)
+        #expect(maxDays.duration == .seconds(Int64(36_500) * 86_400))
+
+        let maxWeeks = Trial.weeks(Int.max)
+        #expect(maxWeeks.duration == .seconds(Int64(5_200) * 7 * 86_400))
+    }
+
+    @Test("Grandfather platform initializer selects build on iOS and version on macOS")
+    func grandfatherPlatformInitializer() {
+        let rule = Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
+        #if os(macOS)
+        #expect(rule.beforeAppVersion == "2.0")
+        #else
+        #expect(rule.beforeAppVersion == "100")
+        #endif
+    }
+
+    @Test("configuration DSL supports #available blocks")
+    func builderSupportsAvailabilityChecks() {
+        let config = StoreKitPaywallConfiguration {
+            Lifetime("com.example.lifetime")
+            if #available(macOS 15, iOS 18, *) {
+                Subscription("com.example.monthly")
+            }
+        }
+
+        #expect(config.lifetimeProductIDs == ["com.example.lifetime"])
+        #expect(config.subscriptionProductIDs == ["com.example.monthly"])
+    }
 }

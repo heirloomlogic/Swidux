@@ -23,6 +23,16 @@ public enum TrialStatus: Sendable, Equatable, Codable {
         return false
     }
 
+    /// `true` when the trial is ``active(startedAt:expiresAt:)`` and `now` is
+    /// strictly before its expiration deadline.
+    ///
+    /// - Parameter now: Reference timestamp to evaluate against `expiresAt`.
+    /// - Returns: Whether the trial window is still active at `now`.
+    public func isActive(at now: Date) -> Bool {
+        guard case .active(_, let expiresAt) = self else { return false }
+        return now < expiresAt
+    }
+
     /// `true` when the trial is ``expired(endedAt:)``.
     public var isExpired: Bool {
         if case .expired = self { return true }
@@ -48,14 +58,16 @@ public enum TrialStatus: Sendable, Equatable, Codable {
         }
     }
 
-    /// Seconds remaining until an active trial expires, clamped to `0`, or
-    /// `nil` when the trial is not active.
+    /// Seconds remaining until an active trial expires, clamped to finite
+    /// non-negative seconds (`0` minimum), or `nil` when the trial is not active.
     ///
     /// - Parameter now: Reference time used to compute remaining duration.
-    /// - Returns: Non-negative seconds remaining, or `nil` if not active.
+    /// - Returns: Non-negative finite seconds remaining, or `nil` if not active.
     public func timeRemaining(from now: Date = Date()) -> TimeInterval? {
         guard case .active(_, let expiresAt) = self else { return nil }
-        return max(0, expiresAt.timeIntervalSince(now))
+        let interval = expiresAt.timeIntervalSince(now)
+        guard interval.isFinite else { return 0 }
+        return max(0, interval)
     }
 
     /// Whole days remaining in an active trial, rounded up so a partial final

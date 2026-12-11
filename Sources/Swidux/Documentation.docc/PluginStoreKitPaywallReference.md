@@ -1,0 +1,118 @@
+# SwiduxStoreKitPaywall Reference
+
+API reference for the `SwiduxStoreKitPaywall` library — native StoreKit 2 paywall service with zero third-party dependencies and zero bundled UI.
+
+## Overview
+
+`SwiduxStoreKitPaywall` is an opt-in adapter for `SwiduxPaywall` backed directly by StoreKit 2 (`Transaction`, `Product`, `AppTransaction`, and `AppStore.sync()`). Use it when you want native in-app purchases, auto-renewable subscriptions, lifetime unlocks with an app-level free trial, or version-based grandfathering without pulling in a third-party paywall SDK or any bundled views.
+
+Pair `StoreKitPaywallService` with `PaywallPlugin` and `ResilientPaywallService` (backed by ``KeychainKeyValueStore``). See <doc:HowToAddAPaywall> and <doc:PluginPaywallReference>.
+
+## Library target
+
+- Product: `SwiduxStoreKitPaywall`
+- Import: `import SwiduxStoreKitPaywall`
+
+Add `SwiduxStoreKitPaywall` alongside `Swidux` and `SwiduxPaywall` in `Package.swift`.
+
+## Types
+
+### `StoreKitPaywallService`
+
+`actor` conforming to `PaywallService`. Keeps transaction observation, trial-expiry timers, and entitlement evaluation serialized safely under Swift 6 strict concurrency.
+
+```swift
+public actor StoreKitPaywallService: PaywallService {
+    public let configuration: StoreKitPaywallConfiguration
+
+    public init(
+        configuration: StoreKitPaywallConfiguration,
+        subsystem: String = "Swidux",
+        category: String = "StoreKitPaywall"
+    )
+
+    public init(
+        subsystem: String = "Swidux",
+        category: String = "StoreKitPaywall",
+        @StoreKitPaywallConfigurationBuilder configuration: @Sendable () -> [any StoreKitPaywallRule]
+    )
+
+    public func startListening()
+    public func customerInfo() async throws -> EntitlementSnapshot
+    public nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot>
+    public func restorePurchases() async throws -> EntitlementSnapshot
+
+    public func products() async throws -> [StoreKitProduct]
+    public func product(for productID: String) async throws -> StoreKitProduct
+    public func purchase(_ productID: String) async throws -> StoreKitPurchaseResult
+    public func purchase(_ product: StoreKitProduct) async throws -> StoreKitPurchaseResult
+}
+```
+
+- **`startListening()`** — Starts observing `Transaction.updates` eagerly before any `customerInfoStream()` subscriber attaches, and keeps the listener alive across stream cancellations.
+- **`products()` / `product(for:)`** — Fetches App Store Connect metadata as lightweight `Sendable` `StoreKitProduct` values, sorted by ascending price then identifier.
+- **`purchase(_:)`** — Runs a StoreKit purchase for a configured product identifier. Verified purchases finish automatically, re-evaluate entitlements, broadcast the updated snapshot on `customerInfoStream()`, and return `.purchased(snapshot)`. Unverified JWS signatures are never finished and throw `StoreKitPaywallError.unverifiedTransaction(productID:reason:)`.
+- **Billing grace periods** — Active subscription billing grace periods are checked automatically and keep `isPro = true` until resolved.
+
+### `StoreKitPaywallConfiguration`
+
+Configuration presets and a `@resultBuilder` DSL (`StoreKitPaywallConfigurationBuilder`):
+
+```swift
+// Lifetime unlock + 14-day full-access trial + grandfathering
+let service = StoreKitPaywallService {
+    Lifetime("com.example.pro.lifetime")
+    Trial.days(14).anchored(.appTransaction(fallbackStore: keychain))
+    Grandfather(iOSBuildBefore: "42", macOSVersionBefore: "2.0")
+}
+
+// Or a preset one-liner:
+let preset = StoreKitPaywallService(
+    configuration: .subscriptions(
+        ["com.example.pro.monthly", "com.example.pro.annual"],
+        lifetimeProductIDs: ["com.example.pro.lifetime"],
+        trial: .weeks(2).anchored(.appTransaction(fallbackStore: keychain)),
+        grandfatherBeforeAppVersion: "2.0"
+    )
+)
+```
+
+In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier is registered as both `Subscription` and `Lifetime`, or if no products, trial, or grandfather rule are configured.
+
+### DSL rules
+
+- **`Subscription`** — `Subscription(_ first: String, _ rest: String...)` / `Subscription(_ productIDs:)` grants `isPro`.
+- **`Lifetime`** — `Lifetime(_ first: String, _ rest: String...)` / `Lifetime(_ productIDs:)` grants `hasPermanentLicense` and suppresses app-level trial banners.
+- **`Trial`** — Configures an app-level free trial window (`Trial.days(_:anchor:)`, `Trial.weeks(_:anchor:)`, `Trial.duration(_:anchor:)`, `.anchored(_:)`, `.clockSkewTolerance(_:)`). Non-positive counts clamp to `.zero`, day/week counts clamp to upper bounds (`36_500` days / `5_200` weeks), and active trials broadcast `.expired(endedAt:)` automatically if their deadline elapses while the app is running.
+- **`TrialAnchor`**:
+  - `.appTransaction(fallbackStore:)` — Anchors the trial start to Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when running in `.production`, without triggering an unprompted `AppTransaction.refresh()` sign-in sheet. In Sandbox/Xcode/TestFlight or when unavailable, uses `fallbackStore` (strongly prefer ``KeychainKeyValueStore``) if provided, or fails closed to `.none` when `nil`.
+  - `.keyValueStore(_:)` — Anchors on first evaluation in the supplied store (strongly prefer ``KeychainKeyValueStore``). Useful when rolling a trial out to existing free installs whose `AppTransaction.originalPurchaseDate` predates the paywall.
+- **`Grandfather`** — `Grandfather(beforeAppVersion:)` or `Grandfather(iOSBuildBefore:macOSVersionBefore:)` grants `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. (On iOS, StoreKit's `originalAppVersion` is the build number `CFBundleVersion`; on macOS, it is `CFBundleShortVersionString`.)
+
+### Clock-rollback protection
+
+Along with `KVKey.storeKitTrialStartDate`, `StoreKitPaywallService` tracks the latest observed wall-clock timestamp in memory and in `KVKey.storeKitTrialLastSeenDate` when a `KeyValueStore` is supplied. Rewinding the device clock further than `clockSkewTolerance` (default 60 seconds) past either the trial start date or the high-water mark expires the trial immediately instead of extending free access.
+
+### `StoreKitProduct`, `StoreKitPurchaseResult`, `StoreKitPaywallError`
+
+- **`StoreKitProduct`** — Includes `id`, `displayName`, `description`, `displayPrice`, `price`, `currencyCode`, `kind` (`.lifetime` or `.subscription`), `subscriptionPeriod` (`SubscriptionPeriod` with `unit` and `value`), and `introductoryOffer` (`IntroductoryOffer` with `paymentMode`, `displayPrice`, `price`, `period`, `periodCount`).
+- **`StoreKitPurchaseResult`** — `.purchased(EntitlementSnapshot)`, `.pending`, `.userCancelled`.
+- **`StoreKitPaywallError`** — `.unconfiguredProduct(String)`, `.productNotFound(String)`, `.unverifiedTransaction(productID:reason:)`, `.unknownPurchaseResult`.
+
+### SwiftUI environment
+
+Pass the service into a custom SwiftUI paywall hierarchy without creating boilerplate environment keys:
+
+```swift
+RootContent()
+    .storeKitPaywallService(storeKit)
+
+// Inside a custom paywall sheet:
+@Environment(\.storeKitPaywallService) private var storeKit
+```
+
+## See Also
+
+- <doc:HowToAddAPaywall>
+- <doc:PluginPaywallReference>
+- <doc:SecurityPosture>

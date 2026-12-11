@@ -195,6 +195,40 @@ struct TrialStatusTests {
         #expect(rolledBack.trial == .expired(endedAt: end))
         #expect(rolledBack.isGateSatisfied == false)
     }
+
+    @Test("native introductory free trial (isPro + active trial) reports isPaid == false")
+    @MainActor
+    func nativeIntroTrialIsNotPaid() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let end = start.addingTimeInterval(7 * 86_400)
+        let introTrial = TrialStatus.active(startedAt: start, expiresAt: end)
+
+        let snapshot = EntitlementSnapshot(isPro: true, hasPermanentLicense: false, trial: introTrial)
+        #expect(snapshot.isPaid == false)
+        #expect(snapshot.isGateSatisfied == true)
+
+        let state = PaywallState(isPro: true, hasPermanentLicense: false, trial: introTrial)
+        #expect(state.isPaid == false)
+        #expect(state.isGateSatisfied == true)
+
+        let observer = PaywallState.makeObserver(from: state)
+        #expect(observer.isPaid == false)
+        #expect(observer.isGateSatisfied == true)
+    }
+
+    @Test("TrialStatus.isActive(at:) checks active window boundaries")
+    func trialStatusIsActiveAtDate() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let end = start.addingTimeInterval(3600)
+        let active = TrialStatus.active(startedAt: start, expiresAt: end)
+
+        #expect(active.isActive(at: start) == true)
+        #expect(active.isActive(at: end.addingTimeInterval(-1)) == true)
+        #expect(active.isActive(at: end) == false)
+        #expect(active.isActive(at: end.addingTimeInterval(10)) == false)
+        #expect(TrialStatus.none.isActive(at: start) == false)
+        #expect(TrialStatus.expired(endedAt: end).isActive(at: start) == false)
+    }
 }
 
 private struct AlwaysFailingPaywallService: PaywallService {

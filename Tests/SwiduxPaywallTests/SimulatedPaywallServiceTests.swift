@@ -5,6 +5,7 @@
 
 import Foundation
 import Swidux
+import Synchronization
 import Testing
 
 @testable import SwiduxPaywall
@@ -211,5 +212,23 @@ struct SimulatedPaywallServiceIntegrationTests {
         }
         #expect(state.paywall.error != nil)
         #expect(state.paywall.isLoading == false)
+    }
+
+    @Test("artificialDelay clamps negative inputs and active trial expires once deadline passes")
+    func artificialDelayClampAndTrialExpirationOnRead() async throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let clock = Mutex(start)
+        let service = SimulatedPaywallService(now: { clock.withLock { $0 } })
+
+        await service.setArtificialDelay(.seconds(-5))
+        #expect(await service.artificialDelay == .zero)
+
+        await service.grantTrial(duration: .seconds(3_600))
+        let duringTrial = try await service.customerInfo()
+        #expect(duringTrial.trial == .active(startedAt: start, expiresAt: start.addingTimeInterval(3_600)))
+
+        clock.withLock { $0 = start.addingTimeInterval(3_601) }
+        let afterDeadline = try await service.customerInfo()
+        #expect(afterDeadline.trial == .expired(endedAt: start.addingTimeInterval(3_600)))
     }
 }
