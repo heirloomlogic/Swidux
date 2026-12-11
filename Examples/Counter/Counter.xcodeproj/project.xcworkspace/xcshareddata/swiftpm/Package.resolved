@@ -1,15 +1,6 @@
 {
-  "originHash" : "9e891fe3faaf5d9b856a29c47984db63724d09a9827a63a6cf42d1a75d81b3a4",
+  "originHash" : "87f81ed31065c20ea7c612a87c145f85ac0feecb24cfac88a4e77851fb7eba52",
   "pins" : [
-    {
-      "identity" : "persnicket",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/HeirloomLogic/Persnicket",
-      "state" : {
-        "revision" : "06bda7e73c3e4d1358f1e612225716bfaf17cca6",
-        "version" : "2.2.0"
-      }
-    },
     {
       "identity" : "swift-syntax",
       "kind" : "remoteSourceControl",

@@ -87,12 +87,14 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -skipMacroValidation -skipPackagePluginValidation
 
-  # Build-only: CounterTests duplicate library suites; this guards the example
-  # against API drift so the tutorial always compiles.
+  # Build-only on macOS and iOS Simulator: `build-for-testing` compiles both
+  # Counter and CounterTests (catching API drift in the example tests without
+  # running time-sensitive flag expiry checks or launching unsigned app bundles
+  # on headless runners), and the iOS Simulator build guards multiplatform UI.
   build-example:
     runs-on: macos-26
-    # Observed 2m45s-2m52s.
-    timeout-minutes: 8
+    # Observed 2m45s-2m52s for macOS alone; allow extra headroom for testing + iOS Simulator.
+    timeout-minutes: 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,9 +102,16 @@ jobs:
           # See test-macos: xcodebuild runs the macro plugin in this job.
           persist-credentials: false
 
-      - name: Build Examples/Counter (macOS)
+      - name: Build Examples/Counter and CounterTests (macOS)
+        run: |
+          xcodebuild build-for-testing -project Examples/Counter/Counter.xcodeproj \
+            -scheme Counter -destination 'platform=macOS' \
+            -skipMacroValidation -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Examples/Counter (iOS Simulator)
         run: |
           xcodebuild build -project Examples/Counter/Counter.xcodeproj \
-            -scheme Counter -destination 'platform=macOS' \
+            -scheme Counter -destination 'generic/platform=iOS Simulator' \
             -skipMacroValidation -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO
