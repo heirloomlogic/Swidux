@@ -22,7 +22,7 @@ extension View {
     ///   - content: Builder creating the custom paywall view.
     /// - Returns: A view that presents `content` as a modal sheet while
     ///   `paywall.isPresented` is `true`.
-    public func paywallSheet<RootState: SwiduxObservable, RootAction, Content: View>(
+    public func paywallSheet<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         state paywall: KeyPath<RootState.Observer, PaywallStateObserver>,
         action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
@@ -49,7 +49,7 @@ extension View {
     ///   - content: Builder creating the custom paywall view.
     /// - Returns: A view that presents `content` as a modal sheet while the
     ///   paywall slice's `isPresented` flag is `true`.
-    public func paywallSheet<RootState: SwiduxObservable, RootAction, Content: View>(
+    public func paywallSheet<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
         @ViewBuilder content: @escaping () -> Content
@@ -91,7 +91,7 @@ extension View {
 
 private struct PaywallSheetModifier<
     RootState: SwiduxObservable,
-    RootAction,
+    RootAction: Sendable,
     SheetContent: View
 >: ViewModifier {
     let store: Store<RootState, RootAction>
@@ -116,10 +116,10 @@ private struct PaywallSheetModifier<
         if let observer = findUniquePaywallObserver(in: store.observer) {
             return observer.isPresented
         }
-        if let plugin = store.plugins.plugins.lazy
+        if let plugin = store.plugins.lazy
             .compactMap({ $0 as? PaywallPlugin<RootState, RootAction> }).first
         {
-            return RootState(observer: store.observer)[keyPath: plugin.stateKeyPath].isPresented
+            return store.state[keyPath: plugin.stateKeyPath].isPresented
         }
         return false
     }

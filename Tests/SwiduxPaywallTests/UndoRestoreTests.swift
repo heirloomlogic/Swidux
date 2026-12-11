@@ -35,23 +35,21 @@ struct PaywallUndoRestoreTests {
         }
     ) -> Store<PaywallUndoRoot, PaywallUndoAction> {
         let undo = UndoPlugin<PaywallUndoRoot, PaywallUndoAction>(isUndoable: isUndoable)
-        let plugins = PluginHost<PaywallUndoRoot, PaywallUndoAction>()
-        plugins.register(undo)
-        plugins.register(
-            PaywallPlugin<PaywallUndoRoot, PaywallUndoAction>(
-                state: \.paywall,
-                action: PaywallUndoAction.paywall,
-                extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
-                service: service,
-                openURL: { _ in }
-            ))
+        let paywallPlugin = PaywallPlugin<PaywallUndoRoot, PaywallUndoAction>(
+            state: \.paywall,
+            action: PaywallUndoAction.paywall,
+            extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
         return Store(
             initialState: PaywallUndoRoot(),
             reducer: { state, action in
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins
+            undo: undo,
+            plugins: [paywallPlugin]
         )
     }
 

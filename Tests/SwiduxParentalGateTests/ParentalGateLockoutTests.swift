@@ -81,9 +81,7 @@ struct ParentalGateLockoutStoreTests {
             attemptLimit: 2,
             keyValueStore: kv
         )
-        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
-        host.register(plugin)
-        let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: host)
+        let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
         defer { store.cancelEffects() }
 
         store.send(.gate(.request(reason: "purchase")))
@@ -115,9 +113,7 @@ struct ParentalGateLockoutStoreTests {
             attemptLimit: 1,
             keyValueStore: kv
         )
-        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
-        host.register(plugin)
-        let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: host)
+        let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
         defer { store.cancelEffects() }
 
         store.send(.gate(.request(reason: "purchase")))

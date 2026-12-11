@@ -128,14 +128,17 @@ struct PaywallPluginTests {
 
     @Test("PaywallStateObserver exposes isGateSatisfied for @Slice views")
     func observerIsGateSatisfied() {
-        let observer = PaywallState.makeObserver(from: PaywallState())
+        var state = PaywallState()
+        let observer = PaywallState.makeObserver(from: state)
         #expect(observer.isGateSatisfied == false)
 
-        observer.isPro = true
+        state.isPro = true
+        PaywallState.apply(state, to: observer)
         #expect(observer.isGateSatisfied == true)
 
-        observer.isPro = false
-        observer.hasPermanentLicense = true
+        state.isPro = false
+        state.hasPermanentLicense = true
+        PaywallState.apply(state, to: observer)
         #expect(observer.isGateSatisfied == true)
     }
 

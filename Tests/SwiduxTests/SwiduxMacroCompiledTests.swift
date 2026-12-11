@@ -217,27 +217,32 @@ struct SwiduxMacroCompiledTests {
         store.send(5)
         store.send(5)
 
-        let packed = ObservedPropertyState(observer: store.observer)
-        #expect(packed.clamped == 5)
-        #expect(packed.watched == "5")
+        #expect(store.state.clamped == 5)
+        #expect(store.state.watched == "5")
+        #expect(store.clamped == 5)
+        #expect(store.watched == "5")
     }
 
     @Test("Static members are not mirrored onto the observer")
     func staticMembersAreSkipped() {
         let state = CountedState(count: CountedState.limit)
+        let observer = CountedState.makeObserver(from: state)
 
-        #expect(CountedState(observer: CountedState.makeObserver(from: state)) == state)
+        #expect(observer.count == CountedState.limit)
     }
 
     @Test("A state nested in another type conforms under its qualified name")
     func nestedStateConforms() {
-        let state = NestingFeature.State(count: 3)
+        var state = NestingFeature.State(count: 3)
         let observer: NestingFeature.StateObserver = NestingFeature.State.makeObserver(from: state)
+        #expect(observer.count == 3)
 
-        #expect(NestingFeature.State(observer: observer) == state)
+        state.count = 9
+        NestingFeature.State.apply(state, to: observer)
+        #expect(observer.count == 9)
     }
 
-    @Test("Narrower members, private included, round-trip through the observer")
+    @Test("Narrower members, private included, project onto the observer and restore")
     func narrowMembersRoundTrip() {
         // Built field by field: before Swift 6.4, a private stored property
         // makes the memberwise initializer private.
@@ -246,7 +251,14 @@ struct SwiduxMacroCompiledTests {
         state.hidden = 2
         state.setSecret(3)
 
-        #expect(AccessMixState(observer: AccessMixState.makeObserver(from: state)) == state)
+        let observer = AccessMixState.makeObserver(from: state)
+        #expect(observer.shown == 1)
+        #expect(observer.hidden == 2)
+        #expect(observer.secret == 3)
+
+        var restored = AccessMixState()
+        AccessMixState.applyRestore(from: state, to: &restored)
+        #expect(restored == state)
     }
 
     @Test("applyRestore reproduces the snapshot without running property observers")
@@ -289,17 +301,19 @@ struct SwiduxMacroCompiledTests {
 
         store.send(2)
 
-        #expect(FileScopedState(observer: store.observer).count == 2)
+        #expect(store.state.count == 2)
+        #expect(store.count == 2)
     }
 
     @Test("A state declared in a file importing only Swidux works")
     func swiduxOnlyImportState() {
         let state = SwiduxOnlyImportState(count: 4)
+        let observer = SwiduxOnlyImportState.makeObserver(from: state)
 
-        #expect(SwiduxOnlyImportState(observer: SwiduxOnlyImportState.makeObserver(from: state)) == state)
+        #expect(observer.count == 4)
     }
 
-    @Test("A state with its own init, a defaulted let and wrapped storage restores and packs")
+    @Test("A state with its own init, a defaulted let and wrapped storage restores and projects")
     func ownInitStateRestoresAndPacks() {
         let snapshot = OwnInitState(count: 1, level: 3)
         var current = OwnInitState(count: 2, level: 7)
@@ -308,7 +322,9 @@ struct SwiduxMacroCompiledTests {
         #expect(current == snapshot)
 
         let observer = OwnInitState.makeObserver(from: snapshot)
-        #expect(OwnInitState(observer: observer) == snapshot)
+        #expect(observer.kind == "doc")
+        #expect(observer.count == 1)
+        #expect(observer.level == 3)
     }
 
     @Test("The memberwise initializer survives the generated initializers")
@@ -365,23 +381,103 @@ struct SwiduxMacroCompiledTests {
         #expect(childFlagHit.withLock { $0 } == 1)
     }
 
-    @Test("SwiduxRestore skips undo for opted-out values inside Dictionary and Set")
+    @Test("_SwiduxRestore skips undo for opted-out values inside Dictionary and Set and recurses nested values")
     func restoreSkipsOptedOutValuesInCollections() {
         let currentDict = ["k": EphemeralBox(value: "live")]
         let snapshotDict = ["k": EphemeralBox(value: "old"), "m": EphemeralBox(value: "other")]
-        #expect(SwiduxRestore.restored(currentDict, from: snapshotDict) == currentDict)
+        #expect(_SwiduxRestore.restored(currentDict, from: snapshotDict) == currentDict)
+
+        let restoredNestedDict = _SwiduxRestore.restored(
+            [
+                "kept": NestedDictEntry(count: 9, pinned: PinnedState(value: 99)),
+                "extra": NestedDictEntry(count: 5, pinned: PinnedState(value: 55)),
+            ],
+            from: [
+                "kept": NestedDictEntry(count: 1, pinned: PinnedState(value: 11)),
+                "removed": NestedDictEntry(count: 2, pinned: PinnedState(value: 22)),
+            ]
+        )
+        #expect(
+            restoredNestedDict == [
+                "kept": NestedDictEntry(count: 1, pinned: PinnedState(value: 99)),
+                "removed": NestedDictEntry(count: 2, pinned: PinnedState(value: 22)),
+            ])
 
         let currentSet: Set<EphemeralBox> = [EphemeralBox(value: "live")]
         let snapshotSet: Set<EphemeralBox> = [EphemeralBox(value: "old")]
-        #expect(SwiduxRestore.restored(currentSet, from: snapshotSet) == currentSet)
+        #expect(_SwiduxRestore.restored(currentSet, from: snapshotSet) == currentSet)
 
         var pinned = OptedOutPinnedState(token: 99)
         OptedOutPinnedState.applyRestore(from: OptedOutPinnedState(token: 1), to: &pinned)
         #expect(pinned.token == 99)
 
         let obsNamed = Observer(count: 3)
-        #expect(Observer(observer: Observer.makeObserver(from: obsNamed)) == obsNamed)
+        #expect(Observer.makeObserver(from: obsNamed).count == 3)
     }
+
+    @Test("@Swidux auto-qualifies bare nested types, Self defaults, undefaulted let constants, and undefaulted slices")
+    func modernErgonomicsCompileAndRestore() {
+        let store = Store<ModernErgonomicState, Bool>(
+            initialState: ModernErgonomicState(
+                deviceID: "dev-42",
+                slice: NoDefaultSlice(label: "before")
+            ),
+            reducer: { state, flag in
+                if flag {
+                    state.phase = .ready
+                    state.limit = 10
+                    state.slice.label = "after"
+                }
+                return nil
+            },
+            undo: UndoPlugin<ModernErgonomicState, Bool>()
+        )
+
+        #expect(store.deviceID == "dev-42")
+        #expect(store.kind == "doc")
+        #expect(store.phase == .idle)
+        #expect(store.limit == ModernErgonomicState.defaultLimit)
+        #expect(store.slice.label == "before")
+
+        store.send(true)
+        #expect(store.phase == .ready)
+        #expect(store.limit == 10)
+        #expect(store.slice.label == "after")
+
+        store.undo()
+        #expect(store.deviceID == "dev-42")
+        #expect(store.kind == "doc")
+        #expect(store.phase == .idle)
+        #expect(store.limit == ModernErgonomicState.defaultLimit)
+        #expect(store.slice.label == "before")
+    }
+}
+
+@Swidux
+private nonisolated struct NestedDictEntry: Equatable, Sendable {
+    var count: Int = 0
+    @Slice var pinned: PinnedState = .init()
+}
+
+@Swidux
+private nonisolated struct NoDefaultSlice: Equatable, Sendable {
+    var label: String
+}
+
+@Swidux
+private nonisolated struct ModernErgonomicState: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case idle
+        case ready
+    }
+
+    static let defaultLimit: Int = 5
+
+    let deviceID: String
+    let kind: String = "doc"
+    var phase: Phase = .idle
+    var limit: Int = Self.defaultLimit
+    @Slice var slice: NoDefaultSlice
 }
 
 @Swidux
@@ -412,9 +508,7 @@ private nonisolated struct EphemeralBox: Hashable, Sendable, SwiduxObservable {
     final class Observer: Sendable {}
     static var restoresOnUndo: Bool { false }
     var value: String
-    init(value: String) { self.value = value }
-    init(observer _: Observer) { self.value = "" }
-    static func makeObserver(from _: Self) -> Observer { Observer() }
-    static func apply(_: Self, to _: Observer) {}
+    @MainActor static func makeObserver(from _: Self) -> Observer { Observer() }
+    @MainActor static func apply(_: Self, to _: Observer) {}
     static func applyRestore(from _: Self, to _: inout Self) {}
 }

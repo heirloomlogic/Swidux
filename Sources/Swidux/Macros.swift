@@ -17,7 +17,6 @@
     extension,
     conformances: SwiduxObservable,
     names: named(Observer),
-    named(init(observer:)),
     named(makeObserver(from:)),
     named(apply(_:to:)),
     named(applyRestore(from:to:)),

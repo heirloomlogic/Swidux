@@ -33,12 +33,6 @@ extension TestState: SwiduxObservable {
     typealias Observer = TestStateObserver
 
     @MainActor
-    init(observer: TestStateObserver) {
-        self.items = observer.items
-        self.extras = observer.extras
-    }
-
-    @MainActor
     static func makeObserver(from state: TestState) -> TestStateObserver {
         TestStateObserver(items: state.items, extras: state.extras)
     }
@@ -49,7 +43,6 @@ extension TestState: SwiduxObservable {
         observer.extras = snapshot.extras
     }
 
-    @MainActor
     static func applyRestore(from snapshot: TestState, to current: inout TestState) {
         current.items = snapshot.items
         current.extras = snapshot.extras
@@ -146,13 +139,10 @@ struct StoreTests {
             onAfterReduce: { afterReduceCalled = true }
         )
 
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(spy)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            plugins: [spy]
         )
 
         store.send(.noOp)
@@ -212,13 +202,10 @@ struct StoreTests {
                 }
             }
         )
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(spy)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            plugins: [spy]
         )
         holder.store = store
 
@@ -245,13 +232,10 @@ struct StoreTests {
                 }
             }
         )
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(spy)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            plugins: [spy]
         )
         holder.store = store
 
@@ -282,13 +266,10 @@ struct StoreTests {
                 }
             }
         )
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(spy)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            plugins: [spy]
         )
         holder.store = store
 
@@ -303,13 +284,10 @@ struct StoreTests {
     @MainActor
     func undoRestores() {
         let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            undo: undoPlugin
         )
 
         let entity = TestEntity(name: "Added")
@@ -326,13 +304,10 @@ struct StoreTests {
     @MainActor
     func redoReapplies() {
         let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            undo: undoPlugin
         )
 
         let entity = TestEntity(name: "Added")
@@ -352,11 +327,9 @@ struct StoreTests {
         let b = TestEntity(name: "b")
         let isRename: @Sendable (TestAction) -> Bool = { if case .rename = $0 { true } else { false } }
         let undoPlugin = UndoPlugin<TestState, TestAction>(isUndoable: isRename, coalescing: isRename)
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
         var initial = TestState()
         initial.items = [a, b]
-        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins)
+        let store = Store(initialState: initial, reducer: testReducer, undo: undoPlugin)
 
         store.send(.rename(a.id, "a2"))  // type into A's field
         store.send(.noOp)  // e.g. `.selectItem(b)` — not undoable, not coalescing
@@ -367,12 +340,14 @@ struct StoreTests {
         #expect(store.items.first { $0.id == a.id }?.name == "a2", "one undo also reverted the edit to A")
     }
 
-    @Test("an UndoPlugin registered only on the host drives undo and redo")
+    @Test("Store undo parameter drives undo and redo")
     @MainActor
-    func undoPluginIsDiscovered() {
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(UndoPlugin<TestState, TestAction>())
-        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+    func undoPluginIsConfigured() {
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: testReducer,
+            undo: UndoPlugin<TestState, TestAction>()
+        )
 
         let entity = TestEntity(name: "Added")
         store.send(.insert(entity))
@@ -384,27 +359,30 @@ struct StoreTests {
         #expect(store.items.contains(entity))
     }
 
-    @Test("plugins registered after Store.init are still found and flushed")
+    @Test("SwiduxReducer convenience initializers support Environment and Void")
     @MainActor
-    func lateRegisteredPluginsAreFound() async {
-        var flushed = false
-        let plugins = PluginHost<TestState, TestAction>()
-        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
-        plugins.register(UndoPlugin<TestState, TestAction>())
-        plugins.register(SpyPlugin<TestState, TestAction>(onFlush: { flushed = true }))
+    func reducerConvenienceInitializersWork() {
+        let storeWithEnv = Store(
+            initialState: TestState(),
+            reducer: EnvTestReducer(),
+            environment: "Prefix"
+        )
+        let entity = TestEntity(name: "Item")
+        storeWithEnv.send(.insert(entity))
+        #expect(storeWithEnv.items.first?.name == "Prefix:Item")
 
-        let entity = TestEntity(name: "Late")
-        store.send(.insert(entity))
-        #expect(store.canUndo)
-
-        store.undo()
-        #expect(store.items.isEmpty)
-
-        await store.flush()
-        #expect(flushed)
+        let voidStore = Store(
+            initialState: TestState(),
+            reducer: VoidTestReducer(),
+            undo: UndoPlugin<TestState, TestAction>()
+        )
+        voidStore.send(.insert(entity))
+        #expect(voidStore.items == [entity])
+        voidStore.undo()
+        #expect(voidStore.items.isEmpty)
     }
 
-    @Test("flush(timeout:) returns once timeout elapses even if a plugin hangs")
+    @Test("flush(timeout:) returns false on hang or non-positive timeout and true on completion")
     @MainActor
     func flushWithTimeoutReturnsOnHang() async {
         final class HangingFlushPlugin: SwiduxPlugin {
@@ -414,16 +392,26 @@ struct StoreTests {
                 try? await Task.sleep(for: .seconds(60))
             }
         }
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(HangingFlushPlugin())
-        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: testReducer,
+            plugins: [HangingFlushPlugin()]
+        )
 
         let clock = ContinuousClock()
         let start = clock.now
-        await store.flush(timeout: .milliseconds(40))
+        let timedOut = await store.flush(timeout: .milliseconds(40))
         let elapsed = clock.now - start
 
+        #expect(!timedOut)
         #expect(elapsed < .seconds(2))
+
+        let zeroResult = await store.flush(timeout: .zero)
+        #expect(!zeroResult)
+
+        let cleanStore = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer)
+        let cleanResult = await cleanStore.flush(timeout: .seconds(1))
+        #expect(cleanResult)
     }
 
     @Test("multiple send calls accumulate state")
@@ -449,13 +437,10 @@ struct StoreTests {
     @MainActor
     func undoRedoFlags() {
         let undoPlugin = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: testReducer,
-            plugins: plugins
+            undo: undoPlugin
         )
 
         #expect(!store.canUndo)
@@ -493,11 +478,9 @@ struct StoreUndoManagerTests {
         let never: @Sendable (TestAction) -> Bool = { _ in false }
         let undoPlugin = UndoPlugin<TestState, TestAction>(
             isUndoable: isRename, coalescing: coalescing ? isRename : never)
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
         var initial = TestState()
         initial.items = [entity]
-        return Store(initialState: initial, reducer: testReducer, plugins: plugins)
+        return Store(initialState: initial, reducer: testReducer, undo: undoPlugin)
     }
 
     /// Runs `body` as one UI event. With `groupsByEvent` (the default) the
@@ -583,14 +566,16 @@ struct StoreUndoManagerTests {
         #expect(store.items.first { $0.id == a.id }?.name == "a", "system Undo reverts the in-app redo")
     }
 
-    @Test("with the undo plugin only registered, UndoManager registration follows it")
-    func undoManagerFollowsDiscoveredPlugin() {
+    @Test("UndoManager registration follows Store undo parameter")
+    func undoManagerFollowsUndoParameter() {
         let a = TestEntity(name: "a")
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename))
         var initial = TestState()
         initial.items = [a]
-        let store = Store<TestState, TestAction>(initialState: initial, reducer: testReducer, plugins: plugins)
+        let store = Store<TestState, TestAction>(
+            initialState: initial,
+            reducer: testReducer,
+            undo: UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+        )
         let undoManager = UndoManager()
         store.undoManager = undoManager
 
@@ -651,11 +636,13 @@ struct StoreUndoManagerTests {
                 undoManager.groupsByEvent = false
                 do {
                     let a = TestEntity(name: "a")
-                    let plugins = PluginHost<TestState, TestAction>()
-                    plugins.register(UndoPlugin<TestState, TestAction>())
                     var initial = TestState()
                     initial.items = [a]
-                    let store = Store(initialState: initial, reducer: testReducer, plugins: plugins)
+                    let store = Store(
+                        initialState: initial,
+                        reducer: testReducer,
+                        undo: UndoPlugin<TestState, TestAction>()
+                    )
                     store.undoManager = undoManager
                     undoManager.beginUndoGrouping()
                     store.send(.rename(a.id, "b"))
@@ -688,27 +675,6 @@ struct StoreUndoManagerTests {
         #expect(!undoManager.canUndo)
     }
 
-    @Test("mid-dispatch undo and redo stay synchronized with UndoManager")
-    func midDispatchUndoAndRedoStaySynchronized() {
-        let a = TestEntity(name: "a")
-        let store = Self.makeStore(a)
-        let undoManager = UndoManager()
-        store.undoManager = undoManager
-
-        event(undoManager) { store.send(.rename(a.id, "b")) }
-        #expect(store.canUndo && undoManager.canUndo)
-
-        store.mutate { _ in store.undo() }
-        #expect(store.items.first { $0.id == a.id }?.name == "a")
-        #expect(!store.canUndo && !undoManager.canUndo)
-        #expect(store.canRedo && undoManager.canRedo)
-
-        store.mutate { _ in store.redo() }
-        #expect(store.items.first { $0.id == a.id }?.name == "b")
-        #expect(store.canUndo && undoManager.canUndo)
-        #expect(!store.canRedo && !undoManager.canRedo)
-    }
-
     @Test("undo from afterReduce on first edit stays synchronized with UndoManager")
     func afterReduceUndoOnFirstEditStaysSynchronized() {
         let a = TestEntity(name: "a")
@@ -723,12 +689,9 @@ struct StoreUndoManagerTests {
             }
         )
         let undoPlugin = UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undoPlugin)
-        plugins.register(spy)
         var initial = TestState()
         initial.items = [a]
-        let store = Store(initialState: initial, reducer: testReducer, plugins: plugins)
+        let store = Store(initialState: initial, reducer: testReducer, undo: undoPlugin, plugins: [spy])
         holder.store = store
         let undoManager = UndoManager()
         store.undoManager = undoManager
@@ -770,20 +733,17 @@ extension StoreTests {
                 }
             }
         )
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(spy)
-
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: { _, action in
                 switch action {
                 case .noOp:
-                    return cancellable(id: "job", onCancel: .effectAction("cancelled")) { _ in
+                    return .cancellable(id: "job", onCancel: .effectAction("cancelled")) { _ in
                         started.continuation.yield()
                         try await Task.sleep(for: .seconds(60))
                     }
                 case .delete:
-                    return cancel(id: "job")
+                    return .cancel(id: "job")
                 case .effectAction(let entry):
                     log.value.append(entry)
                     return nil
@@ -791,7 +751,7 @@ extension StoreTests {
                     return nil
                 }
             },
-            plugins: plugins
+            plugins: [spy]
         )
 
         store.send(.noOp)
@@ -816,7 +776,7 @@ private final class StoreHolder {
 // MARK: - Spy Plugin
 
 @MainActor
-private final class SpyPlugin<State, Action>: SwiduxPlugin {
+private final class SpyPlugin<State, Action: Sendable>: SwiduxPlugin {
     let onWillReduce: () -> Void
     let onReduce: () -> Void
     let onAfterReduce: () -> Void
@@ -849,5 +809,33 @@ private final class SpyPlugin<State, Action>: SwiduxPlugin {
 
     func flush() async {
         onFlush()
+    }
+}
+
+private struct EnvTestReducer: SwiduxReducer {
+    func reduce(
+        state: inout TestState,
+        action: TestAction,
+        environment prefix: String
+    ) -> Effect<TestAction>? {
+        if case .insert(let entity) = action {
+            var named = entity
+            named.name = "\(prefix):\(entity.name)"
+            state.items.append(named)
+        }
+        return nil
+    }
+}
+
+private struct VoidTestReducer: SwiduxReducer {
+    func reduce(
+        state: inout TestState,
+        action: TestAction,
+        environment _: Void
+    ) -> Effect<TestAction>? {
+        if case .insert(let entity) = action {
+            state.items.append(entity)
+        }
+        return nil
     }
 }

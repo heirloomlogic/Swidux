@@ -35,9 +35,6 @@ struct ObservedPaywallState: Sendable, Equatable {
 extension ObservedPaywallState: SwiduxObservable {
     typealias Observer = ObservedPaywallObserver
 
-    @MainActor init(observer: ObservedPaywallObserver) {
-        self.paywall = observer.paywall
-    }
     @MainActor static func makeObserver(
         from state: ObservedPaywallState
     ) -> ObservedPaywallObserver {
@@ -52,7 +49,7 @@ extension ObservedPaywallState: SwiduxObservable {
         // equality-gating an equal value, NOT from a guard in this mock.
         observer.paywall = snapshot.paywall
     }
-    @MainActor static func applyRestore(
+    static func applyRestore(
         from snapshot: ObservedPaywallState, to current: inout ObservedPaywallState
     ) {
         current.paywall = snapshot.paywall
@@ -92,12 +89,10 @@ struct PaywallPluginSuppressionTests {
             service: MockPaywallService(),
             openURL: { _ in }
         )
-        let host = PluginHost<ObservedPaywallState, ObservedPaywallAction>()
-        host.register(plugin)
         return Store(
             initialState: ObservedPaywallState(),
             reducer: { _, _ in nil },
-            plugins: host
+            plugins: [plugin]
         )
     }
 

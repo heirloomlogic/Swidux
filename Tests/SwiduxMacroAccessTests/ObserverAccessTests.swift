@@ -5,24 +5,26 @@ import Testing
 @Suite("@Swidux cross-module observer access")
 @MainActor
 struct ObserverAccessTests {
-    @Test("A public observer initializes internal state through its public default initializer")
-    func publicDefaultInitializerHidesInternalState() {
-        let observer = PublicMixedAccessStateObserver()
+    @Test("A public observer projects public state while hiding internal state")
+    func publicProjectionHidesInternalState() {
+        let observer = PublicMixedAccessState.makeObserver(from: .init())
 
         #expect(observer.count == 7)
     }
 
-    @Test("A package observer initializes module-private state across targets")
-    func packageDefaultInitializerHidesInternalState() {
-        let observer = PackageMixedAccessStateObserver()
+    @Test("A package observer projects package state across targets")
+    func packageProjectionHidesInternalState() {
+        let observer = PackageMixedAccessState.makeObserver(from: .init())
 
         #expect(observer.count == 7)
     }
 
-    @Test("A public sliced parent remains constructible from another module")
-    func publicSlicedParentIsConstructible() {
-        let defaultObserver = PublicParentStateObserver()
-        let customObserver = PublicParentStateObserver(child: PublicChildStateObserver(value: 19))
+    @Test("A public sliced parent projects child slices across modules")
+    func publicSlicedParentProjects() {
+        let defaultObserver = PublicParentState.makeObserver(from: .init())
+        let customObserver = PublicParentState.makeObserver(
+            from: PublicParentState(child: PublicChildState(value: 19))
+        )
 
         #expect(defaultObserver.child.value == 0)
         #expect(customObserver.child.value == 19)
@@ -30,27 +32,44 @@ struct ObserverAccessTests {
 
     @Test("A module-qualified slice preserves custom defaults for a non-defaulted child")
     func customSliceDefaultPreservesValue() {
-        let observer = PublicCustomSliceParentStateObserver()
+        let observer = PublicCustomSliceParentState.makeObserver(from: .init())
 
         #expect(observer.child.value == 42)
     }
 
-    @Test("An undefaulted slice requires the child observer in its memberwise initializer")
-    func requiredSliceInitializesFromChildObserver() {
-        let observer = PublicRequiredSliceParentStateObserver(
-            child: PublicCustomDefaultChildStateObserver(value: 99)
+    @Test("An undefaulted slice projects its child state across modules")
+    func requiredSliceProjectsChildState() {
+        let state = PublicRequiredSliceParentState(
+            child: PublicCustomDefaultChildState(value: 99)
         )
+        let observer = PublicRequiredSliceParentState.makeObserver(from: state)
 
         #expect(observer.child.value == 99)
     }
 
-    @Test("Backticked keyword type and slice property names compile across modules")
-    func backtickedKeywordIdentifiersRoundTrip() {
-        let observer = BacktickSliceParentStateObserver()
-        #expect(observer.switch.value == 12)
+    @Test("Idiomatic @Swidux state supports undefaulted let, Self defaults, and bare nested types")
+    func idiomaticStateCompilesAndUpdatesViaStore() {
+        let store = Store<PublicIdiomaticState, PublicIdiomaticState.Phase>(
+            initialState: PublicIdiomaticState(deviceID: "dev-123"),
+            reducer: { state, action in
+                state.phase = action
+                return nil
+            }
+        )
 
-        let packed = BacktickSliceParentState(observer: observer)
-        #expect(packed.switch.value == 12)
+        #expect(store.deviceID == "dev-123")
+        #expect(store.phase == .idle)
+        #expect(store.limit == 5)
+
+        store.send(.ready)
+        #expect(store.phase == .ready)
+        #expect(store.state.phase == .ready)
+    }
+
+    @Test("Backticked keyword type and slice property names compile across modules")
+    func backtickedKeywordIdentifiersProject() {
+        let observer = BacktickSliceParentState.makeObserver(from: .init())
+        #expect(observer.switch.value == 12)
     }
 
     @Test("Container-capped public states inside private and internal enums compile and observe")
@@ -61,14 +80,12 @@ struct ObserverAccessTests {
         #expect(counts.internalCapped == 6)
     }
 
-    @Test("Public extension inherits public access and preserves setter restrictions and optional defaults")
-    func publicExtensionAndSetterRestrictionsCompile() {
-        let observer = ExtendedFixture.InheritedState.Observer()
+    @Test("Public extension inherits public access and projects read-only observer properties")
+    func publicExtensionAndReadOnlyProjectionCompile() {
+        let state = ExtendedFixture.InheritedState()
+        let observer = ExtendedFixture.InheritedState.makeObserver(from: state)
         #expect(observer.token == 9)
         #expect(observer.secret == "a")
         #expect(observer.subtitle == nil)
-
-        let state = ExtendedFixture.InheritedState(observer: observer)
-        #expect(state == ExtendedFixture.InheritedState())
     }
 }

@@ -23,7 +23,7 @@ nonisolated struct KillswitchSliceRoot: Equatable, Sendable {
 @MainActor
 struct KillswitchSliceWiringTests {
     /// Every field off its default, so a property the observer failed to mirror
-    /// can't coincidentally survive the round trip.
+    /// can't coincidentally survive the projection.
     private func populated() -> KillswitchSliceRoot {
         KillswitchSliceRoot(
             killswitch: KillswitchState(
@@ -40,40 +40,46 @@ struct KillswitchSliceWiringTests {
         )
     }
 
-    @Test("Packing an observer round-trips every field")
-    func roundTripsThroughObserver() {
+    @Test("makeObserver projects every field")
+    func projectsEveryField() {
         let original = populated()
 
         let observer = KillswitchSliceRoot.makeObserver(from: original)
 
-        #expect(KillswitchSliceRoot(observer: observer) == original)
+        #expect(observer.unrelated == 7)
+        #expect(observer.killswitch.verdict == original.killswitch.verdict)
+        #expect(observer.killswitch.lastFetch == original.killswitch.lastFetch)
+        #expect(observer.killswitch.fetchError == "timeout")
+        #expect(observer.killswitch.isFetching == true)
+        #expect(observer.killswitch.isBlocked == true)
     }
 
     @Test("The slice observer survives a change to a sibling property")
     func sliceObserverIdentityIsStable() {
-        let observer = KillswitchSliceRoot.makeObserver(from: populated())
+        let original = populated()
+        let observer = KillswitchSliceRoot.makeObserver(from: original)
         let sliceObserver = observer.killswitch
 
-        var next = KillswitchSliceRoot(observer: observer)
+        var next = original
         next.unrelated += 1
         KillswitchSliceRoot.apply(next, to: observer)
 
         #expect(observer.killswitch === sliceObserver)
+        #expect(observer.unrelated == 8)
     }
 
     @Test("Applying a snapshot propagates into the slice observer")
     func applyReachesTheSlice() {
-        let observer = KillswitchSliceRoot.makeObserver(from: populated())
+        let original = populated()
+        let observer = KillswitchSliceRoot.makeObserver(from: original)
 
-        var next = KillswitchSliceRoot(observer: observer)
+        var next = original
         next.killswitch.verdict = .allowed
         next.killswitch.fetchError = nil
         KillswitchSliceRoot.apply(next, to: observer)
 
         #expect(observer.killswitch.verdict == .allowed)
         #expect(observer.killswitch.fetchError == nil)
-        // `isBlocked` is computed, so it lives on the struct and not the observer —
-        // read it back through a packed snapshot.
-        #expect(KillswitchSliceRoot(observer: observer).killswitch.isBlocked == false)
+        #expect(observer.killswitch.isBlocked == false)
     }
 }

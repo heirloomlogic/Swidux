@@ -42,16 +42,14 @@ struct AnalyticsUndoRestoreTests {
                 if case .tap = action { [AnalyticsEvent("tap")] } else { [] }
             }
         )
-        let plugins = PluginHost<AnalyticsUndoRoot, AnalyticsUndoAction>()
-        plugins.register(undo)
-        plugins.register(analytics)
         let store = Store(
             initialState: AnalyticsUndoRoot(),
             reducer: { state, action in
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins
+            undo: undo,
+            plugins: [analytics]
         )
         defer { store.cancelEffects() }
 

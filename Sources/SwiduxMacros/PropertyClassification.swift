@@ -15,7 +15,7 @@ func diagnoseSkippedStoredProperties(
             continue
         }
         guard let varDecl = member.decl.as(VariableDeclSyntax.self),
-            isStoredInstanceProperty(varDecl, includingLets: false),
+            isStoredInstanceProperty(varDecl, includingLets: true),
             let first = varDecl.bindings.first
         else { continue }
 
@@ -65,24 +65,9 @@ private func diagnoseStoredProperties(
 func isStoredInstanceProperty(_ varDecl: VariableDeclSyntax, includingLets: Bool) -> Bool {
     let keyword = varDecl.bindingSpecifier.tokenKind
     guard keyword == .keyword(.var) || (includingLets && keyword == .keyword(.let)),
-        !isTypeMember(varDecl),
-        let first = varDecl.bindings.first
+        !isTypeMember(varDecl)
     else { return false }
-    return isStoredBinding(first)
-}
-
-/// The names of the struct's instance `let` properties that have no default.
-func undefaultedLetNames(of structDecl: StructDeclSyntax) -> [String] {
-    structDecl.memberBlock.members.flatMap { member -> [String] in
-        guard let varDecl = member.decl.as(VariableDeclSyntax.self),
-            varDecl.bindingSpecifier.tokenKind == .keyword(.let),
-            !isTypeMember(varDecl)
-        else { return [] }
-        return varDecl.bindings.compactMap { binding in
-            guard binding.initializer == nil else { return nil }
-            return binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text
-        }
-    }
+    return varDecl.bindings.contains(where: isStoredBinding)
 }
 
 /// Strips surrounding backticks from a single Swift identifier token.
@@ -213,34 +198,37 @@ enum PropertyKind {
 struct ClassifiedProperty {
     let name: String
     let typeSyntax: TypeSyntax
+    let observerTypeSyntax: TypeSyntax
     let kind: PropertyKind
+    let isConstant: Bool
     let defaultValue: ExprSyntax?
     let binding: PatternBindingSyntax
     let isMarkedSlice: Bool
     let accessLevel: AccessLevel?
-    let setterAccessLevel: AccessLevel?
 
     var observerTypeName: String {
         switch kind {
         case .nested:
             return "\(baseTypeName).Observer"
         case .leaf:
-            return typeSyntax.trimmedDescription
+            return observerTypeSyntax.trimmedDescription
         }
     }
 
     var baseTypeName: String {
-        if let identifier = typeSyntax.as(IdentifierTypeSyntax.self) {
+        if let identifier = observerTypeSyntax.as(IdentifierTypeSyntax.self) {
             return identifier.name.text
         }
-        return typeSyntax.trimmedDescription
+        return observerTypeSyntax.trimmedDescription
     }
 }
 
 func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty] {
-    structDecl.memberBlock.members.compactMap { member -> ClassifiedProperty? in
-        guard let varDecl = member.decl.as(VariableDeclSyntax.self),
-            varDecl.bindingSpecifier.tokenKind == .keyword(.var),
+    let nestedTypeNames = collectNestedTypeDeclarations(of: structDecl).nestedTypeNames
+    return structDecl.memberBlock.members.compactMap { member -> ClassifiedProperty? in
+        guard let varDecl = member.decl.as(VariableDeclSyntax.self) else { return nil }
+        let keyword = varDecl.bindingSpecifier.tokenKind
+        guard keyword == .keyword(.var) || keyword == .keyword(.let),
             !isTypeMember(varDecl),
             !isLazy(varDecl),
             varDecl.bindings.count == 1,
@@ -252,6 +240,12 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
 
         let name = pattern.identifier.text
         let typeSyntax = typeAnnotation.type
+        let observerTypeSyntax = qualifyNestedTypes(
+            in: typeSyntax,
+            of: structDecl,
+            nestedTypeNames: nestedTypeNames
+        )
+        let isConstant = keyword == .keyword(.let)
         let defaultValue = binding.initializer?.value
 
         let hasNested = varDecl.attributes.contains { attr in
@@ -262,12 +256,13 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
         return ClassifiedProperty(
             name: name,
             typeSyntax: typeSyntax,
-            kind: hasNested && isDirectlyNamedType(typeSyntax) ? .nested : .leaf,
+            observerTypeSyntax: observerTypeSyntax,
+            kind: !isConstant && hasNested && isDirectlyNamedType(typeSyntax) ? .nested : .leaf,
+            isConstant: isConstant,
             defaultValue: defaultValue,
             binding: binding,
             isMarkedSlice: hasNested,
-            accessLevel: AccessLevel(varDecl.modifiers),
-            setterAccessLevel: setterAccessLevel(of: varDecl.modifiers)
+            accessLevel: AccessLevel(varDecl.modifiers)
         )
     }
 }

@@ -45,9 +45,6 @@ struct ParentalGateUndoRestoreTests {
             now: { now }
         )
         let undo = UndoPlugin<GateUndoRoot, GateUndoAction>(isUndoable: isUndoable)
-        let plugins = PluginHost<GateUndoRoot, GateUndoAction>()
-        plugins.register(undo)
-        plugins.register(gate)
         return Store(
             initialState: GateUndoRoot(),
             reducer: { state, action in
@@ -59,7 +56,8 @@ struct ParentalGateUndoRestoreTests {
                 }
                 return nil
             },
-            plugins: plugins
+            undo: undo,
+            plugins: [gate]
         )
     }
 

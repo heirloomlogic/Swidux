@@ -34,25 +34,23 @@ struct FeatureFlagsUndoRestoreTests {
         let service = MockFeatureFlagsService(outcome: .success(.empty))
         let isUndoable: @Sendable (FlagsUndoAction) -> Bool = { if case .edit = $0 { true } else { false } }
         let undo = UndoPlugin<FlagsUndoRoot, FlagsUndoAction>(isUndoable: isUndoable)
-        let plugins = PluginHost<FlagsUndoRoot, FlagsUndoAction>()
-        plugins.register(undo)
-        plugins.register(
-            FeatureFlagsPlugin<FlagsUndoRoot, FlagsUndoAction>(
-                state: \.featureFlags,
-                action: FlagsUndoAction.featureFlags,
-                extractAction: { if case .featureFlags(let a) = $0 { a } else { nil } },
-                service: service,
-                deviceIDKeyPath: \.deviceID,
-                refreshPolicy: .manual,
-                keyValueStore: InMemoryKeyValueStore()
-            ))
+        let flagsPlugin = FeatureFlagsPlugin<FlagsUndoRoot, FlagsUndoAction>(
+            state: \.featureFlags,
+            action: FlagsUndoAction.featureFlags,
+            extractAction: { if case .featureFlags(let a) = $0 { a } else { nil } },
+            service: service,
+            deviceIDKeyPath: \.deviceID,
+            refreshPolicy: .manual,
+            keyValueStore: InMemoryKeyValueStore()
+        )
         let store = Store(
             initialState: FlagsUndoRoot(),
             reducer: { state, action in
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins
+            undo: undo,
+            plugins: [flagsPlugin]
         )
         defer { store.cancelEffects() }
 

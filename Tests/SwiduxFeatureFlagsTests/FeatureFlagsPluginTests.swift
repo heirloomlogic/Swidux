@@ -843,9 +843,6 @@ struct FeatureFlagsPluginTests {
                 .trackExposure(key, value)
             }
         )
-        let plugins = PluginHost<ConsentExposureRoot, ConsentExposureAction>()
-        plugins.register(plugin)
-
         let store = TestStore(
             initialState: ConsentExposureRoot(
                 featureFlags: FeatureFlagsState(config: config, resolvedDeviceID: "device-1")
@@ -866,7 +863,7 @@ struct FeatureFlagsPluginTests {
                     return nil
                 }
             },
-            plugins: plugins
+            plugins: [plugin]
         )
 
         // Opted in: exposure forwards through Store and records trackedExposures.
@@ -977,9 +974,7 @@ struct FeatureFlagsPluginTests {
             refreshPolicy: .manual,
             keyValueStore: kv
         )
-        let host = PluginHost<ExposureModifierRoot, ExposureModifierAction>()
-        host.register(plugin)
-        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: host)
+        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
         defer { store.cancelEffects() }
 
         let older = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 10)])
@@ -1032,8 +1027,6 @@ struct FeatureFlagsPluginTests {
             refreshPolicy: .manual,
             keyValueStore: InMemoryKeyValueStore()
         )
-        let host = PluginHost<ExposureModifierRoot, ExposureModifierAction>()
-        host.register(plugin)
         let store = Store(
             initialState: ExposureModifierRoot(),
             reducer: { state, action in
@@ -1045,7 +1038,7 @@ struct FeatureFlagsPluginTests {
                 }
                 return nil
             },
-            plugins: host
+            plugins: [plugin]
         )
         defer { store.cancelEffects() }
 
@@ -1172,9 +1165,7 @@ struct FeatureFlagsPluginTests {
             refreshPolicy: .manual,
             keyValueStore: InMemoryKeyValueStore()
         )
-        let host = PluginHost<ExposureModifierRoot, ExposureModifierAction>()
-        host.register(plugin)
-        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: host)
+        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
         defer { store.cancelEffects() }
 
         let lift = ExposureModifierAction.featureFlags

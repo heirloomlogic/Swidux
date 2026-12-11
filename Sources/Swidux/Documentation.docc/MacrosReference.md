@@ -27,16 +27,15 @@ For a struct named `MyState`, the macro emits:
 1. **A peer class `MyStateObserver`** — `@Observable`, `@MainActor`, `final class … : @unchecked Sendable`. One stored property per stored property of the struct.
 2. **An extension `MyState: SwiduxObservable`** — providing:
    - `typealias Observer = MyStateObserver`
-   - `init(observer:)` — pack: read the observer tree into a struct snapshot.
-   - `static func makeObserver(from:) -> MyStateObserver` — factory.
-   - `static func apply(_:to:)` — unpack: assign struct fields back onto the observer. `@Observable` only fires notifications for fields whose values actually change.
-   - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each property from `SwiduxRestore.restored(_:from:)`, whose overloads choose by the property's resolved type: a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`.
+   - `static func makeObserver(from:) -> MyStateObserver` — factory projecting initial values onto the observer.
+   - `static func apply(_:to:)` — one-way unpack: assign struct fields back onto the observer. `@Observable` only fires notifications for fields whose values actually change.
+   - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each mutable property from `_SwiduxRestore.restored(_:from:)`, whose overloads choose by the property's resolved type: a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`.
 
 ### Requirements on the annotated struct
 
 - **Must be a struct.** Applying `@Swidux` to a class or enum emits a diagnostic.
 - **Should declare `Equatable` and `Sendable`.** The protocol requires both. The example projects also mark the struct `nonisolated` so it can cross the `@MainActor` boundary inside ``Store``.
-- **Stored `var` properties only.** Computed properties (a getter, explicit or shorthand), `let` properties, and `static` properties are ignored. A `let` must have a default, because the generated `init(observer:)` has no value to give it; a `let` without one is diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro packs, unpacks or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
+- **Stored properties (`var` and typed `let`).** Computed properties (a getter, explicit or shorthand) and `static` properties are ignored. Typed `let` constants (with or without defaults) are mirrored read-only on the observer (`let`). An untyped binding (`let x = 1` or `var x = 1`) is diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro projects or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
 - **Not generic, and not `private`/`fileprivate` when nested.** The generated peer can't name a generic struct's parameters, and a nested `private` type is narrower than anything the peer can be declared with. Both are diagnosed. For generic state, hand-write the ``SwiduxObservable`` conformance. A `private` or `fileprivate` struct at file scope is fine, which is the usual shape in a test or preview file: both mean "this file" there, and the observer and conformance are emitted `fileprivate`.
 - **Every stored property must be visible to the macro.** Each of these is a compile error rather than a property whose value silently resets on every dispatch: a stored property inside `#if` (declare it unconditionally and move the `#if` into its type or value), a tuple-pattern declaration (`var (a, b): (Int, Int)`), a combined declaration (`var a: Int, b: Int`), a missing type annotation, and a `lazy` property.
 
@@ -91,13 +90,7 @@ The macro reports the bare spelling itself, on the property you wrote, naming th
 
 The struct itself may be nested in another type (`enum Feature { @Swidux struct State { … } }`). The peer is declared beside it, as `Feature.StateObserver`, and the generated extension names both by their qualified names.
 
-**`private(set)` and `internal(set)` are not preserved on the observer.** Every stored
-property is mirrored as a plain settable `var`, because ``SwiduxObservable/init(observer:)``
-packs a snapshot by reading all of them back — a property missing from the observer would
-reset to its default on every dispatch. The narrowed setter still guards the reducer
-path, and ``Store``'s `@dynamicMemberLookup` exposes read-only key paths, so
-`store.someSlice.field = …` doesn't compile. That leaves `store.observer` as the only
-way in. A write through it is overwritten by the next dispatch's `apply`.
+**All leaf `var` observer properties use `fileprivate(set)`** (preserving read visibility), because projection is one-way from ``Store`` to UI views. Reducers mutate the value-type ``Store/state`` inside ``Store/send(_:)``, and `@dynamicMemberLookup` on ``Store`` exposes read-only key paths, so `store.someSlice.field = …` doesn't compile.
 
 **A member's own access level is preserved.** Each observer property takes the narrower of the struct's access and the property's, so an internal field of a `public` struct stays internal on the observer instead of becoming a public, settable property reachable through `store.observer` from other modules. A `private` property becomes `fileprivate` on the observer, because the generated extension that reads it is a separate declaration in the same file. The observer's initializer still takes every property at the struct's access level, so in a `public` struct each stored property's *type* must be public.
 
@@ -118,11 +111,11 @@ The macro generates:
 ```swift
 @Observable
 @MainActor
-final class AppStateObserver: @unchecked Sendable {
-    var counters: [Counter]
+final class AppStateObserver: Sendable {
+    fileprivate(set) var counters: [Counter]
     let ui: UIStateObserver
 
-    init(counters: [Counter] = [], ui: UIStateObserver = UIStateObserver()) {
+    fileprivate init(counters: [Counter], ui: UIStateObserver) {
         self.counters = counters
         self.ui = ui
     }
@@ -130,12 +123,6 @@ final class AppStateObserver: @unchecked Sendable {
 
 extension AppState: SwiduxObservable {
     typealias Observer = AppStateObserver
-
-    @MainActor
-    init(observer: AppStateObserver) {
-        self.counters = observer.counters
-        self.ui = UIState(observer: observer.ui)
-    }
 
     @MainActor
     static func makeObserver(from state: AppState) -> AppStateObserver {
@@ -151,20 +138,18 @@ extension AppState: SwiduxObservable {
         UIState.apply(snapshot.ui, to: observer.ui)
     }
 
-    @MainActor
     static func applyRestore(from snapshot: AppState, to current: inout AppState) {
         current = AppState(swiduxRestoring: current, from: snapshot)
     }
 
-    @MainActor
     private init(swiduxRestoring current: AppState, from snapshot: AppState) {
-        self.counters = SwiduxRestore.restored(current.counters, from: snapshot.counters)
-        self.ui = SwiduxRestore.restored(current.ui, from: snapshot.ui)
+        self.counters = _SwiduxRestore.restored(current.counters, from: snapshot.counters)
+        self.ui = _SwiduxRestore.restored(current.ui, from: snapshot.ui)
     }
 }
 ```
 
-Two things worth noticing. First, the nested `ui` property is `let` on the observer — the child observer instance never changes, only its properties do. That's how SwiftUI gets per-field granularity across the boundary. Second, the restore emits the same `SwiduxRestore.restored` call for both properties. Overload resolution takes the snapshot value for `counters` (a leaf array) and sends `ui` to `UIState.applyRestore`. The results are assigned inside an initializer rather than to `current`'s properties in place, because an in-place write, or an `inout` argument, runs the property's observers. `SwiduxRestore` exists only for generated code; don't call it directly.
+Two things worth noticing. First, the nested `ui` property is `let` on the observer — the child observer instance never changes, only its properties do. That's how SwiftUI gets per-field granularity across the boundary. Second, the restore emits the same `_SwiduxRestore.restored` call for both properties. Overload resolution takes the snapshot value for `counters` (a leaf array) and sends `ui` to `UIState.applyRestore`. The results are assigned inside an initializer rather than to `current`'s properties in place, because an in-place write, or an `inout` argument, runs the property's observers. `_SwiduxRestore` exists only for generated code; don't call it directly.
 
 ### What undo restores
 

@@ -21,7 +21,7 @@ struct UndoPluginTests {
         let s1Entity = TestEntity(name: "added")
         s1.items.append(s1Entity)
 
-        undo.willReduce(state: s0, action: .insert(TestEntity()))
+        undo.record(state: s0, action: .insert(TestEntity()))
 
         let restored = undo.undo(current: s1)
         #expect(restored == s0)
@@ -36,7 +36,7 @@ struct UndoPluginTests {
         let s1Entity = TestEntity(name: "added")
         s1.items.append(s1Entity)
 
-        undo.willReduce(state: s0, action: .insert(TestEntity()))
+        undo.record(state: s0, action: .insert(TestEntity()))
 
         let _ = undo.undo(current: s1)
         let restored = undo.redo(current: s0)
@@ -68,7 +68,7 @@ struct UndoPluginTests {
         var states: [TestState] = [TestState()]
 
         for i in 1...3 {
-            undo.willReduce(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
+            undo.record(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
             var next = states.last!
             let nextEntity = TestEntity(name: "step \(i)")
             next.items.append(nextEntity)
@@ -92,7 +92,7 @@ struct UndoPluginTests {
         var states: [TestState] = [TestState()]
 
         for i in 1...3 {
-            undo.willReduce(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
+            undo.record(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
             var next = states.last!
             let nextEntity = TestEntity(name: "step \(i)")
             next.items.append(nextEntity)
@@ -125,11 +125,11 @@ struct UndoPluginTests {
         let s1Entity = TestEntity(name: "first")
         s1.items.append(s1Entity)
 
-        undo.willReduce(state: s0, action: .insert(TestEntity()))
+        undo.record(state: s0, action: .insert(TestEntity()))
         let _ = undo.undo(current: s1)
         #expect(undo.canRedo)
 
-        undo.willReduce(state: s0, action: .insert(TestEntity()))
+        undo.record(state: s0, action: .insert(TestEntity()))
         #expect(!undo.canRedo)
     }
 
@@ -142,7 +142,7 @@ struct UndoPluginTests {
         #expect(!undo.canUndo)
         #expect(!undo.canRedo)
 
-        undo.willReduce(state: TestState(), action: .noOp)
+        undo.record(state: TestState(), action: .noOp)
         #expect(undo.canUndo)
         #expect(!undo.canRedo)
 
@@ -162,7 +162,7 @@ struct UndoPluginTests {
             var state = TestState()
             let stateEntity = TestEntity(name: "step \(i)")
             state.items.append(stateEntity)
-            undo.willReduce(state: state, action: .noOp)
+            undo.record(state: state, action: .noOp)
         }
 
         #expect(undo.undo(current: TestState()) != nil)
@@ -184,9 +184,9 @@ struct UndoPluginTests {
         let s0 = TestState()
         let id = UUID()
 
-        undo.willReduce(state: s0, action: .rename(id, "a"))
-        undo.willReduce(state: s0, action: .rename(id, "ab"))
-        undo.willReduce(state: s0, action: .rename(id, "abc"))
+        undo.record(state: s0, action: .rename(id, "a"))
+        undo.record(state: s0, action: .rename(id, "ab"))
+        undo.record(state: s0, action: .rename(id, "abc"))
 
         #expect(undo.undo(current: s0) != nil)
         #expect(undo.undo(current: s0) == nil)
@@ -211,10 +211,10 @@ struct UndoPluginTests {
         s2.items.append(s2Entity)
 
         // Coalescing keystrokes
-        undo.willReduce(state: s0, action: .rename(id, "a"))
-        undo.willReduce(state: s0, action: .rename(id, "ab"))
+        undo.record(state: s0, action: .rename(id, "a"))
+        undo.record(state: s0, action: .rename(id, "ab"))
         // Normal action
-        undo.willReduce(state: s1, action: .insert(TestEntity()))
+        undo.record(state: s1, action: .insert(TestEntity()))
 
         #expect(undo.undo(current: s2) != nil)
         #expect(undo.undo(current: s1) != nil)
@@ -236,9 +236,9 @@ struct UndoPluginTests {
         let s1Entity = TestEntity(name: "action")
         s1.items.append(s1Entity)
 
-        undo.willReduce(state: s0, action: .insert(TestEntity()))
-        undo.willReduce(state: s1, action: .rename(id, "a"))
-        undo.willReduce(state: s1, action: .rename(id, "ab"))
+        undo.record(state: s0, action: .insert(TestEntity()))
+        undo.record(state: s1, action: .rename(id, "a"))
+        undo.record(state: s1, action: .rename(id, "ab"))
 
         #expect(undo.undo(current: s1) != nil)
         #expect(undo.undo(current: s1) != nil)
@@ -257,10 +257,10 @@ struct UndoPluginTests {
         )
         let s0 = TestState()
 
-        undo.willReduce(state: s0, action: .rename(id, "a"))
+        undo.record(state: s0, action: .rename(id, "a"))
         let _ = undo.undo(current: s0)
 
-        undo.willReduce(state: s0, action: .rename(id, "b"))
+        undo.record(state: s0, action: .rename(id, "b"))
         #expect(undo.canUndo)
     }
 
@@ -276,11 +276,11 @@ struct UndoPluginTests {
         )
         let s0 = TestState()
 
-        undo.willReduce(state: s0, action: .rename(id, "a"))
+        undo.record(state: s0, action: .rename(id, "a"))
         let _ = undo.undo(current: s0)
         let _ = undo.redo(current: s0)
 
-        undo.willReduce(state: s0, action: .rename(id, "b"))
+        undo.record(state: s0, action: .rename(id, "b"))
         #expect(undo.undo(current: s0) != nil)
         #expect(undo.undo(current: s0) != nil)
     }
@@ -300,9 +300,9 @@ struct UndoPluginTests {
         )
         let s0 = TestState()
 
-        undo.willReduce(state: s0, action: .rename(UUID(), "a2"))  // typing into A
-        undo.willReduce(state: s0, action: .noOp)  // e.g. selecting B
-        undo.willReduce(state: s0, action: .rename(UUID(), "b2"))  // typing into B
+        undo.record(state: s0, action: .rename(UUID(), "a2"))  // typing into A
+        undo.record(state: s0, action: .noOp)  // e.g. selecting B
+        undo.record(state: s0, action: .rename(UUID(), "b2"))  // typing into B
 
         #expect(undo.undo(current: s0) != nil)
         #expect(undo.undo(current: s0) != nil, "the two renames must be separate undo steps")
@@ -326,9 +326,9 @@ struct UndoPluginTests {
         let s0 = TestState()
         let id = UUID()
 
-        undo.willReduce(state: s0, action: .rename(id, "a"))
-        undo.willReduce(state: s0, action: .effectAction("validated"))  // an effect's echo of each keystroke
-        undo.willReduce(state: s0, action: .rename(id, "ab"))
+        undo.record(state: s0, action: .rename(id, "a"))
+        undo.record(state: s0, action: .effectAction("validated"))  // an effect's echo of each keystroke
+        undo.record(state: s0, action: .rename(id, "ab"))
 
         #expect(undo.undo(current: s0) != nil)
         #expect(undo.undo(current: s0) == nil)
@@ -347,26 +347,56 @@ struct UndoPluginTests {
         )
         let s0 = TestState()
 
-        undo.willReduce(state: s0, action: .noOp)
+        undo.record(state: s0, action: .noOp)
         #expect(!undo.canUndo)
 
-        undo.willReduce(state: s0, action: .insert(TestEntity()))
+        undo.record(state: s0, action: .insert(TestEntity()))
         #expect(undo.canUndo)
     }
 
     @MainActor
-    @Test("Plugin integrates with PluginHost")
-    func pluginHostIntegration() {
+    @Test("Store records and drives undo and redo")
+    func storeUndoIntegration() {
         let undo = UndoPlugin<TestState, TestAction>()
-        let host = PluginHost<TestState, TestAction>()
-        host.register(undo)
-
         let s0 = TestState()
-        host.willReduce(state: s0, action: .insert(TestEntity()))
+        let store = Store<TestState, TestAction>(
+            initialState: s0,
+            reducer: testReducer,
+            undo: undo
+        )
+
+        store.send(.insert(TestEntity()))
 
         #expect(undo.canUndo)
-        let restored = undo.undo(current: s0)
-        #expect(restored == s0)
+        #expect(store.canUndo)
+        store.undo()
+        #expect(store.state == s0)
+        #expect(store.canRedo)
+        store.redo()
+        #expect(store.state.items.count == 1)
+    }
+
+    @MainActor
+    @Test("undo(current:) and redo(current:) honor restoresOnUndo == false")
+    func directUndoAndRedoHonorRestoresOnUndoFalse() {
+        let undo = UndoPlugin<PartialRestoreUndoState, PartialRestoreUndoAction>()
+        let s0 = PartialRestoreUndoState(count: 0, session: ExcludedSessionSlice(token: "t0"))
+        var s1 = s0
+        s1.count = 1
+        s1.session.token = "t1"
+
+        undo.record(state: s0, action: .increment)
+
+        let afterUndo = undo.undo(current: s1)
+        #expect(afterUndo?.count == 0)
+        #expect(afterUndo?.session.token == "t1")
+
+        var s0MutatedSession = afterUndo!
+        s0MutatedSession.session.token = "t2"
+
+        let afterRedo = undo.redo(current: s0MutatedSession)
+        #expect(afterRedo?.count == 1)
+        #expect(afterRedo?.session.token == "t2")
     }
 
     @MainActor
@@ -374,10 +404,8 @@ struct UndoPluginTests {
     func nonPositiveMaxDepthDisablesSnapshots() {
         for depth in [0, -3] {
             let undo = UndoPlugin<TestState, TestAction>(maxDepth: depth)
-            let plugins = PluginHost<TestState, TestAction>()
-            plugins.register(undo)
             let store = Store<TestState, TestAction>(
-                initialState: TestState(), reducer: testReducer, plugins: plugins)
+                initialState: TestState(), reducer: testReducer, undo: undo)
             let undoManager = UndoManager()
             store.undoManager = undoManager
 
@@ -395,9 +423,7 @@ struct UndoPluginTests {
     @Test("clear resets undo and redo stacks")
     func clearResetsStacks() {
         let undo = UndoPlugin<TestState, TestAction>()
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undo)
-        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, undo: undo)
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
         store.undoManager = undoManager
@@ -431,9 +457,7 @@ struct UndoPluginTests {
                 return nil
             }
         )
-        let plugins = PluginHost<TestState, TestAction>()
-        plugins.register(undo)
-        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, undo: undo)
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
         store.undoManager = undoManager
@@ -444,4 +468,21 @@ struct UndoPluginTests {
 
         #expect(undoManager.undoActionName == "Add Item")
     }
+}
+
+@Swidux
+nonisolated private struct ExcludedSessionSlice: Equatable, Sendable {
+    var token: String = "initial"
+
+    static var restoresOnUndo: Bool { false }
+}
+
+@Swidux
+nonisolated private struct PartialRestoreUndoState: Equatable, Sendable {
+    var count: Int = 0
+    @Slice var session: ExcludedSessionSlice = .init()
+}
+
+private enum PartialRestoreUndoAction: Sendable, Equatable {
+    case increment
 }

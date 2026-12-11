@@ -34,8 +34,8 @@ import Foundation
 /// ```
 public protocol SwiduxReducer<State, Action, RootAction, Environment> {
     associatedtype State
-    associatedtype Action
-    associatedtype RootAction
+    associatedtype Action: Sendable
+    associatedtype RootAction: Sendable
     associatedtype Environment
 
     /// Synchronously mutates state in response to an action.

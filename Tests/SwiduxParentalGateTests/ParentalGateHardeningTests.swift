@@ -82,12 +82,10 @@ struct ParentalGateHardeningTests {
         initialState: GateHostState = GateHostState(),
         plugin: ParentalGatePlugin<GateHostState, GateHostAction>
     ) -> Store<GateHostState, GateHostAction> {
-        let plugins = PluginHost<GateHostState, GateHostAction>()
-        plugins.register(plugin)
-        return Store(
+        Store(
             initialState: initialState,
             reducer: { _, _ in nil },
-            plugins: plugins
+            plugins: [plugin]
         )
     }
 
@@ -197,25 +195,30 @@ struct ParentalGateHardeningTests {
 
     @Test("Zero cooldown resets attempts after attemptLimit without setting cooldownUntil")
     func zeroCooldownDoesNotLockOut() async throws {
+        let fixedChallenge = MathChallenge(left: 2, right: 3, op: .plus)
         let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
             state: \.parentalGate,
             action: GateHostAction.parentalGate,
             extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
+            challengeSource: .fixed(fixedChallenge),
             attemptLimit: 2,
             cooldown: .zero
         )
-        let plugins = PluginHost<GateHostState, GateHostAction>()
-        plugins.register(plugin)
         let testStore = TestStore(
             initialState: GateHostState(),
             reducer: { _, _ in nil },
-            plugins: plugins
+            plugins: [plugin]
         )
 
-        try testStore.send(.parentalGate(.request(reason: "purchase")))
-        for _ in 0..<2 {
-            let wrong = (testStore.state.parentalGate.challenge?.expected ?? 0) + 1
-            try testStore.send(.parentalGate(.submitAnswer(wrong)))
+        try testStore.send(.parentalGate(.request(reason: "purchase"))) {
+            $0.parentalGate.pendingReason = "purchase"
+            $0.parentalGate.challenge = fixedChallenge
+        }
+        for attempt in 1...2 {
+            let wrong = fixedChallenge.expected + 1
+            try testStore.send(.parentalGate(.submitAnswer(wrong))) {
+                $0.parentalGate.attempts = attempt < 2 ? attempt : 0
+            }
             try await testStore.receive(.parentalGate(.answerRejected))
         }
         try await testStore.finish()

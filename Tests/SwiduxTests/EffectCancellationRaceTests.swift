@@ -10,7 +10,7 @@ struct EffectCancellationRaceTests {
     func immediateCancellation() async {
         let ran = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
-            cancellable(id: "work") { _ in ran.value = true }
+            Effect.cancellable(id: "work") { _ in ran.value = true }
         }
         store.send(.noOp)
         store.cancel(id: "work")
@@ -25,7 +25,7 @@ struct EffectCancellationRaceTests {
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
             let older: Bool
             if case .noOp = action { older = true } else { older = false }
-            return cancellable(id: "search", cancelInFlight: true) { _ in
+            return Effect.cancellable(id: "search", cancelInFlight: true) { _ in
                 if older { oldRan.value = true } else { newRan.value = true }
             }
         }
@@ -47,7 +47,7 @@ struct EffectCancellationRaceTests {
                 state.items.append(value)
                 return nil
             }
-            return cancellable(id: "fetch") { send in
+            return Effect.cancellable(id: "fetch") { send in
                 started.continuation.yield()
                 for await _ in resume.stream { break }
                 await send(.insert(entity))
@@ -98,9 +98,9 @@ extension EffectCancellationRaceTests {
         let cancelled = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             Effect { send in
-                let download: Effect<TestAction> = cancellable(id: "download") { _ in }
+                let download: Effect<TestAction> = Effect.cancellable(id: "download") { _ in }
                 try await download(send)
-                let playback: Effect<TestAction> = cancellable(id: "playback") { _ in
+                let playback: Effect<TestAction> = Effect.cancellable(id: "playback") { _ in
                     playbackStarted.continuation.yield()
                     for await _ in release.stream { break }
                     cancelled.value = Task.isCancelled
@@ -124,8 +124,8 @@ extension EffectCancellationRaceTests {
         let release = AsyncStream<Void>.makeStream()
         let cancelled = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
-            cancellable(id: "scope") { send in
-                let nested: Effect<TestAction> = cancellable(id: "scope") { _ in }
+            Effect.cancellable(id: "scope") { send in
+                let nested: Effect<TestAction> = Effect.cancellable(id: "scope") { _ in }
                 try await nested(send)
                 outerParked.continuation.yield()
                 for await _ in release.stream { break }
@@ -144,7 +144,7 @@ extension EffectCancellationRaceTests {
     func mappedMetadataIsPreserved() async {
         let ran = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
-            let effect: Effect<String> = cancellable(id: "mapped") { _ in ran.value = true }
+            let effect: Effect<String> = Effect.cancellable(id: "mapped") { _ in ran.value = true }
             return effect.map { .effectAction($0) }
         }
         store.send(.noOp)
@@ -162,7 +162,7 @@ extension EffectCancellationRaceTests {
             Effect { send in
                 started.continuation.yield()
                 for await _ in release.stream { break }
-                let future: Effect<TestAction> = cancellable(id: "future") { _ in ran.value = true }
+                let future: Effect<TestAction> = Effect.cancellable(id: "future") { _ in ran.value = true }
                 try await future(send)
             }
         }
@@ -191,7 +191,9 @@ extension EffectCancellationRaceTests {
         Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
             case .noOp:
-                return cancellable(id: "search", cancelInFlight: cancelInFlight, onCancel: .effectAction("cancelled")) {
+                return Effect.cancellable(
+                    id: "search", cancelInFlight: cancelInFlight, onCancel: .effectAction("cancelled")
+                ) {
                     send in
                     started.yield()
                     do {
@@ -202,7 +204,7 @@ extension EffectCancellationRaceTests {
                     }
                 }
             case .delete:
-                return cancel(id: "search")
+                return .cancel(id: "search")
             case .effectAction(let entry):
                 log.value.append(entry)
                 return nil
@@ -294,7 +296,7 @@ extension EffectCancellationRaceTests {
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
             case .noOp:
-                let effect: Effect<String> = cancellable(id: "mapped", onCancel: "cancelled") { _ in
+                let effect: Effect<String> = Effect.cancellable(id: "mapped", onCancel: "cancelled") { _ in
                     started.yield()
                     try await Task.sleep(for: .seconds(60))
                 }
@@ -346,7 +348,7 @@ extension EffectCancellationRaceTests {
         let store = makeHostStore(log: log) {
             Effect { send in
                 for await value in events {
-                    let fetch: Effect<TestAction> = cancellable(
+                    let fetch: Effect<TestAction> = Effect.cancellable(
                         id: "fetch", cancelInFlight: true, onCancel: .effectAction("fetch \(value) cancelled")
                     ) { send in
                         fetchStarted.continuation.yield()
@@ -378,11 +380,11 @@ extension EffectCancellationRaceTests {
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { send in
-                let slow: Effect<TestAction> = cancellable(id: "slow") { _ in
+                let slow: Effect<TestAction> = Effect.cancellable(id: "slow") { _ in
                     started.continuation.yield("slow")
                     try await Task.sleep(for: .seconds(60))
                 }
-                let sibling: Effect<TestAction> = cancellable(id: "sibling") { send in
+                let sibling: Effect<TestAction> = Effect.cancellable(id: "sibling") { send in
                     started.continuation.yield("sibling")
                     for await _ in release.stream { break }
                     siblingCancelled.value = Task.isCancelled
@@ -414,12 +416,12 @@ extension EffectCancellationRaceTests {
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { send in
-                let first: Effect<TestAction> = cancellable(id: "latest", cancelInFlight: true) { send in
+                let first: Effect<TestAction> = Effect.cancellable(id: "latest", cancelInFlight: true) { send in
                     firstStarted.continuation.yield()
                     try await Task.sleep(for: .seconds(60))
                     await send(.effectAction("stale"))
                 }
-                let second: Effect<TestAction> = cancellable(id: "latest", cancelInFlight: true) { send in
+                let second: Effect<TestAction> = Effect.cancellable(id: "latest", cancelInFlight: true) { send in
                     await send(.effectAction("latest"))
                 }
                 await withTaskGroup(of: Void.self) { group in
@@ -441,8 +443,8 @@ extension EffectCancellationRaceTests {
     func nestedCancelInFlightSparesEnclosingScope() async throws {
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
-            cancellable(id: "scope") { send in
-                let inner: Effect<TestAction> = cancellable(id: "scope", cancelInFlight: true) { _ in }
+            Effect.cancellable(id: "scope") { send in
+                let inner: Effect<TestAction> = Effect.cancellable(id: "scope", cancelInFlight: true) { _ in }
                 try await inner(send)
                 await send(.effectAction("outer survived"))
             }
@@ -468,7 +470,7 @@ extension EffectCancellationRaceTests {
     ) -> Store<TestState, TestAction> {
         makeHostStore(log: log) {
             let host: @Sendable (@escaping Send<TestAction>) async throws -> Void = { send in
-                let search: Effect<TestAction> = cancellable(
+                let search: Effect<TestAction> = Effect.cancellable(
                     id: "search", onCancel: .effectAction("search cancelled")
                 ) { _ in
                     started.yield()
@@ -477,8 +479,8 @@ extension EffectCancellationRaceTests {
                 try await search(send)
             }
             return hostReports
-                ? cancellable(id: "screen", onCancel: .effectAction("screen cancelled"), host)
-                : cancellable(id: "screen", host)
+                ? Effect.cancellable(id: "screen", onCancel: .effectAction("screen cancelled"), host)
+                : Effect.cancellable(id: "screen", host)
         }
     }
 
@@ -594,7 +596,7 @@ extension EffectCancellationRaceTests {
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
             case .noOp:
-                return cancellable(id: "upload", onCancel: .effectAction("upload cancelled")) { send in
+                return Effect.cancellable(id: "upload", onCancel: .effectAction("upload cancelled")) { send in
                     await send(.effectAction("upload succeeded"))
                     returned.value = true
                 }
@@ -641,7 +643,7 @@ extension EffectCancellationRaceTests {
         let registrar = ImmediateCancellingRegistrar()
         let context = EffectContext(registrar: registrar, taskID: UUID())
         let ran = SendableBox(false)
-        let nested: Effect<TestAction> = cancellable(id: "nested") { _ in
+        let nested: Effect<TestAction> = Effect.cancellable(id: "nested") { _ in
             ran.value = true
         }
 
@@ -658,7 +660,7 @@ extension EffectCancellationRaceTests {
     @Test("runInChildTask does not start operation if scope is already cancelled")
     func runInChildTaskAbortsWhenAlreadyCancelled() async {
         let ran = SendableBox(false)
-        let effect: Effect<TestAction> = cancellable(id: "child") { _ in
+        let effect: Effect<TestAction> = Effect.cancellable(id: "child") { _ in
             ran.value = true
         }
         let cancellation = ScopeCancellation()

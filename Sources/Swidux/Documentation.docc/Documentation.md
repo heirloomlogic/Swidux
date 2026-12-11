@@ -16,11 +16,12 @@ The dispatch cycle:
 
 ```
 View → store.send(.action)
-  → willReduce hooks (UndoPlugin snapshots here)
+  → UndoPlugin snapshots before mutation (if configured and undoable)
+  → willReduce hooks
   → reducer mutates state in place, optionally returns Effect
   → plugin reducers handle their own actions
-  → afterReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
-  → observer tree updates only changed properties (per-property observation)
+  → afterReduce / didReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
+  → observer tree projects only changed properties (per-property observation)
   → effects run on a background actor; results dispatch back via @MainActor send
 ```
 
@@ -75,15 +76,14 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 ### Store
 
 - ``Store``
-- ``Store/mutate(awaiting:merging:)``
 - ``Store/binding(_:sending:)``
 - ``SwiduxObservable``
 - ``SwiduxReducer``
-- ``SwiduxDispatcher``
 - ``Effect``
 - ``Send``
-- ``cancellable(id:cancelInFlight:_:)``
-- ``cancel(id:)``
+- ``Effect/cancellable(id:cancelInFlight:onCancel:_:)``
+- ``Effect/cancellable(id:cancelInFlight:onCancel:)``
+- ``Effect/cancel(id:)``
 
 ### Built-in Plugins
 
@@ -94,6 +94,7 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 
 - ``TestStore``
 - ``TestStoreError``
+- ``Exhaustivity``
 
 ### Preferences
 
@@ -106,4 +107,4 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 ### Plugin Protocol
 
 - ``SwiduxPlugin``
-- ``PluginHost``
+- <doc:PluginArchitecture>

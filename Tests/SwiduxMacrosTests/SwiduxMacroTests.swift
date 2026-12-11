@@ -58,20 +58,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class SimpleStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension SimpleState: SwiduxObservable {
                     typealias Observer = SimpleStateObserver
-
-                    @MainActor
-                    init(observer: SimpleStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SimpleStateObserver {
@@ -85,7 +80,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -93,9 +87,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -123,11 +116,11 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class MultiStateObserver: Sendable {
-                    var name: String
-                    var age: Int
-                    var isActive: Bool
+                    fileprivate(set) var name: String
+                    fileprivate(set) var age: Int
+                    fileprivate(set) var isActive: Bool
 
-                    init(name: String = "", age: Int = 0, isActive: Bool = false) {
+                    fileprivate init(name: String, age: Int, isActive: Bool) {
                         self.name = name
                         self.age = age
                         self.isActive = isActive
@@ -136,13 +129,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension MultiState: SwiduxObservable {
                     typealias Observer = MultiStateObserver
-
-                    @MainActor
-                    init(observer: MultiStateObserver) {
-                        self.name = observer.name
-                        self.age = observer.age
-                        self.isActive = observer.isActive
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MultiStateObserver {
@@ -160,7 +146,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.isActive = snapshot.isActive
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -168,11 +153,10 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.name = SwiduxRestore.restored(current.name, from: snapshot.name)
-                        self.age = SwiduxRestore.restored(current.age, from: snapshot.age)
-                        self.isActive = SwiduxRestore.restored(current.isActive, from: snapshot.isActive)
+                        self.name = _SwiduxRestore.restored(current.name, from: snapshot.name)
+                        self.age = _SwiduxRestore.restored(current.age, from: snapshot.age)
+                        self.isActive = _SwiduxRestore.restored(current.isActive, from: snapshot.isActive)
                     }
                 }
                 """,
@@ -198,20 +182,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class StoreStateObserver: Sendable {
-                    var items: IdentifiedArrayOf<Item>
+                    fileprivate(set) var items: IdentifiedArrayOf<Item>
 
-                    init(items: IdentifiedArrayOf<Item> = .init()) {
+                    fileprivate init(items: IdentifiedArrayOf<Item>) {
                         self.items = items
                     }
                 }
 
                 extension StoreState: SwiduxObservable {
                     typealias Observer = StoreStateObserver
-
-                    @MainActor
-                    init(observer: StoreStateObserver) {
-                        self.items = observer.items
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> StoreStateObserver {
@@ -225,7 +204,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.items = snapshot.items
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -233,9 +211,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.items = SwiduxRestore.restored(current.items, from: snapshot.items)
+                        self.items = _SwiduxRestore.restored(current.items, from: snapshot.items)
                     }
                 }
                 """,
@@ -261,10 +238,10 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class MultiCollectionStateObserver: Sendable {
-                    var decks: [Deck]
-                    var cards: [Card]
+                    fileprivate(set) var decks: [Deck]
+                    fileprivate(set) var cards: [Card]
 
-                    init(decks: [Deck] = [], cards: [Card] = []) {
+                    fileprivate init(decks: [Deck], cards: [Card]) {
                         self.decks = decks
                         self.cards = cards
                     }
@@ -272,12 +249,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension MultiCollectionState: SwiduxObservable {
                     typealias Observer = MultiCollectionStateObserver
-
-                    @MainActor
-                    init(observer: MultiCollectionStateObserver) {
-                        self.decks = observer.decks
-                        self.cards = observer.cards
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MultiCollectionStateObserver {
@@ -293,7 +264,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.cards = snapshot.cards
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -301,10 +271,9 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.decks = SwiduxRestore.restored(current.decks, from: snapshot.decks)
-                        self.cards = SwiduxRestore.restored(current.cards, from: snapshot.cards)
+                        self.decks = _SwiduxRestore.restored(current.decks, from: snapshot.decks)
+                        self.cards = _SwiduxRestore.restored(current.cards, from: snapshot.cards)
                     }
                 }
                 """,
@@ -332,10 +301,10 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class ParentStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
                     let child: ChildState.Observer
 
-                    init(count: Int = 0, child: ChildState.Observer = ChildState.makeObserver(from: .init())) {
+                    fileprivate init(count: Int, child: ChildState.Observer) {
                         self.count = count
                         self.child = child
                     }
@@ -343,12 +312,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension ParentState: SwiduxObservable {
                     typealias Observer = ParentStateObserver
-
-                    @MainActor
-                    init(observer: ParentStateObserver) {
-                        self.count = observer.count
-                        self.child = ChildState(observer: observer.child)
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ParentStateObserver {
@@ -364,7 +327,6 @@ final class SwiduxMacroTests: XCTestCase {
                         ChildState.apply(snapshot.child, to: observer.child)
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -372,10 +334,9 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
-                        self.child = SwiduxRestore.restored(current.child, from: snapshot.child)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
                 """,
@@ -403,11 +364,10 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class AppStateObserver: Sendable {
-                    var counters: IdentifiedArrayOf<Counter>
+                    fileprivate(set) var counters: IdentifiedArrayOf<Counter>
                     let ui: UIState.Observer
 
-                    init(counters: IdentifiedArrayOf<Counter> = .init(), \
-                ui: UIState.Observer = UIState.makeObserver(from: .init())) {
+                    fileprivate init(counters: IdentifiedArrayOf<Counter>, ui: UIState.Observer) {
                         self.counters = counters
                         self.ui = ui
                     }
@@ -415,12 +375,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension AppState: SwiduxObservable {
                     typealias Observer = AppStateObserver
-
-                    @MainActor
-                    init(observer: AppStateObserver) {
-                        self.counters = observer.counters
-                        self.ui = UIState(observer: observer.ui)
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> AppStateObserver {
@@ -436,7 +390,6 @@ final class SwiduxMacroTests: XCTestCase {
                         UIState.apply(snapshot.ui, to: observer.ui)
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -444,10 +397,9 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.counters = SwiduxRestore.restored(current.counters, from: snapshot.counters)
-                        self.ui = SwiduxRestore.restored(current.ui, from: snapshot.ui)
+                        self.counters = _SwiduxRestore.restored(current.counters, from: snapshot.counters)
+                        self.ui = _SwiduxRestore.restored(current.ui, from: snapshot.ui)
                     }
                 }
                 """,
@@ -495,20 +447,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class SkippedStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension SkippedState: SwiduxObservable {
                     typealias Observer = SkippedStateObserver
-
-                    @MainActor
-                    init(observer: SkippedStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SkippedStateObserver {
@@ -522,7 +469,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -530,9 +476,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -566,20 +511,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class CombinedStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension CombinedState: SwiduxObservable {
                     typealias Observer = CombinedStateObserver
-
-                    @MainActor
-                    init(observer: CombinedStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CombinedStateObserver {
@@ -593,7 +533,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -601,9 +540,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -612,6 +550,62 @@ final class SwiduxMacroTests: XCTestCase {
                     message:
                         "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed",
                     line: 4,
+                    column: 5
+                )
+            ],
+            macros: macros
+        )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct MixedCombinedState: Equatable, Sendable {
+                var a: Int { 1 }, b: Int = 2
+            }
+            """,
+            expandedSource: """
+                struct MixedCombinedState: Equatable, Sendable {
+                    var a: Int { 1 }, b: Int = 2
+                }
+
+                @Observable
+                @MainActor
+                final class MixedCombinedStateObserver: Sendable {
+
+                }
+
+                extension MixedCombinedState: SwiduxObservable {
+                    typealias Observer = MixedCombinedStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> MixedCombinedStateObserver {
+                        MixedCombinedStateObserver(
+
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: MixedCombinedStateObserver) {
+
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message:
+                        "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed",
+                    line: 3,
                     column: 5
                 )
             ],
@@ -647,20 +641,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class QuietStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension QuietState: SwiduxObservable {
                     typealias Observer = QuietStateObserver
-
-                    @MainActor
-                    init(observer: QuietStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> QuietStateObserver {
@@ -674,7 +663,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -682,9 +670,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -724,10 +711,10 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class ObservedStateObserver: Sendable {
-                    var clamped: Int
-                    var watched: String
+                    fileprivate(set) var clamped: Int
+                    fileprivate(set) var watched: String
 
-                    init(clamped: Int = 0, watched: String = "") {
+                    fileprivate init(clamped: Int, watched: String) {
                         self.clamped = clamped
                         self.watched = watched
                     }
@@ -735,12 +722,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension ObservedState: SwiduxObservable {
                     typealias Observer = ObservedStateObserver
-
-                    @MainActor
-                    init(observer: ObservedStateObserver) {
-                        self.clamped = observer.clamped
-                        self.watched = observer.watched
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ObservedStateObserver {
@@ -756,7 +737,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.watched = snapshot.watched
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -764,10 +744,9 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.clamped = SwiduxRestore.restored(current.clamped, from: snapshot.clamped)
-                        self.watched = SwiduxRestore.restored(current.watched, from: snapshot.watched)
+                        self.clamped = _SwiduxRestore.restored(current.clamped, from: snapshot.clamped)
+                        self.watched = _SwiduxRestore.restored(current.watched, from: snapshot.watched)
                     }
                 }
                 """,
@@ -799,20 +778,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class ObservedInferStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension ObservedInferState: SwiduxObservable {
                     typealias Observer = ObservedInferStateObserver
-
-                    @MainActor
-                    init(observer: ObservedInferStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ObservedInferStateObserver {
@@ -826,7 +800,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -834,9 +807,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -876,9 +848,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class StateObserver: Sendable {
-                        var count: Int
+                        fileprivate(set) var count: Int
 
-                        init(count: Int = 0) {
+                        fileprivate init(count: Int) {
                             self.count = count
                         }
                     }
@@ -886,11 +858,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension Feature.State: SwiduxObservable {
                     typealias Observer = Feature.StateObserver
-
-                    @MainActor
-                    init(observer: Feature.StateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.StateObserver {
@@ -904,7 +871,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -912,9 +878,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -940,20 +905,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class NoDefaultStateObserver: Sendable {
-                    var name: String
+                    fileprivate(set) var name: String
 
-                    init(name: String) {
+                    fileprivate init(name: String) {
                         self.name = name
                     }
                 }
 
                 extension NoDefaultState: SwiduxObservable {
                     typealias Observer = NoDefaultStateObserver
-
-                    @MainActor
-                    init(observer: NoDefaultStateObserver) {
-                        self.name = observer.name
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> NoDefaultStateObserver {
@@ -967,7 +927,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.name = snapshot.name
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -975,9 +934,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.name = SwiduxRestore.restored(current.name, from: snapshot.name)
+                        self.name = _SwiduxRestore.restored(current.name, from: snapshot.name)
                     }
                 }
                 """,
@@ -1014,19 +972,11 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 public final class MixedAccessObserver: Sendable {
-                    public var shown: Int
-                    public internal(set) var readOnly: Int
-                    package var shared: Int
-                    var hidden: Int
+                    public fileprivate(set) var shown: Int
+                    public fileprivate(set) var readOnly: Int
+                    package fileprivate(set) var shared: Int
+                    fileprivate(set) var hidden: Int
                     fileprivate var secret: Int
-
-                    public init() {
-                        self.shown = 0
-                        self.readOnly = 0
-                        self.shared = 0
-                        self.hidden = 0
-                        self.secret = 0
-                    }
 
                     fileprivate init(shown: Int, readOnly: Int, shared: Int, hidden: Int, secret: Int) {
                         self.shown = shown
@@ -1039,15 +989,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension MixedAccess: SwiduxObservable {
                     public typealias Observer = MixedAccessObserver
-
-                    @MainActor
-                    public init(observer: MixedAccessObserver) {
-                        self.shown = observer.shown
-                        self.readOnly = observer.readOnly
-                        self.shared = observer.shared
-                        self.hidden = observer.hidden
-                        self.secret = observer.secret
-                    }
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> MixedAccessObserver {
@@ -1069,7 +1010,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.secret = snapshot.secret
                     }
 
-                    @MainActor
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1077,13 +1017,12 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.shown = SwiduxRestore.restored(current.shown, from: snapshot.shown)
-                        self.readOnly = SwiduxRestore.restored(current.readOnly, from: snapshot.readOnly)
-                        self.shared = SwiduxRestore.restored(current.shared, from: snapshot.shared)
-                        self.hidden = SwiduxRestore.restored(current.hidden, from: snapshot.hidden)
-                        self.secret = SwiduxRestore.restored(current.secret, from: snapshot.secret)
+                        self.shown = _SwiduxRestore.restored(current.shown, from: snapshot.shown)
+                        self.readOnly = _SwiduxRestore.restored(current.readOnly, from: snapshot.readOnly)
+                        self.shared = _SwiduxRestore.restored(current.shared, from: snapshot.shared)
+                        self.hidden = _SwiduxRestore.restored(current.hidden, from: snapshot.hidden)
+                        self.secret = _SwiduxRestore.restored(current.secret, from: snapshot.secret)
                     }
                 }
                 """,
@@ -1107,24 +1046,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 public final class PublicStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    public init() {
-                        self.count = 0
-                    }
-
-                    init(count: Int) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension PublicState: SwiduxObservable {
                     public typealias Observer = PublicStateObserver
-
-                    @MainActor
-                    public init(observer: PublicStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicStateObserver {
@@ -1138,7 +1068,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1146,9 +1075,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -1163,7 +1091,7 @@ final class SwiduxMacroTests: XCTestCase {
     // reference. Without these diagnostics the error surfaces inside the macro
     // expansion buffer instead of on the property the author wrote.
 
-    func testUnqualifiedNestedTypeEmitsDiagnostic() throws {
+    func testUnqualifiedNestedTypeIsAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1185,20 +1113,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class PersistenceStateObserver: Sendable {
-                    var phase: HydrationPhase
+                    fileprivate(set) var phase: PersistenceState.HydrationPhase
 
-                    init(phase: HydrationPhase = .loading) {
+                    fileprivate init(phase: PersistenceState.HydrationPhase) {
                         self.phase = phase
                     }
                 }
 
                 extension PersistenceState: SwiduxObservable {
                     typealias Observer = PersistenceStateObserver
-
-                    @MainActor
-                    init(observer: PersistenceStateObserver) {
-                        self.phase = observer.phase
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PersistenceStateObserver {
@@ -1212,7 +1135,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1220,21 +1142,11 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.phase = SwiduxRestore.restored(current.phase, from: snapshot.phase)
+                        self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'PersistenceState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 6,
-                    column: 16,
-                    fixIts: [FixItSpec(message: "Qualify with 'PersistenceState.HydrationPhase'")]
-                )
-            ],
             macros: macros
         )
     }
@@ -1261,20 +1173,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class PersistenceStateObserver: Sendable {
-                    var phase: PersistenceState.HydrationPhase
+                    fileprivate(set) var phase: PersistenceState.HydrationPhase
 
-                    init(phase: PersistenceState.HydrationPhase = .loading) {
+                    fileprivate init(phase: PersistenceState.HydrationPhase) {
                         self.phase = phase
                     }
                 }
 
                 extension PersistenceState: SwiduxObservable {
                     typealias Observer = PersistenceStateObserver
-
-                    @MainActor
-                    init(observer: PersistenceStateObserver) {
-                        self.phase = observer.phase
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PersistenceStateObserver {
@@ -1288,7 +1195,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1296,9 +1202,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.phase = SwiduxRestore.restored(current.phase, from: snapshot.phase)
+                        self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
                 """,
@@ -1306,7 +1211,7 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testUnqualifiedNestedTypeInOptionalEmitsDiagnostic() throws {
+    func testUnqualifiedNestedTypeInOptionalIsAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1328,20 +1233,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class OptionalPhaseStateObserver: Sendable {
-                    var phase: HydrationPhase?
+                    fileprivate(set) var phase: OptionalPhaseState.HydrationPhase?
 
-                    init(phase: HydrationPhase? = nil) {
+                    fileprivate init(phase: OptionalPhaseState.HydrationPhase?) {
                         self.phase = phase
                     }
                 }
 
                 extension OptionalPhaseState: SwiduxObservable {
                     typealias Observer = OptionalPhaseStateObserver
-
-                    @MainActor
-                    init(observer: OptionalPhaseStateObserver) {
-                        self.phase = observer.phase
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> OptionalPhaseStateObserver {
@@ -1355,7 +1255,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1363,26 +1262,16 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.phase = SwiduxRestore.restored(current.phase, from: snapshot.phase)
+                        self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'OptionalPhaseState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 6,
-                    column: 16,
-                    fixIts: [FixItSpec(message: "Qualify with 'OptionalPhaseState.HydrationPhase'")]
-                )
-            ],
             macros: macros
         )
     }
 
-    func testUnqualifiedNestedTypeInGenericArgumentsEmitsDiagnostic() throws {
+    func testUnqualifiedNestedTypeInGenericArgumentsIsAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1406,10 +1295,11 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class GenericPhaseStateObserver: Sendable {
-                    var boxed: Optional<HydrationPhase>
-                    var phases: Set<HydrationPhase>
+                    fileprivate(set) var boxed: Optional<GenericPhaseState.HydrationPhase>
+                    fileprivate(set) var phases: Set<GenericPhaseState.HydrationPhase>
 
-                    init(boxed: Optional<HydrationPhase> = nil, phases: Set<HydrationPhase> = []) {
+                    fileprivate init(boxed: Optional<GenericPhaseState.HydrationPhase>, phases: \
+                Set<GenericPhaseState.HydrationPhase>) {
                         self.boxed = boxed
                         self.phases = phases
                     }
@@ -1417,12 +1307,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension GenericPhaseState: SwiduxObservable {
                     typealias Observer = GenericPhaseStateObserver
-
-                    @MainActor
-                    init(observer: GenericPhaseStateObserver) {
-                        self.boxed = observer.boxed
-                        self.phases = observer.phases
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> GenericPhaseStateObserver {
@@ -1438,7 +1322,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phases = snapshot.phases
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1446,34 +1329,17 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.boxed = SwiduxRestore.restored(current.boxed, from: snapshot.boxed)
-                        self.phases = SwiduxRestore.restored(current.phases, from: snapshot.phases)
+                        self.boxed = _SwiduxRestore.restored(current.boxed, from: snapshot.boxed)
+                        self.phases = _SwiduxRestore.restored(current.phases, from: snapshot.phases)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'GenericPhaseState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 6,
-                    column: 25,
-                    fixIts: [FixItSpec(message: "Qualify with 'GenericPhaseState.HydrationPhase'")]
-                ),
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'GenericPhaseState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 7,
-                    column: 21,
-                    fixIts: [FixItSpec(message: "Qualify with 'GenericPhaseState.HydrationPhase'")]
-                ),
-            ],
             macros: macros
         )
     }
 
-    func testUnqualifiedNestedTypeInCollectionsEmitsDiagnostics() throws {
+    func testUnqualifiedNestedTypeInCollectionsIsAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1497,10 +1363,11 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class CollectionStateObserver: Sendable {
-                    var phases: [HydrationPhase]
-                    var map: [HydrationPhase: HydrationPhase]
+                    fileprivate(set) var phases: [CollectionState.HydrationPhase]
+                    fileprivate(set) var map: [CollectionState.HydrationPhase: CollectionState.HydrationPhase]
 
-                    init(phases: [HydrationPhase] = [], map: [HydrationPhase: HydrationPhase] = [:]) {
+                    fileprivate init(phases: [CollectionState.HydrationPhase], map: [CollectionState.HydrationPhase: \
+                CollectionState.HydrationPhase]) {
                         self.phases = phases
                         self.map = map
                     }
@@ -1508,12 +1375,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension CollectionState: SwiduxObservable {
                     typealias Observer = CollectionStateObserver
-
-                    @MainActor
-                    init(observer: CollectionStateObserver) {
-                        self.phases = observer.phases
-                        self.map = observer.map
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CollectionStateObserver {
@@ -1529,7 +1390,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.map = snapshot.map
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1537,41 +1397,17 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.phases = SwiduxRestore.restored(current.phases, from: snapshot.phases)
-                        self.map = SwiduxRestore.restored(current.map, from: snapshot.map)
+                        self.phases = _SwiduxRestore.restored(current.phases, from: snapshot.phases)
+                        self.map = _SwiduxRestore.restored(current.map, from: snapshot.map)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'CollectionState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 6,
-                    column: 18,
-                    fixIts: [FixItSpec(message: "Qualify with 'CollectionState.HydrationPhase'")]
-                ),
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'CollectionState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 7,
-                    column: 15,
-                    fixIts: [FixItSpec(message: "Qualify with 'CollectionState.HydrationPhase'")]
-                ),
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'HydrationPhase' must be written with its qualified name 'CollectionState.HydrationPhase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 7,
-                    column: 31,
-                    fixIts: [FixItSpec(message: "Qualify with 'CollectionState.HydrationPhase'")]
-                ),
-            ],
             macros: macros
         )
     }
 
-    func testUnqualifiedNestedStructClassAndTypealiasAreDiagnosed() throws {
+    func testUnqualifiedNestedStructClassAndTypealiasAreAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1605,11 +1441,12 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class MixedNestedStateObserver: Sendable {
-                    var config: Config
-                    var handle: Handle?
-                    var count: Count
+                    fileprivate(set) var config: MixedNestedState.Config
+                    fileprivate(set) var handle: MixedNestedState.Handle?
+                    fileprivate(set) var count: MixedNestedState.Count
 
-                    init(config: Config = .init(), handle: Handle? = nil, count: Count = 0) {
+                    fileprivate init(config: MixedNestedState.Config, handle: MixedNestedState.Handle?, count: \
+                MixedNestedState.Count) {
                         self.config = config
                         self.handle = handle
                         self.count = count
@@ -1618,13 +1455,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension MixedNestedState: SwiduxObservable {
                     typealias Observer = MixedNestedStateObserver
-
-                    @MainActor
-                    init(observer: MixedNestedStateObserver) {
-                        self.config = observer.config
-                        self.handle = observer.handle
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MixedNestedStateObserver {
@@ -1642,7 +1472,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1650,42 +1479,18 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.config = SwiduxRestore.restored(current.config, from: snapshot.config)
-                        self.handle = SwiduxRestore.restored(current.handle, from: snapshot.handle)
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.config = _SwiduxRestore.restored(current.config, from: snapshot.config)
+                        self.handle = _SwiduxRestore.restored(current.handle, from: snapshot.handle)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'Config' must be written with its qualified name 'MixedNestedState.Config'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 10,
-                    column: 17,
-                    fixIts: [FixItSpec(message: "Qualify with 'MixedNestedState.Config'")]
-                ),
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'Handle' must be written with its qualified name 'MixedNestedState.Handle'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 11,
-                    column: 17,
-                    fixIts: [FixItSpec(message: "Qualify with 'MixedNestedState.Handle'")]
-                ),
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'Count' must be written with its qualified name 'MixedNestedState.Count'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 12,
-                    column: 16,
-                    fixIts: [FixItSpec(message: "Qualify with 'MixedNestedState.Count'")]
-                ),
-            ],
             macros: macros
         )
     }
 
-    func testUnqualifiedNestedTypeAsMemberBaseEmitsDiagnostic() throws {
+    func testUnqualifiedNestedTypeAsMemberBaseIsAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1711,20 +1516,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class MemberBaseStateObserver: Sendable {
-                    var value: Wrapper.Inner
+                    fileprivate(set) var value: MemberBaseState.Wrapper.Inner
 
-                    init(value: Wrapper.Inner = .init()) {
+                    fileprivate init(value: MemberBaseState.Wrapper.Inner) {
                         self.value = value
                     }
                 }
 
                 extension MemberBaseState: SwiduxObservable {
                     typealias Observer = MemberBaseStateObserver
-
-                    @MainActor
-                    init(observer: MemberBaseStateObserver) {
-                        self.value = observer.value
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MemberBaseStateObserver {
@@ -1738,7 +1538,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.value = snapshot.value
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1746,30 +1545,19 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.value = SwiduxRestore.restored(current.value, from: snapshot.value)
+                        self.value = _SwiduxRestore.restored(current.value, from: snapshot.value)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'Wrapper' must be written with its qualified name 'MemberBaseState.Wrapper'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 8,
-                    column: 16,
-                    fixIts: [FixItSpec(message: "Qualify with 'MemberBaseState.Wrapper'")]
-                )
-            ],
             macros: macros
         )
     }
 
-    // A file-scope type of the same name is the *worst* case, not an excuse to stay
-    // quiet: inside the struct body the nested type shadows it, so the property's
-    // real type is the nested one while the peer observer silently binds the
-    // file-scope one — a type mismatch even further from the cause.
-    func testNestedTypeShadowingFileScopeTypeIsDiagnosed() throws {
+    // A file-scope type of the same name is the *worst* case, so inside the struct
+    // body the nested type shadows it and `@Swidux` auto-qualifies it with the
+    // enclosing struct's name.
+    func testNestedTypeShadowingFileScopeTypeIsAutoQualified() throws {
         assertMacroExpansion(
             """
             enum Phase: Sendable, Equatable {
@@ -1798,20 +1586,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class ShadowStateObserver: Sendable {
-                    var phase: Phase
+                    fileprivate(set) var phase: ShadowState.Phase
 
-                    init(phase: Phase = .loading) {
+                    fileprivate init(phase: ShadowState.Phase) {
                         self.phase = phase
                     }
                 }
 
                 extension ShadowState: SwiduxObservable {
                     typealias Observer = ShadowStateObserver
-
-                    @MainActor
-                    init(observer: ShadowStateObserver) {
-                        self.phase = observer.phase
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowStateObserver {
@@ -1825,7 +1608,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1833,28 +1615,18 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.phase = SwiduxRestore.restored(current.phase, from: snapshot.phase)
+                        self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'Phase' must be written with its qualified name 'ShadowState.Phase'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 10,
-                    column: 16,
-                    fixIts: [FixItSpec(message: "Qualify with 'ShadowState.Phase'")]
-                )
-            ],
             macros: macros
         )
     }
 
-    // `@Slice` builds the observer's type as `<baseTypeName>Observer`, which is
-    // equally unresolvable at file scope when the slice type is spelled bare.
-    func testUnqualifiedNestedSliceTypeEmitsDiagnostic() throws {
+    // `@Slice` auto-qualifies bare nested slice types across the observer and
+    // generated `makeObserver`/`apply` calls.
+    func testUnqualifiedNestedSliceTypeIsAutoQualified() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1876,9 +1648,9 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class SliceParentStateObserver: Sendable {
-                    let child: ChildState.Observer
+                    let child: SliceParentState.ChildState.Observer
 
-                    init(child: ChildState.Observer = ChildState.makeObserver(from: .init())) {
+                    fileprivate init(child: SliceParentState.ChildState.Observer) {
                         self.child = child
                     }
                 }
@@ -1887,23 +1659,17 @@ final class SwiduxMacroTests: XCTestCase {
                     typealias Observer = SliceParentStateObserver
 
                     @MainActor
-                    init(observer: SliceParentStateObserver) {
-                        self.child = ChildState(observer: observer.child)
-                    }
-
-                    @MainActor
                     static func makeObserver(from state: Self) -> SliceParentStateObserver {
                         SliceParentStateObserver(
-                            child: ChildState.makeObserver(from: state.child)
+                            child: SliceParentState.ChildState.makeObserver(from: state.child)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: SliceParentStateObserver) {
-                        ChildState.apply(snapshot.child, to: observer.child)
+                        SliceParentState.ChildState.apply(snapshot.child, to: observer.child)
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1911,21 +1677,11 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.child = SwiduxRestore.restored(current.child, from: snapshot.child)
+                        self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Nested type 'ChildState' must be written with its qualified name 'SliceParentState.ChildState'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve",
-                    line: 6,
-                    column: 23,
-                    fixIts: [FixItSpec(message: "Qualify with 'SliceParentState.ChildState'")]
-                )
-            ],
             macros: macros
         )
     }
@@ -1957,20 +1713,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class ComputedOnlyStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension ComputedOnlyState: SwiduxObservable {
                     typealias Observer = ComputedOnlyStateObserver
-
-                    @MainActor
-                    init(observer: ComputedOnlyStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ComputedOnlyStateObserver {
@@ -1984,7 +1735,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -1992,9 +1742,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2028,9 +1777,8 @@ final class SwiduxMacroTests: XCTestCase {
                     let inferredInit: DetailState.Observer
                     let required: RequiredState.Observer
 
-                    init(customized: ChildState.Observer = ChildState.makeObserver(from: ChildState(count: 42)), \
-                inferredInit: DetailState.Observer = DetailState.makeObserver(from: .init(title: "Hi")), \
-                required: RequiredState.Observer) {
+                    fileprivate init(customized: ChildState.Observer, inferredInit: DetailState.Observer, required: \
+                RequiredState.Observer) {
                         self.customized = customized
                         self.inferredInit = inferredInit
                         self.required = required
@@ -2039,13 +1787,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension CustomSliceParent: SwiduxObservable {
                     typealias Observer = CustomSliceParentObserver
-
-                    @MainActor
-                    init(observer: CustomSliceParentObserver) {
-                        self.customized = ChildState(observer: observer.customized)
-                        self.inferredInit = DetailState(observer: observer.inferredInit)
-                        self.required = RequiredState(observer: observer.required)
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CustomSliceParentObserver {
@@ -2063,7 +1804,6 @@ final class SwiduxMacroTests: XCTestCase {
                         RequiredState.apply(snapshot.required, to: observer.required)
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2071,11 +1811,10 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.customized = SwiduxRestore.restored(current.customized, from: snapshot.customized)
-                        self.inferredInit = SwiduxRestore.restored(current.inferredInit, from: snapshot.inferredInit)
-                        self.required = SwiduxRestore.restored(current.required, from: snapshot.required)
+                        self.customized = _SwiduxRestore.restored(current.customized, from: snapshot.customized)
+                        self.inferredInit = _SwiduxRestore.restored(current.inferredInit, from: snapshot.inferredInit)
+                        self.required = _SwiduxRestore.restored(current.required, from: snapshot.required)
                     }
                 }
                 """,
@@ -2101,18 +1840,13 @@ final class SwiduxMacroTests: XCTestCase {
                 public final class PublicRequiredSliceParentObserver: Sendable {
                     public let required: ChildState.Observer
 
-                    public init(required: ChildState.Observer) {
+                    fileprivate init(required: ChildState.Observer) {
                         self.required = required
                     }
                 }
 
                 extension PublicRequiredSliceParent: SwiduxObservable {
                     public typealias Observer = PublicRequiredSliceParentObserver
-
-                    @MainActor
-                    public init(observer: PublicRequiredSliceParentObserver) {
-                        self.required = ChildState(observer: observer.required)
-                    }
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicRequiredSliceParentObserver {
@@ -2126,7 +1860,6 @@ final class SwiduxMacroTests: XCTestCase {
                         ChildState.apply(snapshot.required, to: observer.required)
                     }
 
-                    @MainActor
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2134,9 +1867,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.required = SwiduxRestore.restored(current.required, from: snapshot.required)
+                        self.required = _SwiduxRestore.restored(current.required, from: snapshot.required)
                     }
                 }
                 """,
@@ -2162,18 +1894,13 @@ final class SwiduxMacroTests: XCTestCase {
                 final class QualifiedSliceParentObserver: Sendable {
                     let child: ChildState.Observer
 
-                    init(child: ChildState.Observer = ChildState.makeObserver(from: ChildState(count: 7))) {
+                    fileprivate init(child: ChildState.Observer) {
                         self.child = child
                     }
                 }
 
                 extension QualifiedSliceParent: SwiduxObservable {
                     typealias Observer = QualifiedSliceParentObserver
-
-                    @MainActor
-                    init(observer: QualifiedSliceParentObserver) {
-                        self.child = ChildState(observer: observer.child)
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> QualifiedSliceParentObserver {
@@ -2187,7 +1914,6 @@ final class SwiduxMacroTests: XCTestCase {
                         ChildState.apply(snapshot.child, to: observer.child)
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2195,9 +1921,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.child = SwiduxRestore.restored(current.child, from: snapshot.child)
+                        self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
                 """,
@@ -2226,10 +1951,10 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class TypeObserver: Sendable {
-                        var `default`: Int
+                        fileprivate(set) var `default`: Int
                         let `switch`: `Child`.Observer
 
-                        init(`default`: Int = 0, `switch`: `Child`.Observer = `Child`.makeObserver(from: .init())) {
+                        fileprivate init(`default`: Int, `switch`: `Child`.Observer) {
                             self.`default` = `default`
                             self.`switch` = `switch`
                         }
@@ -2238,12 +1963,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension `enum`.`Type`: SwiduxObservable {
                     typealias Observer = `enum`.TypeObserver
-
-                    @MainActor
-                    init(observer: `enum`.TypeObserver) {
-                        self.`default` = observer.`default`
-                        self.`switch` = `Child`(observer: observer.`switch`)
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> `enum`.TypeObserver {
@@ -2259,7 +1978,6 @@ final class SwiduxMacroTests: XCTestCase {
                         `Child`.apply(snapshot.`switch`, to: observer.`switch`)
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2267,10 +1985,9 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.`default` = SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
-                        self.`switch` = SwiduxRestore.restored(current.`switch`, from: snapshot.`switch`)
+                        self.`default` = _SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
+                        self.`switch` = _SwiduxRestore.restored(current.`switch`, from: snapshot.`switch`)
                     }
                 }
                 """,
@@ -2299,7 +2016,7 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate final class StateObserver: Sendable {
                         fileprivate var count: Int
 
-                        fileprivate init(count: Int = 0) {
+                        fileprivate init(count: Int) {
                             self.count = count
                         }
                     }
@@ -2307,11 +2024,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension Outer.State: SwiduxObservable {
                     fileprivate typealias Observer = Outer.StateObserver
-
-                    @MainActor
-                    fileprivate init(observer: Outer.StateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Outer.StateObserver {
@@ -2325,7 +2037,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2333,9 +2044,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2362,9 +2072,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class StateObserver: Sendable {
-                        var count: Int
+                        fileprivate(set) var count: Int
 
-                        init(count: Int = 0) {
+                        fileprivate init(count: Int) {
                             self.count = count
                         }
                     }
@@ -2372,11 +2082,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension Outer.State: SwiduxObservable {
                     typealias Observer = Outer.StateObserver
-
-                    @MainActor
-                    init(observer: Outer.StateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Outer.StateObserver {
@@ -2390,7 +2095,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2398,9 +2102,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2427,13 +2130,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class StateObserver: Sendable {
-                        var count: Int
+                        fileprivate(set) var count: Int
 
-                        public init() {
-                            self.count = 0
-                        }
-
-                        init(count: Int) {
+                        fileprivate init(count: Int) {
                             self.count = count
                         }
                     }
@@ -2441,11 +2140,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension Feature.State: SwiduxObservable {
                     public typealias Observer = Feature.StateObserver
-
-                    @MainActor
-                    public init(observer: Feature.StateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> Feature.StateObserver {
@@ -2459,7 +2153,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2467,9 +2160,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2496,13 +2188,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class StateObserver: Sendable {
-                        var count: Int
+                        fileprivate(set) var count: Int
 
-                        package init() {
-                            self.count = 0
-                        }
-
-                        init(count: Int) {
+                        fileprivate init(count: Int) {
                             self.count = count
                         }
                     }
@@ -2510,11 +2198,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension Feature.State: SwiduxObservable {
                     package typealias Observer = Feature.StateObserver
-
-                    @MainActor
-                    package init(observer: Feature.StateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     package static func makeObserver(from state: Self) -> Feature.StateObserver {
@@ -2528,7 +2211,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     package static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2536,9 +2218,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2564,12 +2245,10 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class HandlerStateObserver: Sendable {
-                    var onStep: (Int) -> Void
-                    var onSendable: @Sendable () -> Void
+                    fileprivate(set) var onStep: (Int) -> Void
+                    fileprivate(set) var onSendable: @Sendable () -> Void
 
-                    init(onStep: @escaping (Int) -> Void = { _ in
-                        }, onSendable: @escaping @Sendable () -> Void = {
-                        }) {
+                    fileprivate init(onStep: @escaping (Int) -> Void, onSendable: @escaping @Sendable () -> Void) {
                         self.onStep = onStep
                         self.onSendable = onSendable
                     }
@@ -2577,12 +2256,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension HandlerState: SwiduxObservable {
                     typealias Observer = HandlerStateObserver
-
-                    @MainActor
-                    init(observer: HandlerStateObserver) {
-                        self.onStep = observer.onStep
-                        self.onSendable = observer.onSendable
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> HandlerStateObserver {
@@ -2598,7 +2271,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.onSendable = snapshot.onSendable
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2606,10 +2278,9 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.onStep = SwiduxRestore.restored(current.onStep, from: snapshot.onStep)
-                        self.onSendable = SwiduxRestore.restored(current.onSendable, from: snapshot.onSendable)
+                        self.onStep = _SwiduxRestore.restored(current.onStep, from: snapshot.onStep)
+                        self.onSendable = _SwiduxRestore.restored(current.onSendable, from: snapshot.onSendable)
                     }
                 }
                 """,
@@ -2633,24 +2304,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class FileDefaultStateObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init() {
-                        self.count = defaultCount
-                    }
-
-                    init(count: Int) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension FileDefaultState: SwiduxObservable {
                     typealias Observer = FileDefaultStateObserver
-
-                    @MainActor
-                    init(observer: FileDefaultStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FileDefaultStateObserver {
@@ -2664,7 +2326,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2672,9 +2333,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2706,9 +2366,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class GatedStateObserver: Sendable {
-                        var count: Int
+                        fileprivate(set) var count: Int
 
-                        init(count: Int = 0) {
+                        fileprivate init(count: Int) {
                             self.count = count
                         }
                     }
@@ -2718,11 +2378,6 @@ final class SwiduxMacroTests: XCTestCase {
                 @available(iOS 18.0, *)
                 extension Feature.GatedState: SwiduxObservable {
                     typealias Observer = Feature.GatedStateObserver
-
-                    @MainActor
-                    init(observer: Feature.GatedStateObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.GatedStateObserver {
@@ -2736,7 +2391,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2744,9 +2398,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,
@@ -2754,7 +2407,7 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testPropertyNamedSwiduxRestoreIsDiagnosed() throws {
+    func testPropertyNamedSwiduxRestoreExpandsAndUnderscoreCollides() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -2770,20 +2423,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class RestoreShadowStateObserver: Sendable {
-                    var SwiduxRestore: Int
+                    fileprivate(set) var SwiduxRestore: Int
 
-                    init(SwiduxRestore: Int = 0) {
+                    fileprivate init(SwiduxRestore: Int) {
                         self.SwiduxRestore = SwiduxRestore
                     }
                 }
 
                 extension RestoreShadowState: SwiduxObservable {
                     typealias Observer = RestoreShadowStateObserver
-
-                    @MainActor
-                    init(observer: RestoreShadowStateObserver) {
-                        self.SwiduxRestore = observer.SwiduxRestore
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> RestoreShadowStateObserver {
@@ -2797,7 +2445,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.SwiduxRestore = snapshot.SwiduxRestore
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2805,16 +2452,69 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.SwiduxRestore = SwiduxRestore.restored(current.SwiduxRestore, from: snapshot.SwiduxRestore)
+                        self.SwiduxRestore = _SwiduxRestore.restored(current.SwiduxRestore, from: \
+                snapshot.SwiduxRestore)
+                    }
+                }
+                """,
+            macros: macros
+        )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct InternalRestoreShadowState: Equatable, Sendable {
+                var _SwiduxRestore: Int = 0
+            }
+            """,
+            expandedSource: """
+                struct InternalRestoreShadowState: Equatable, Sendable {
+                    var _SwiduxRestore: Int = 0
+                }
+
+                @Observable
+                @MainActor
+                final class InternalRestoreShadowStateObserver: Sendable {
+                    fileprivate(set) var _SwiduxRestore: Int
+
+                    fileprivate init(_SwiduxRestore: Int) {
+                        self._SwiduxRestore = _SwiduxRestore
+                    }
+                }
+
+                extension InternalRestoreShadowState: SwiduxObservable {
+                    typealias Observer = InternalRestoreShadowStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> InternalRestoreShadowStateObserver {
+                        InternalRestoreShadowStateObserver(
+                            _SwiduxRestore: state._SwiduxRestore
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: InternalRestoreShadowStateObserver) {
+                        observer._SwiduxRestore = snapshot._SwiduxRestore
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self._SwiduxRestore = _SwiduxRestore.restored(current._SwiduxRestore, from: \
+                snapshot._SwiduxRestore)
                     }
                 }
                 """,
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Property 'SwiduxRestore' collides with storage synthesized by @Observable on the generated observer class; rename 'SwiduxRestore'",
+                        "Property '_SwiduxRestore' collides with storage synthesized by @Observable on the generated observer class; rename '_SwiduxRestore'",
                     line: 3,
                     column: 9
                 )
@@ -2847,17 +2547,10 @@ final class SwiduxMacroTests: XCTestCase {
                 public final class SetterStateObserver: Sendable {
                     public fileprivate(set) var secret: Int
                     public fileprivate(set) var fileLocal: Int
-                    public package(set) var pkg: Int
-                    public var note: String?
+                    public fileprivate(set) var pkg: Int
+                    public fileprivate(set) var note: String?
 
-                    public init() {
-                        self.secret = 0
-                        self.fileLocal = 0
-                        self.pkg = 0
-                        self.note = nil
-                    }
-
-                    public init(secret: Int, fileLocal: Int, pkg: Int, note: String?) {
+                    fileprivate init(secret: Int, fileLocal: Int, pkg: Int, note: String?) {
                         self.secret = secret
                         self.fileLocal = fileLocal
                         self.pkg = pkg
@@ -2867,14 +2560,6 @@ final class SwiduxMacroTests: XCTestCase {
 
                 extension SetterState: SwiduxObservable {
                     public typealias Observer = SetterStateObserver
-
-                    @MainActor
-                    public init(observer: SetterStateObserver) {
-                        self.secret = observer.secret
-                        self.fileLocal = observer.fileLocal
-                        self.pkg = observer.pkg
-                        self.note = observer.note
-                    }
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> SetterStateObserver {
@@ -2894,7 +2579,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.note = snapshot.note
                     }
 
-                    @MainActor
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2902,12 +2586,11 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.secret = SwiduxRestore.restored(current.secret, from: snapshot.secret)
-                        self.fileLocal = SwiduxRestore.restored(current.fileLocal, from: snapshot.fileLocal)
-                        self.pkg = SwiduxRestore.restored(current.pkg, from: snapshot.pkg)
-                        self.note = SwiduxRestore.restored(current.note, from: snapshot.note)
+                        self.secret = _SwiduxRestore.restored(current.secret, from: snapshot.secret)
+                        self.fileLocal = _SwiduxRestore.restored(current.fileLocal, from: snapshot.fileLocal)
+                        self.pkg = _SwiduxRestore.restored(current.pkg, from: snapshot.pkg)
+                        self.note = _SwiduxRestore.restored(current.note, from: snapshot.note)
                     }
                 }
                 """,
@@ -2931,20 +2614,15 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class ObserverObserver: Sendable {
-                    var count: Int
+                    fileprivate(set) var count: Int
 
-                    init(count: Int = 0) {
+                    fileprivate init(count: Int) {
                         self.count = count
                     }
                 }
 
                 extension Observer: SwiduxObservable {
                     typealias Observer = ObserverObserver
-
-                    @MainActor
-                    init(observer: ObserverObserver) {
-                        self.count = observer.count
-                    }
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ObserverObserver {
@@ -2958,7 +2636,6 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    @MainActor
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
@@ -2966,9 +2643,8 @@ final class SwiduxMacroTests: XCTestCase {
                         current = Self(swiduxRestoring: current, from: snapshot)
                     }
 
-                    @MainActor
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.count = SwiduxRestore.restored(current.count, from: snapshot.count)
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
                 """,

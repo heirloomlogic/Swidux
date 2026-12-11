@@ -30,23 +30,11 @@ extension SwiduxMacro: PeerMacro {
         diagnoseSkippedStoredProperties(of: structDecl, in: context)
         let properties = classifyProperties(of: structDecl)
 
-        // Driven off the classified properties, not every member, so the
-        // diagnostic covers exactly the types and defaults that reach the peer.
-        diagnoseUnqualifiedNestedTypes(
+        diagnosePrivateNestedTypes(
             of: structDecl,
             in: properties.map(\.typeSyntax),
-            defaultValues: properties.compactMap(\.defaultValue),
             in: context
         )
-
-        for member in structDecl.memberBlock.members {
-            guard let varDecl = member.decl.as(VariableDeclSyntax.self),
-                varDecl.bindingSpecifier.tokenKind == .keyword(.let), !isTypeMember(varDecl)
-            else { continue }
-            for binding in varDecl.bindings where binding.initializer == nil {
-                context.diagnose(Diagnostic(node: binding, message: SwiduxDiagnostic.letRequiresDefault))
-            }
-        }
 
         let nestedSliceTypes = properties.filter { $0.kind == .nested }.map {
             (
@@ -80,7 +68,7 @@ extension SwiduxMacro: PeerMacro {
                         ))
                 }
             }
-            if propIdentifier == "_$observationRegistrar" || propIdentifier == "SwiduxRestore" {
+            if propIdentifier == "_$observationRegistrar" || propIdentifier == "_SwiduxRestore" {
                 context.diagnose(
                     Diagnostic(
                         node: property.binding,
@@ -169,7 +157,6 @@ extension SwiduxMacro: ExtensionMacro {
             let ext = generateConformanceExtension(
                 typeName: type.trimmedDescription,
                 properties: properties,
-                keptLets: undefaultedLetNames(of: structDecl),
                 accessLevel: accessLevel,
                 availability: availability
             )

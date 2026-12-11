@@ -18,7 +18,7 @@ extension View {
     ///   - store: Host app's ``/Swidux/Store``.
     ///   - toRootAction: Lifts an ``AnalyticsAction`` into `RootAction`.
     /// - Returns: A view that records a screen view on appearance.
-    public func trackScreen<RootState: SwiduxObservable, RootAction>(
+    public func trackScreen<RootState: SwiduxObservable, RootAction: Sendable>(
         _ name: String,
         properties: [String: AnalyticsValue] = [:],
         store: Store<RootState, RootAction>,

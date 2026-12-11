@@ -5,6 +5,7 @@
 //  Undo/redo restore support for macro-generated `applyRestore` bodies.
 //
 
+// swift-format-ignore: NoLeadingUnderscores
 /// Computes the restored value of one stored property of a `@Swidux` struct
 /// during undo/redo. Emitted into every generated
 /// ``SwiduxObservable/applyRestore(from:to:)``; not meant to be called directly.
@@ -19,11 +20,11 @@
 /// - A ``SwiduxObservable`` value recurses into its own `applyRestore`, unless
 ///   its type opts out through ``SwiduxObservable/restoresOnUndo`` — with or
 ///   without `@Slice`.
-/// - An optional or array of a ``SwiduxObservable`` type honors the same
-///   opt-out: an opted-out type is kept whole. Otherwise an optional recurses
-///   when both sides hold a value, and an array takes the snapshot's elements.
-///   No other container is looked into; a dictionary of state, say, is simply
-///   assigned.
+/// - An optional, array, dictionary, or set of a ``SwiduxObservable`` type
+///   honors the same opt-out: an opted-out type is kept whole. Otherwise an
+///   optional recurses when both sides hold a value, a dictionary recurses for
+///   matching keys when its value type participates in undo, and arrays/sets take
+///   the snapshot's elements.
 /// - Anything else is the snapshot's value.
 ///
 /// ## Why values rather than `inout`
@@ -33,7 +34,7 @@
 /// the property is mutated in place or passed `inout`, but not when an
 /// initializer assigns it — and undo must reproduce the snapshot, not replay
 /// the side effects of an edit.
-public enum SwiduxRestore {
+public enum _SwiduxRestore {
     /// The restored value of a plain property: the snapshot's.
     public static func restored<Value>(_ current: Value, from snapshot: Value) -> Value {
         snapshot
@@ -41,7 +42,6 @@ public enum SwiduxRestore {
 
     /// The restored nested state, through its own `applyRestore` — or `current`
     /// unchanged when the type opts out of undo restoration.
-    @MainActor
     public static func restored<State: SwiduxObservable>(_ current: State, from snapshot: State) -> State {
         guard State.restoresOnUndo else { return current }
         var restored = current
@@ -51,7 +51,6 @@ public enum SwiduxRestore {
 
     /// The restored optional nested state — `current` unchanged when the type
     /// opts out of undo restoration, whichever side is `nil`.
-    @MainActor
     public static func restored<State: SwiduxObservable>(_ current: State?, from snapshot: State?) -> State? {
         guard State.restoresOnUndo else { return current }
         guard let current, let snapshot else { return snapshot }
@@ -60,24 +59,33 @@ public enum SwiduxRestore {
 
     /// The restored array of nested state — `current` unchanged when the element
     /// type opts out of undo restoration, else the snapshot's elements.
-    @MainActor
     public static func restored<State: SwiduxObservable>(_ current: [State], from snapshot: [State]) -> [State] {
         State.restoresOnUndo ? snapshot : current
     }
 
     /// The restored dictionary of nested state — `current` unchanged when the
-    /// value type opts out of undo restoration, else the snapshot's entries.
-    @MainActor
+    /// value type opts out of undo restoration; otherwise restores snapshot
+    /// entries while recursively preserving any opted-out fields inside values
+    /// present in both `current` and `snapshot`.
     public static func restored<Key: Hashable, State: SwiduxObservable>(
         _ current: [Key: State],
         from snapshot: [Key: State]
     ) -> [Key: State] {
-        State.restoresOnUndo ? snapshot : current
+        guard State.restoresOnUndo else { return current }
+        var result: [Key: State] = [:]
+        result.reserveCapacity(snapshot.count)
+        for (key, snapshotValue) in snapshot {
+            if let currentValue = current[key] {
+                result[key] = restored(currentValue, from: snapshotValue)
+            } else {
+                result[key] = snapshotValue
+            }
+        }
+        return result
     }
 
     /// The restored set of nested state — `current` unchanged when the element
     /// type opts out of undo restoration, else the snapshot's elements.
-    @MainActor
     public static func restored<State: SwiduxObservable & Hashable>(
         _ current: Set<State>,
         from snapshot: Set<State>

@@ -22,7 +22,7 @@ extension View {
     ///         .recordsExposure(of: .checkoutLayout, store: store, action: AppAction.featureFlags)
     /// }
     /// ```
-    public func recordsExposure<RootState, RootAction, Variant>(
+    public func recordsExposure<RootState, RootAction: Sendable, Variant>(
         of flag: VariantFlag<Variant>,
         bucketingID: String? = nil,
         store: Store<RootState, RootAction>,
@@ -42,7 +42,7 @@ extension View {
 
     /// Records an exposure for a variant flag using an explicit key path to
     /// the observed `FeatureFlagsStateObserver` slice (bypassing reflection).
-    public func recordsExposure<RootState, RootAction, Variant>(
+    public func recordsExposure<RootState, RootAction: Sendable, Variant>(
         of flag: VariantFlag<Variant>,
         bucketingID: String? = nil,
         store: Store<RootState, RootAction>,
@@ -65,7 +65,7 @@ extension View {
     /// whenever evaluation-relevant state changes while mounted.
     ///
     /// If the read passed a `bucketingID`, pass the same one here.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: BoolFlag,
         bucketingID: String? = nil,
         store: Store<RootState, RootAction>,
@@ -85,7 +85,7 @@ extension View {
 
     /// Records an exposure for a boolean flag using an explicit key path to
     /// the observed `FeatureFlagsStateObserver` slice (bypassing reflection).
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: BoolFlag,
         bucketingID: String? = nil,
         store: Store<RootState, RootAction>,
@@ -106,7 +106,7 @@ extension View {
 
     /// Records an exposure for a `Bool` value flag when this view appears and
     /// whenever evaluation-relevant state changes while mounted.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<Bool>,
         store: Store<RootState, RootAction>,
         action: @escaping (FeatureFlagsAction) -> RootAction
@@ -125,7 +125,7 @@ extension View {
 
     /// Records an exposure for a `Bool` value flag using an explicit key path
     /// to the observed `FeatureFlagsStateObserver` slice.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<Bool>,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
@@ -145,7 +145,7 @@ extension View {
 
     /// Records an exposure for an `Int` value flag when this view appears and
     /// whenever evaluation-relevant state changes while mounted.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<Int>,
         store: Store<RootState, RootAction>,
         action: @escaping (FeatureFlagsAction) -> RootAction
@@ -164,7 +164,7 @@ extension View {
 
     /// Records an exposure for an `Int` value flag using an explicit key path
     /// to the observed `FeatureFlagsStateObserver` slice.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<Int>,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
@@ -184,7 +184,7 @@ extension View {
 
     /// Records an exposure for a `Double` value flag when this view appears and
     /// whenever evaluation-relevant state changes while mounted.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<Double>,
         store: Store<RootState, RootAction>,
         action: @escaping (FeatureFlagsAction) -> RootAction
@@ -203,7 +203,7 @@ extension View {
 
     /// Records an exposure for a `Double` value flag using an explicit key path
     /// to the observed `FeatureFlagsStateObserver` slice.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<Double>,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
@@ -223,7 +223,7 @@ extension View {
 
     /// Records an exposure for a `String` value flag when this view appears and
     /// whenever evaluation-relevant state changes while mounted.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<String>,
         store: Store<RootState, RootAction>,
         action: @escaping (FeatureFlagsAction) -> RootAction
@@ -242,7 +242,7 @@ extension View {
 
     /// Records an exposure for a `String` value flag using an explicit key path
     /// to the observed `FeatureFlagsStateObserver` slice.
-    public func recordsExposure<RootState, RootAction>(
+    public func recordsExposure<RootState, RootAction: Sendable>(
         of flag: ValueFlag<String>,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
@@ -275,7 +275,7 @@ struct ExposureTrigger: Equatable {
     let bucketingID: String?
 }
 
-struct ExposureModifier<RootState: SwiduxObservable, RootAction>: ViewModifier {
+struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: ViewModifier {
     let store: Store<RootState, RootAction>
     let sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>?
     let flagKey: String?
@@ -356,10 +356,10 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction>: ViewModifier {
                 flagKey: flagKey
             )
         }
-        if let plugin = store.plugins.plugins.lazy
+        if let plugin = store.plugins.lazy
             .compactMap({ $0 as? FeatureFlagsPlugin<RootState, RootAction> }).first
         {
-            let slice = RootState(observer: store.observer)[keyPath: plugin.stateKeyPath]
+            let slice = store.state[keyPath: plugin.stateKeyPath]
             return makeSliceKey(
                 config: slice.config,
                 localOverrides: slice.localOverrides,

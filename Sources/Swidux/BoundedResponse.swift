@@ -22,7 +22,7 @@ private let logger = Logger(subsystem: "swidux", category: "remoteconfig")
 /// `data(for:)` would buffer whatever the endpoint sends before anyone could
 /// object, so the body is streamed and abandoned the moment it grows past the
 /// cap.
-public enum BoundedResponse {
+package enum BoundedResponse {
     /// Ephemeral `URLSession` with no disk cache, cookie storage, or credential
     /// storage, so remote-config fetches never write request URLs or set cookies
     /// into shared system caches.
@@ -100,7 +100,7 @@ public enum BoundedResponse {
     /// - Throws: `URLError.badServerResponse` for a non-2xx status,
     ///   `URLError.dataLengthExceedsMaximum` past the cap, `URLError.timedOut`
     ///   past the deadline, and whatever the transport throws.
-    public static func data(
+    package static func data(
         for request: URLRequest,
         session: URLSession,
         limit: Int,

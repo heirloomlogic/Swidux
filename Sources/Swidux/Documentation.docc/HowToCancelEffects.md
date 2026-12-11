@@ -6,7 +6,7 @@ Tag an effect with an identity so it can be cancelled later — by another effec
 
 Every effect the store runs is already cancelled on teardown: ``Store/cancelEffects()`` and the store's `deinit` cancel all in-flight effect tasks. That is enough for cleanup, but it is *all-or-nothing* — you cannot cancel one specific effect while others keep running.
 
-Keyed cancellation adds that. You give an effect a **cancel id** with ``cancellable(id:cancelInFlight:_:)``, and later cancel every effect running under that id with the ``cancel(id:)`` effect or the imperative ``Store/cancel(id:)`` method. ``Effect`` carries cancellation metadata alongside its async operation. The store registers declared cancellation scopes synchronously before starting background work, so an immediate cancellation cannot race registration.
+Keyed cancellation adds that. You give an effect a **cancel id** with ``Effect/cancellable(id:cancelInFlight:onCancel:_:)`` (or wrap any existing effect with ``Effect/cancellable(id:cancelInFlight:onCancel:)``), and later cancel every effect running under that id with ``Effect/cancel(id:)`` or the imperative ``Store/cancel(id:)`` method. ``Effect`` carries cancellation metadata alongside its async operation. The store registers declared cancellation scopes synchronously before starting background work, so an immediate cancellation cannot race registration.
 
 Reach for this when an effect outlives the action that started it: cancelling text-to-speech when the user skips, debouncing a search field, or tearing down a long-lived listener when a screen disappears.
 
@@ -23,11 +23,11 @@ Strings and enums work too — pick whatever is unambiguous in your domain.
 
 ## Cancel from inside a reducer
 
-Return ``cancellable(id:cancelInFlight:_:)`` to tag the work, and ``cancel(id:)`` to stop it:
+Return `.cancellable(id:cancelInFlight:_:)` to tag the work, and `.cancel(id:)` to stop it:
 
 ```swift
 case .startSpeaking(let text):
-    return cancellable(id: SpeechID()) { send in
+    return .cancellable(id: SpeechID()) { send in
         for await word in speech.speak(text) {
             await send(.spokeWord(word))
         }
@@ -35,7 +35,7 @@ case .startSpeaking(let text):
 
 case .skip:
     // Stop any in-flight speech immediately.
-    return cancel(id: SpeechID())
+    return .cancel(id: SpeechID())
 ```
 
 Cancellation is cooperative: a stream or service must observe cancellation to stop its work. Keyed effects also suppress sends after cancellation, so a service that returns a stale successful result cannot publish it.
@@ -47,7 +47,7 @@ Suppression covers *every* send after cancellation, including one from a `catch`
 ```swift
 case .search(let query):
     state.isSearching = true
-    return cancellable(id: SearchID(), onCancel: .searchCancelled) { send in
+    return .cancellable(id: SearchID(), onCancel: .searchCancelled) { send in
         await send(.results(try await api.search(query)))
     }
 
@@ -55,7 +55,7 @@ case .searchCancelled:
     state.isSearching = false
 ```
 
-The store dispatches `onCancel` when ``cancel(id:)``, ``Store/cancel(id:)``, or ``Store/cancelEffects()`` cancels the effect while it is still running — at once from view code, or right after the current action when a reducer returns ``cancel(id:)``. It is dispatched once, and never for an effect whose operation has already returned or thrown, even if the store has yet to forget it. An effect that is still running when the cancellation lands — even one that has just sent its result and is about to return — is cancelled, and reports it; a reducer that must not see `.searchCancelled` after `.results` should ignore it there.
+The store dispatches `onCancel` when ``Effect/cancel(id:)``, ``Store/cancel(id:)``, or ``Store/cancelEffects()`` cancels the effect while it is still running — at once from view code, or right after the current action when a reducer returns ``Effect/cancel(id:)``. It is dispatched once, and never for an effect whose operation has already returned or thrown, even if the store has yet to forget it. An effect that is still running when the cancellation lands — even one that has just sent its result and is about to return — is cancelled, and reports it; a reducer that must not see `.searchCancelled` after `.results` should ignore it there.
 
 Cancelling a scope cancels every scope nested in it, and each of those dispatches its own `onCancel` as well — outermost first — whether or not the enclosing scope has one. A nested scope often comes from another feature, and only its own `onCancel` knows what that feature set.
 
@@ -67,7 +67,7 @@ Passing `cancelInFlight: true` cancels any effect already running under the id *
 
 ```swift
 case .queryChanged(let query):
-    return cancellable(id: SearchID(), cancelInFlight: true) { send in
+    return .cancellable(id: SearchID(), cancelInFlight: true) { send in
         try await Task.sleep(for: .milliseconds(300))
         let results = try await api.search(query)
         await send(.results(results))
@@ -112,7 +112,7 @@ A scope invoked inside another effect runs as its own child task, so cancelling 
 case .startListening:
     return Effect { send in
         for await event in events {
-            let fetch: Effect<AppAction> = cancellable(id: FetchID(), cancelInFlight: true) { send in
+            let fetch: Effect<AppAction> = Effect.cancellable(id: FetchID(), cancelInFlight: true) { send in
                 await send(.fetched(try await api.fetch(event)))
             }
             try? await fetch(send)  // `store.cancel(id: FetchID())` ends this fetch, not the loop

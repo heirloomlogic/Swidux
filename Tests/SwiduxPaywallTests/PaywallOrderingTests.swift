@@ -502,12 +502,10 @@ struct PaywallOrderingTests {
             service: service,
             openURL: { _ in }
         )
-        let host = PluginHost<StreamLifecycleRoot, StreamLifecycleAction>()
-        host.register(plugin)
         let store = Store(
             initialState: StreamLifecycleRoot(),
             reducer: { _, _ in nil },
-            plugins: host
+            plugins: [plugin]
         )
         defer { store.cancelEffects() }
 
@@ -562,12 +560,10 @@ struct PaywallOrderingTests {
             service: service,
             openURL: { _ in }
         )
-        let host = PluginHost<StreamLifecycleRoot, StreamLifecycleAction>()
-        host.register(plugin)
         let store = Store(
             initialState: StreamLifecycleRoot(),
             reducer: { _, _ in nil },
-            plugins: host
+            plugins: [plugin]
         )
         defer { store.cancelEffects() }
 

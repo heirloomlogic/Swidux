@@ -19,7 +19,7 @@ private let logger = Logger(subsystem: "swidux", category: "featureflags")
 /// format is fetched by ``FeatureFlagsService`` (default:
 /// ``HTTPFeatureFlagsService``) and cached in `KeyValueStore`.
 @MainActor
-public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
+public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Host app's root state type.
     public typealias State = RootState
     /// Host app's root action type.

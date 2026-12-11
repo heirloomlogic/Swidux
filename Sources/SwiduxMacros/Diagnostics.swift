@@ -4,9 +4,7 @@ enum SwiduxDiagnostic: DiagnosticMessage {
     case requiresStruct
     case requiresTypeAnnotation
     case singleBindingPerDeclaration
-    case unqualifiedNestedType(name: String, enclosing: String)
     case privateNestedType(name: String, enclosing: String)
-    case unqualifiedStaticMember(name: String, enclosing: String)
     case storedPropertyInIfConfig
     case requiresIdentifierPattern
     case lazyStoredProperty
@@ -21,8 +19,6 @@ enum SwiduxDiagnostic: DiagnosticMessage {
     case slicePropertyShadowsType(name: String)
     case propertyShadowsSliceType(propertyName: String, typeName: String)
     case observationStorageCollision(name: String)
-    case selfInDefaultValue(enclosing: String)
-    case letRequiresDefault
 
     var severity: DiagnosticSeverity { .error }
 
@@ -36,15 +32,9 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .singleBindingPerDeclaration:
             return
                 "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed"
-        case .unqualifiedNestedType(let name, let enclosing):
-            return
-                "Nested type '\(name)' must be written with its qualified name '\(enclosing).\(name)'; the generated observer class is emitted as a peer outside the struct, where the bare name doesn't resolve"
         case .privateNestedType(let name, let enclosing):
             return
                 "Nested type '\(name)' is private and inaccessible from the generated '\(enclosing)Observer' peer in the same file; widen '\(name)' to fileprivate or internal"
-        case .unqualifiedStaticMember(let name, let enclosing):
-            return
-                "Static member '\(name)' in a default value must be written as '\(enclosing).\(name)'; the generated observer's initializer is emitted outside '\(enclosing)'"
         case .storedPropertyInIfConfig:
             return
                 "Stored properties inside #if are not supported; they are invisible to the macro, so their values would silently reset instead of being observed. Declare the property unconditionally and move the #if into its type or value"
@@ -79,19 +69,13 @@ enum SwiduxDiagnostic: DiagnosticMessage {
             return "@Slice can only be applied to a stored instance 'var' property"
         case .slicePropertyShadowsType(let name):
             return
-                "@Slice property '\(name)' cannot share the same name as its type '\(name)'; the generated init(observer:) refers to the type by name. Rename the property"
+                "@Slice property '\(name)' cannot share the same name as its type '\(name)'; the generated methods refer to the type by name. Rename the property"
         case .propertyShadowsSliceType(let propertyName, let typeName):
             return
-                "Property '\(propertyName)' shadows '\(typeName)' inside generated observer initializers and methods; rename '\(propertyName)'"
+                "Property '\(propertyName)' shadows '\(typeName)' inside generated observer methods; rename '\(propertyName)'"
         case .observationStorageCollision(let name):
             return
                 "Property '\(name)' collides with storage synthesized by @Observable on the generated observer class; rename '\(name)'"
-        case .selfInDefaultValue(let enclosing):
-            return
-                "'Self' in a property's type or default value must be written as '\(enclosing)'; the generated observer class is emitted outside the struct, where Self doesn't refer to it"
-        case .letRequiresDefault:
-            return
-                "A let without a default can't be rebuilt by the generated init(observer:), which reads only the var properties the observer mirrors; give it a default, or make it a var"
         }
     }
 
@@ -102,9 +86,7 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .requiresStruct: return "requiresStruct"
         case .requiresTypeAnnotation: return "requiresTypeAnnotation"
         case .singleBindingPerDeclaration: return "singleBindingPerDeclaration"
-        case .unqualifiedNestedType: return "unqualifiedNestedType"
         case .privateNestedType: return "privateNestedType"
-        case .unqualifiedStaticMember: return "unqualifiedStaticMember"
         case .storedPropertyInIfConfig: return "storedPropertyInIfConfig"
         case .requiresIdentifierPattern: return "requiresIdentifierPattern"
         case .lazyStoredProperty: return "lazyStoredProperty"
@@ -119,8 +101,6 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .slicePropertyShadowsType: return "slicePropertyShadowsType"
         case .propertyShadowsSliceType: return "propertyShadowsSliceType"
         case .observationStorageCollision: return "observationStorageCollision"
-        case .selfInDefaultValue: return "selfInDefaultValue"
-        case .letRequiresDefault: return "letRequiresDefault"
         }
     }
 

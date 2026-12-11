@@ -33,7 +33,11 @@ let package = Package(
             ]
         ),
         .target(name: "Swidux", dependencies: ["SwiduxMacros"]),
-        .target(name: "SwiduxMacroAccessFixtures", dependencies: ["Swidux"]),
+        .target(
+            name: "SwiduxMacroAccessFixtures",
+            dependencies: ["Swidux"],
+            path: "Tests/SwiduxMacroAccessFixtures"
+        ),
         .target(name: "SwiduxAnalytics", dependencies: ["Swidux"]),
         .target(name: "SwiduxFeatureFlags", dependencies: ["Swidux"]),
         .target(name: "SwiduxKillswitch", dependencies: ["Swidux"]),
