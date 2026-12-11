@@ -1,16 +1,14 @@
-import SwiftParser
 import SwiftSyntax
 import SwiftSyntaxBuilder
 
-/// `typeName` is the extended type as the compiler names it — qualified when the
-/// struct is nested (`Feature.State`) — and the observer peer, declared beside the
-/// struct, is named by appending `Observer` to it (`Feature.StateObserver`).
+/// Generates the `SwiduxObservable` conformance extension for a `@Swidux` struct.
 func generateConformanceExtension(
     typeName: String,
     properties: [ClassifiedProperty],
     keptLets: [String] = [],
-    accessLevel: String?
-) -> ExtensionDeclSyntax {
+    accessLevel: String?,
+    availability: [String] = []
+) -> ExtensionDeclSyntax? {
     let observerName = suffixedTypeName(typeName, suffix: "Observer")
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
 
@@ -42,27 +40,14 @@ func generateConformanceExtension(
         }
     }.joined(separator: "\n")
 
-    // One call for every kind. Whether a property is a nested state that may
-    // opt out of undo or a plain value is a question about its resolved type,
-    // which the syntax can't answer (`typealias Child = DetailState`);
-    // `SwiduxRestore`'s overloads answer it.
-    //
-    // The restored value is built in an initializer, where assigning a stored
-    // property doesn't run its `willSet`/`didSet`. Mutating `current` in place
-    // (or passing its properties `inout`) would run every observer in the tree
-    // on each undo, and an observer that touches a sibling — `didSet {
-    // revision += 1 }` — would leave the restored state unequal to its snapshot.
-    //
-    // It must initialize every stored property, not only the mirrored ones: a
-    // `let` without a default (diagnosed, since `init(observer:)` can't set
-    // it) keeps `current`'s value, and a `let` with one is already set.
     let restoreLines =
         (properties.map { prop -> String in
             "        self.\(prop.name) = SwiduxRestore.restored(current.\(prop.name), from: snapshot.\(prop.name))"
         } + keptLets.map { "        self.\($0) = current.\($0)" }).joined(separator: "\n")
 
+    let availabilityBlock = availability.isEmpty ? "" : availability.joined(separator: "\n") + "\n"
     let source = """
-        extension \(typeName): SwiduxObservable {
+        \(availabilityBlock)extension \(typeName): SwiduxObservable {
             \(accessPrefix)typealias Observer = \(observerName)
 
             @MainActor
@@ -71,33 +56,29 @@ func generateConformanceExtension(
             }
 
             @MainActor
-            \(accessPrefix)static func makeObserver(from state: \(typeName)) -> \(observerName) {
+            \(accessPrefix)static func makeObserver(from state: Self) -> \(observerName) {
                 \(observerName)(
         \(makeArgs)
                 )
             }
 
             @MainActor
-            \(accessPrefix)static func apply(_ snapshot: \(typeName), to observer: \(observerName)) {
+            \(accessPrefix)static func apply(_ snapshot: Self, to observer: \(observerName)) {
         \(applyLines)
             }
 
             @MainActor
-            \(accessPrefix)static func applyRestore(from snapshot: \(typeName), to current: inout \(typeName)) {
-                current = \(typeName)(swiduxRestoring: current, from: snapshot)
+            \(accessPrefix)static func applyRestore(from snapshot: Self, to current: inout Self) {
+                guard Self.restoresOnUndo else { return }
+                current = Self(swiduxRestoring: current, from: snapshot)
             }
 
             @MainActor
-            private init(swiduxRestoring current: \(typeName), from snapshot: \(typeName)) {
+            private init(swiduxRestoring current: Self, from snapshot: Self) {
         \(restoreLines)
             }
         }
         """
 
-    let sourceFile = Parser.parse(source: source)
-    // swiftlint:disable:next force_unwrapping
-    guard let firstStatement = sourceFile.statements.first else {
-        fatalError("Failed to parse generated SwiduxObservable extension")
-    }
-    return firstStatement.item.cast(ExtensionDeclSyntax.self)
+    return DeclSyntax(stringLiteral: source).as(ExtensionDeclSyntax.self)
 }

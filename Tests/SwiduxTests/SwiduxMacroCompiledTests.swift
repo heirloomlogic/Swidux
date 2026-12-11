@@ -9,6 +9,8 @@
 //
 
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 @testable import Swidux
@@ -317,4 +319,102 @@ struct SwiduxMacroCompiledTests {
         #expect(state.clamped == 2)
         #expect(state.watched == "w")
     }
+
+    @Test("withObservationTracking fires only for mutated leaf and isolated slice properties")
+    func observationTrackingGranularity() {
+        let state = ObservationFixtureState(
+            count: 1,
+            label: "a",
+            child: ObservationChildState(flag: false, step: 10)
+        )
+        let observer = ObservationFixtureState.makeObserver(from: state)
+
+        let countHit = Mutex(0)
+        let labelHit = Mutex(0)
+        let childFlagHit = Mutex(0)
+
+        withObservationTracking {
+            _ = observer.count
+        } onChange: {
+            countHit.withLock { $0 += 1 }
+        }
+
+        withObservationTracking {
+            _ = observer.label
+        } onChange: {
+            labelHit.withLock { $0 += 1 }
+        }
+
+        withObservationTracking {
+            _ = observer.child.flag
+        } onChange: {
+            childFlagHit.withLock { $0 += 1 }
+        }
+
+        var updated = state
+        updated.count = 2
+        updated.child.step = 20
+        ObservationFixtureState.apply(updated, to: observer)
+
+        #expect(countHit.withLock { $0 } == 1)
+        #expect(labelHit.withLock { $0 } == 0)
+        #expect(childFlagHit.withLock { $0 } == 0)
+
+        updated.child.flag = true
+        ObservationFixtureState.apply(updated, to: observer)
+        #expect(childFlagHit.withLock { $0 } == 1)
+    }
+
+    @Test("SwiduxRestore skips undo for opted-out values inside Dictionary and Set")
+    func restoreSkipsOptedOutValuesInCollections() {
+        let currentDict = ["k": EphemeralBox(value: "live")]
+        let snapshotDict = ["k": EphemeralBox(value: "old"), "m": EphemeralBox(value: "other")]
+        #expect(SwiduxRestore.restored(currentDict, from: snapshotDict) == currentDict)
+
+        let currentSet: Set<EphemeralBox> = [EphemeralBox(value: "live")]
+        let snapshotSet: Set<EphemeralBox> = [EphemeralBox(value: "old")]
+        #expect(SwiduxRestore.restored(currentSet, from: snapshotSet) == currentSet)
+
+        var pinned = OptedOutPinnedState(token: 99)
+        OptedOutPinnedState.applyRestore(from: OptedOutPinnedState(token: 1), to: &pinned)
+        #expect(pinned.token == 99)
+
+        let obsNamed = Observer(count: 3)
+        #expect(Observer(observer: Observer.makeObserver(from: obsNamed)) == obsNamed)
+    }
+}
+
+@Swidux
+private nonisolated struct ObservationChildState: Equatable, Sendable {
+    var flag: Bool = false
+    var step: Int = 0
+}
+
+@Swidux
+private nonisolated struct ObservationFixtureState: Equatable, Sendable {
+    var count: Int = 0
+    var label: String = ""
+    @Slice var child: ObservationChildState = .init()
+}
+
+@Swidux
+private nonisolated struct OptedOutPinnedState: Equatable, Sendable {
+    static var restoresOnUndo: Bool { false }
+    var token: Int = 0
+}
+
+@Swidux
+private nonisolated struct Observer: Equatable, Sendable {
+    var count: Int = 0
+}
+
+private nonisolated struct EphemeralBox: Hashable, Sendable, SwiduxObservable {
+    final class Observer: Sendable {}
+    static var restoresOnUndo: Bool { false }
+    var value: String
+    init(value: String) { self.value = value }
+    init(observer _: Observer) { self.value = "" }
+    static func makeObserver(from _: Self) -> Observer { Observer() }
+    static func apply(_: Self, to _: Observer) {}
+    static func applyRestore(from _: Self, to _: inout Self) {}
 }
