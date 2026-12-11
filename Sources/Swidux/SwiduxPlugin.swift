@@ -27,7 +27,7 @@
 /// ## Creating a Plugin
 ///
 /// ```swift
-/// struct AnalyticsPlugin<State, Action>: SwiduxPlugin {
+/// struct AuditLoggingPlugin<State, Action>: SwiduxPlugin {
 ///     func afterReduce(state: inout State, action: Action) {
 ///         // log every dispatched action
 ///     }

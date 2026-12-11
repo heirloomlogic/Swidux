@@ -404,6 +404,28 @@ struct StoreTests {
         #expect(flushed)
     }
 
+    @Test("flush(timeout:) returns once timeout elapses even if a plugin hangs")
+    @MainActor
+    func flushWithTimeoutReturnsOnHang() async {
+        final class HangingFlushPlugin: SwiduxPlugin {
+            typealias State = TestState
+            typealias Action = TestAction
+            func flush() async {
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        let plugins = PluginHost<TestState, TestAction>()
+        plugins.register(HangingFlushPlugin())
+        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        await store.flush(timeout: .milliseconds(40))
+        let elapsed = clock.now - start
+
+        #expect(elapsed < .seconds(2))
+    }
+
     @Test("multiple send calls accumulate state")
     @MainActor
     func multipleSends() {

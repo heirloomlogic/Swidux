@@ -209,7 +209,7 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
     /// undecodable item doesn't masquerade as a transient one forever.
     /// ``value(_:)`` collapses `.missing`, `.unreadable`, and `.undecodable`
     /// to `nil`; use `lookup(_:)` where the distinction matters.
-    enum LookupResult<Value> {
+    package enum LookupResult<Value> {
         /// Found and decoded successfully.
         case found(Value)
         /// No item exists for this key (`errSecItemNotFound`).
@@ -223,15 +223,16 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
         /// `Value`. Unlike `.unreadable`, re-reading returns the same bytes
         /// every time — this doesn't self-resolve. Most commonly a payload
         /// written by something other than this type (an earlier hand-rolled
-        /// wrapper, a different app version). Callers must not treat this
-        /// like `.missing` either: the item is still there, just not in the
-        /// shape expected.
+        /// wrapper, a different app version). Callers should recover if
+        /// possible (as `deviceIdentity(key:)` does for plain UTF-8 UUIDs)
+        /// or migrate/overwrite only when confirmed unrecoverable — never treat
+        /// `.unreadable` the same way.
         case undecodable(Data)
     }
 
     /// Reads `key`, distinguishing `.missing` from the two read-failure
     /// cases. See ``LookupResult``.
-    func lookup<Value>(_ key: KVKey<Value>) -> LookupResult<Value> {
+    package func lookup<Value>(_ key: KVKey<Value>) -> LookupResult<Value> {
         var query = baseQuery(account: key.name)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne

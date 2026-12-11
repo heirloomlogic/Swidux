@@ -70,12 +70,11 @@ WindowGroup { ... }
 }
 ```
 
-**iOS** — bridge the system UndoManager for shake-to-undo:
+**iOS & macOS** — bridge the system `UndoManager` in one modifier call for shake-to-undo and standard menu bar integration:
 
 ```swift
-// In your view — connect the environment UndoManager:
-.onAppear { store.undoManager = undoManager }
-.onChange(of: undoManager) { _, new in store.undoManager = new }
+ContentView()
+    .bindUndoManager(to: store)
 ```
 
 `Store` registers one step with the `UndoManager` for each undo snapshot, so a coalesced run of keystrokes is one step in the Edit menu too.

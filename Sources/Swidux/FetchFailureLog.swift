@@ -95,7 +95,7 @@ package final class FetchFailureLog: Sendable {
     /// format. A `URLError` reports its message and code; its `description`
     /// includes the failing URL, query and all. Any other error reports only its
     /// domain and code (`"<domain> error <code>"`).
-    static func summary(of error: any Error) -> String {
+    package static func summary(of error: any Error) -> String {
         let raw: String
         if let error = error as? DecodingError {
             let context: DecodingError.Context
@@ -126,7 +126,7 @@ package final class FetchFailureLog: Sendable {
 
     /// Replaces newlines and control characters with spaces so error summaries
     /// cannot inject forged log lines or terminal escapes.
-    private static func sanitize(_ string: String) -> String {
+    package static func sanitize(_ string: String) -> String {
         var result = String.UnicodeScalarView()
         result.reserveCapacity(string.unicodeScalars.count)
         for scalar in string.unicodeScalars {

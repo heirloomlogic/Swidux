@@ -44,4 +44,110 @@ extension Store {
             set: { self.send(action($0)) }
         )
     }
+
+    /// Creates an animated SwiftUI `Binding` that reads a property through the
+    /// observer tree and dispatches an action inside `withAnimation(_:_:)`.
+    ///
+    /// - Parameters:
+    ///   - keyPath: A keypath into the observer tree identifying the property
+    ///     to read.
+    ///   - animation: The animation applied when writing the binding.
+    ///   - action: A closure mapping the new value to an `Action`.
+    /// - Returns: An animated binding suitable for any SwiftUI control.
+    public func binding<Value>(
+        _ keyPath: KeyPath<State.Observer, Value>,
+        animation: Animation?,
+        sending action: @escaping (Value) -> Action
+    ) -> Binding<Value> {
+        Binding(
+            get: { self.observer[keyPath: keyPath] },
+            set: { newValue in
+                withAnimation(animation) {
+                    self.send(action(newValue))
+                }
+            }
+        )
+    }
+
+    /// Creates a SwiftUI presentation `Binding<Bool>` from a boolean observer
+    /// property, dispatching `dismiss` when SwiftUI sets the binding to `false`.
+    ///
+    /// - Parameters:
+    ///   - keyPath: A keypath to a boolean presentation flag on the observer.
+    ///   - action: The action dispatched when SwiftUI dismisses the presentation.
+    /// - Returns: A boolean binding suitable for `.sheet(isPresented:)`,
+    ///   `.popover(isPresented:)`, or `.alert(isPresented:)`.
+    public func binding(
+        isPresented keyPath: KeyPath<State.Observer, Bool>,
+        dismiss action: @autoclosure @escaping () -> Action
+    ) -> Binding<Bool> {
+        Binding(
+            get: { self.observer[keyPath: keyPath] },
+            set: { isPresented in
+                if !isPresented {
+                    self.send(action())
+                }
+            }
+        )
+    }
+
+    /// Creates a SwiftUI presentation `Binding<Bool>` that is `true` while an
+    /// optional observer property is non-`nil`, dispatching `dismiss` when SwiftUI
+    /// sets the binding to `false`.
+    ///
+    /// - Parameters:
+    ///   - keyPath: A keypath to an optional property on the observer.
+    ///   - action: The action dispatched when SwiftUI dismisses the presentation.
+    /// - Returns: A boolean binding suitable for `.sheet(isPresented:)` or
+    ///   `.alert(isPresented:)`.
+    public func binding<Value>(
+        isPresented keyPath: KeyPath<State.Observer, Value?>,
+        dismiss action: @autoclosure @escaping () -> Action
+    ) -> Binding<Bool> {
+        Binding(
+            get: { self.observer[keyPath: keyPath] != nil },
+            set: { isPresented in
+                if !isPresented {
+                    self.send(action())
+                }
+            }
+        )
+    }
+}
+
+extension View {
+    /// Automatically binds the SwiftUI environment's `undoManager` to `store`
+    /// while this view is mounted.
+    ///
+    /// Replaces boilerplate `.onAppear` / `.onChange(of: undoManager)` wiring
+    /// and clears the store's reference on disappear if no other view replaced it.
+    ///
+    /// - Parameter store: The store whose ``Store/undoManager`` should track the
+    ///   view's environment undo manager.
+    /// - Returns: A view that synchronizes `EnvironmentValues.undoManager` with `store`.
+    public func bindUndoManager<State: SwiduxObservable, Action>(
+        to store: Store<State, Action>
+    ) -> some View {
+        modifier(UndoManagerBindingModifier(store: store))
+    }
+}
+
+private struct UndoManagerBindingModifier<State: SwiduxObservable, Action>: ViewModifier {
+    let store: Store<State, Action>
+    @Environment(\.undoManager) private var undoManager
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                store.undoManager = undoManager
+            }
+            .onChange(of: undoManager) { _, newValue in
+                store.undoManager = newValue
+            }
+            .onDisappear {
+                if store.undoManager === undoManager {
+                    store.undoManager = nil
+                }
+            }
+    }
 }
