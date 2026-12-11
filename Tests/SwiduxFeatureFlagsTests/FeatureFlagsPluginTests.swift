@@ -703,9 +703,9 @@ struct FeatureFlagsPluginTests {
 
     @Test("onExposureAction returning nil dispatches nothing while recording exposure")
     func onExposureActionNilSuppressesDispatchAndStillDedupes() async throws {
-        let builderCalls = Mutex(0)
+        let builderCalls = AtomicCounter()
         let plugin = makePlugin(onExposureAction: { _, _ in
-            builderCalls.withLock { $0 += 1 }
+            builderCalls.increment()
             return nil
         })
         var state = TestState()
@@ -718,12 +718,12 @@ struct FeatureFlagsPluginTests {
         try await effect1 { dispatched.append($0) }
 
         #expect(dispatched.isEmpty)
-        #expect(builderCalls.withLock { $0 } == 1)
+        #expect(builderCalls.value == 1)
         #expect(state.featureFlags.exposedValues["k"] == [.bool(true)])
 
         let effect2 = plugin.reduce(state: &state, action: .featureFlags(.recordExposure(of: BoolFlag("k"))))
         #expect(effect2 == nil)
-        #expect(builderCalls.withLock { $0 } == 1)
+        #expect(builderCalls.value == 1)
     }
 
     @Test("onExposure and onExposureAction both fire when both are provided")
@@ -804,19 +804,19 @@ struct FeatureFlagsPluginTests {
         let effect = try #require(
             plugin.reduce(state: &state, action: .featureFlags(.recordExposure(of: BoolFlag("k"))))
         )
-        let dispatched = Mutex<[TestAction]>([])
+        let dispatched = ActionRecorder<TestAction>()
         let gate = AsyncStream<Void>.makeStream()
         let task = Task { @concurrent in
             for await _ in gate.stream { break }
             try await effect { action in
-                dispatched.withLock { $0.append(action) }
+                dispatched.append(action)
             }
         }
         task.cancel()
         gate.continuation.finish()
         _ = await task.result
 
-        #expect(dispatched.withLock { $0 }.isEmpty)
+        #expect(dispatched.all.isEmpty)
     }
 
     @Test("onExposureAction dispatches through live Store without cycle and respects opt-out gate")
@@ -1276,6 +1276,18 @@ private final class ObservationFlag: Sendable {
     private let flag = Mutex(false)
     var fired: Bool { flag.withLock { $0 } }
     func mark() { flag.withLock { $0 = true } }
+}
+
+private final class AtomicCounter: Sendable {
+    private let storage = Mutex(0)
+    var value: Int { storage.withLock { $0 } }
+    func increment() { storage.withLock { $0 += 1 } }
+}
+
+private final class ActionRecorder<Action: Sendable>: Sendable {
+    private let actions = Mutex<[Action]>([])
+    var all: [Action] { actions.withLock { $0 } }
+    func append(_ action: Action) { actions.withLock { $0.append(action) } }
 }
 
 private final class CountingKeyValueStore: KeyValueStore {
