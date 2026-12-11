@@ -33,12 +33,14 @@
 @MainActor
 public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin {
     private var undoStack: [State] = []
+    private var undoHead = 0
     private var redoStack: [State] = []
     private var lastWasCoalescing = false
     private let maxDepth: Int
 
     private let isUndoable: @Sendable (Action) -> Bool
     private let isCoalescing: @Sendable (Action) -> Bool
+    private let actionNameProvider: (@Sendable (Action) -> String?)?
 
     /// Creates an undo plugin.
     ///
@@ -62,10 +64,32 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
         self.maxDepth = maxDepth
         self.isUndoable = isUndoable
         self.isCoalescing = coalescing
+        self.actionNameProvider = nil
+    }
+
+    /// Creates an undo plugin that also provides localized menu titles for
+    /// platform `UndoManager` steps ("Undo <name>").
+    ///
+    /// - Parameters:
+    ///   - maxDepth: Maximum number of undo steps to retain.
+    ///   - isUndoable: Predicate that decides which actions trigger a snapshot.
+    ///   - coalescing: Predicate that decides which actions coalesce with the
+    ///     previous snapshot.
+    ///   - actionName: Optional title for the platform Undo/Redo menu item.
+    public init(
+        maxDepth: Int = 100,
+        isUndoable: @escaping @Sendable (Action) -> Bool = { _ in true },
+        coalescing: @escaping @Sendable (Action) -> Bool = { _ in false },
+        actionName: @escaping @Sendable (Action) -> String?
+    ) {
+        self.maxDepth = maxDepth
+        self.isUndoable = isUndoable
+        self.isCoalescing = coalescing
+        self.actionNameProvider = actionName
     }
 
     /// Whether there is a state to undo to.
-    public var canUndo: Bool { !undoStack.isEmpty }
+    public var canUndo: Bool { undoHead < undoStack.count }
 
     /// Whether there is a state to redo to.
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -74,6 +98,18 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
     /// learn whether that dispatch opened a new undo step — `canUndo` can't
     /// tell, and neither can the stack's depth once it's capped at `maxDepth`.
     private(set) var snapshotCount = 0
+
+    func actionName(for action: Action) -> String? {
+        actionNameProvider?(action)
+    }
+
+    /// Discards all recorded undo and redo history.
+    public func clear() {
+        undoStack.removeAll()
+        undoHead = 0
+        redoStack.removeAll()
+        lastWasCoalescing = false
+    }
 
     // MARK: - SwiduxPlugin
 
@@ -98,8 +134,9 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
         } else {
             undoStack.append(state)
             snapshotCount += 1
-            if undoStack.count > maxDepth {
-                undoStack.removeFirst()
+            if (undoStack.count - undoHead) > maxDepth {
+                undoHead += 1
+                compactUndoStackIfNeeded()
             }
         }
         redoStack.removeAll()
@@ -115,7 +152,13 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
     /// - Parameter current: The current state (will be pushed to redo).
     /// - Returns: The restored state, or `nil` if nothing to undo.
     public func undo(current: State) -> State? {
-        guard let previous = undoStack.popLast() else { return nil }
+        guard canUndo, let previous = undoStack.popLast() else { return nil }
+        if undoHead >= undoStack.count {
+            undoStack.removeAll()
+            undoHead = 0
+        } else {
+            compactUndoStackIfNeeded()
+        }
         redoStack.append(current)
         lastWasCoalescing = false
         return previous
@@ -129,8 +172,20 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
     /// - Returns: The restored state, or `nil` if nothing to redo.
     public func redo(current: State) -> State? {
         guard let next = redoStack.popLast() else { return nil }
-        undoStack.append(current)
+        if maxDepth > 0 {
+            undoStack.append(current)
+            if (undoStack.count - undoHead) > maxDepth {
+                undoHead += 1
+                compactUndoStackIfNeeded()
+            }
+        }
         lastWasCoalescing = false
         return next
+    }
+
+    private func compactUndoStackIfNeeded() {
+        guard undoHead > 32, undoHead * 2 >= undoStack.count else { return }
+        undoStack.removeFirst(undoHead)
+        undoHead = 0
     }
 }

@@ -22,6 +22,8 @@ import Foundation
 /// }
 /// ```
 public protocol SwiduxDispatcher<Action> {
+    /// Action type accepted by this dispatcher.
     associatedtype Action
+    /// Dispatches an action into the store.
     func send(_ action: Action)
 }

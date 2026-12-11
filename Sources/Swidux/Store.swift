@@ -23,7 +23,7 @@ private let effectLogger = Logger(subsystem: "swidux", category: "effects")
 ///
 /// ```swift
 /// @Environment(Store<AppState, AppAction>.self) var store
-/// store.counters.values  // tracks `counters` on AppStateObserver
+/// store.counters  // tracks `counters` on AppStateObserver
 /// store.ui.selectedCounterID  // tracks `selectedCounterID` on UIStateObserver
 /// store.send(.counter(.add))
 /// ```
@@ -79,6 +79,7 @@ public final class Store<State: SwiduxObservable, Action> {
     public private(set) var canRedo = false
 
     /// Platform undo manager for menu/gesture integration.
+    @ObservationIgnored
     public weak var undoManager: UndoManager?
 
     /// What the store's steps are registered against, instead of the store.
@@ -128,6 +129,13 @@ public final class Store<State: SwiduxObservable, Action> {
     /// and on deinit.
     @ObservationIgnored
     private var effectTasks: [UUID: EffectHandle] = [:]
+
+    /// Continuations waiting for all in-flight effects to complete.
+    @ObservationIgnored
+    private var idleWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
+    @ObservationIgnored
+    private var idleTimeoutTasks: [UUID: Task<Void, Never>] = [:]
 
     /// Whether any effects are still in flight. Test hook.
     var hasInFlightEffects: Bool { !effectTasks.isEmpty }
@@ -237,7 +245,7 @@ public final class Store<State: SwiduxObservable, Action> {
     /// there is none).
     ///
     /// ```swift
-    /// await store.mutate {
+    /// try await store.mutate {
     ///     try await api.fetchItems()
     /// } merging: { items, state in
     ///     state.items = items
@@ -304,7 +312,7 @@ public final class Store<State: SwiduxObservable, Action> {
         // shake-to-undo offering steps that undid nothing. Only a snapshot
         // registers, so the two stacks can't disagree about which step is next.
         if let undoPlugin, undoPlugin.snapshotCount != snapshotsBefore {
-            registerPlatformStep { $0.undo() }
+            registerPlatformStep(actionName: undoPlugin.actionName(for: action)) { $0.undo() }
         }
         hasPendingPlatformStep = false
 
@@ -323,6 +331,12 @@ public final class Store<State: SwiduxObservable, Action> {
     }
 
     private func launchEffect(_ eff: Effect<Action>, send: @escaping Send<Action>) {
+        if let children = eff.mergedChildren {
+            for child in children {
+                launchEffect(child, send: send)
+            }
+            return
+        }
         if case .cancel(let key) = eff.cancellation {
             cancelCancellable(id: key)
             return
@@ -360,6 +374,7 @@ public final class Store<State: SwiduxObservable, Action> {
 
     private func effectFinished(_ id: UUID) {
         effectTasks.removeValue(forKey: id)
+        resumeIdleWaitersIfNeeded()
     }
 
     /// Cancels all in-flight effects.
@@ -375,6 +390,7 @@ public final class Store<State: SwiduxObservable, Action> {
         for handle in effectTasks.values { handle.task.cancel() }
         effectTasks.removeAll()
         dispatchReports(reports)
+        resumeIdleWaitersIfNeeded()
     }
 
     /// Cancels every in-flight effect tagged with `id` via
@@ -382,7 +398,7 @@ public final class Store<State: SwiduxObservable, Action> {
     ///
     /// Safe to call from view or scene lifecycle code (e.g. `.onDisappear`);
     /// ids with nothing running are ignored. To cancel from *inside* a reducer,
-    /// return the ``cancel(id:)`` effect instead.
+    /// return the ``Swidux/cancel(id:)`` effect instead.
     ///
     /// A cancelled keyed effect's own sends are dropped, including one from a
     /// `catch` block, so it can't clear an in-flight flag itself. Give it an
@@ -433,7 +449,7 @@ public final class Store<State: SwiduxObservable, Action> {
             guard let undoPlugin = self.undoPlugin else { return }
             let current = State(observer: self.observer)
             guard let restored = undoPlugin.undo(current: current) else { return }
-            self.applySnapshot(restored)
+            self.applySnapshot(current: current, restored: restored)
             // Only an undo the manager is running files the inverse on its redo
             // stack. Registered from anywhere else it becomes a new *undo*, and
             // the next system Undo would redo what the user just undid.
@@ -461,10 +477,37 @@ public final class Store<State: SwiduxObservable, Action> {
             guard let undoPlugin = self.undoPlugin else { return }
             let current = State(observer: self.observer)
             guard let restored = undoPlugin.redo(current: current) else { return }
-            self.applySnapshot(restored)
+            self.applySnapshot(current: current, restored: restored)
             if self.undoManager?.isRedoing == true {
                 self.registerPlatformStep { $0.undo() }
             }
+        }
+    }
+
+    /// Clears all recorded undo and redo history on the registered ``UndoPlugin``
+    /// and removes this store's steps from the attached ``undoManager``.
+    public func clearUndoHistory() {
+        perform {
+            self.undoPlugin?.clear()
+            self.undoManager?.removeAllActions(withTarget: self.undoTarget)
+            self.syncUndoState()
+        }
+    }
+
+    /// Registers `step` on the platform manager against ``undoTarget``, which
+    /// the handler keeps alive, calling into the store only while it lives.
+    private func registerPlatformStep(
+        actionName: String? = nil,
+        _ step: @escaping @MainActor (Store) -> Void
+    ) {
+        let target = undoTarget
+        undoManager?.registerUndo(withTarget: target) { [weak self] _ in
+            withExtendedLifetime(target) {
+                if let self { step(self) }
+            }
+        }
+        if let actionName {
+            undoManager?.setActionName(actionName)
         }
     }
 
@@ -479,26 +522,15 @@ public final class Store<State: SwiduxObservable, Action> {
     /// the call is the manager's own callback, and when
     /// a group other than the current event's is open — `UndoManager` raises
     /// if asked to undo inside one.
-    /// Registers `step` on the platform manager against ``undoTarget``, which
-    /// the handler keeps alive, calling into the store only while it lives.
-    private func registerPlatformStep(_ step: @escaping @MainActor (Store) -> Void) {
-        let target = undoTarget
-        undoManager?.registerUndo(withTarget: target) { [weak self] _ in
-            withExtendedLifetime(target) {
-                if let self { step(self) }
-            }
-        }
-    }
-
     private func routesThroughUndoManager(_ undoManager: UndoManager, canStep: Bool) -> Bool {
         guard canStep, !undoManager.isUndoing, !undoManager.isRedoing else { return false }
         return undoManager.groupingLevel == 0 || (undoManager.groupsByEvent && undoManager.groupingLevel == 1)
     }
 
-    private func applySnapshot(_ restored: State) {
-        var current = State(observer: observer)
-        State.applyRestore(from: restored, to: &current)
-        State.apply(current, to: observer)
+    private func applySnapshot(current: State, restored: State) {
+        var next = current
+        State.applyRestore(from: restored, to: &next)
+        State.apply(next, to: observer)
         syncUndoState()
     }
 
@@ -512,6 +544,89 @@ public final class Store<State: SwiduxObservable, Action> {
     /// Immediately flushes all pending plugin work.
     public func flush() async {
         await plugins.flush()
+    }
+
+    /// Flushes pending plugin work, giving up once `timeout` elapses.
+    ///
+    /// Recommended on shutdown paths (`scenePhase == .background`,
+    /// `applicationWillTerminate`) so a hung service cannot stall indefinitely.
+    ///
+    /// - Parameter timeout: Maximum time to wait for plugins to finish flushing.
+    public func flush(timeout: Duration) async {
+        guard timeout > .zero, !Task.isCancelled else { return }
+        let clampedTimeout = min(timeout, .seconds(31_536_000))
+        let plugins = self.plugins
+        let (winner, finishLine) = AsyncStream<Void>.makeStream()
+        let flushTask = Task { @MainActor in
+            await plugins.flush()
+            finishLine.yield()
+        }
+        let timerTask = Task { @concurrent in
+            try await Task.sleep(for: clampedTimeout)
+            finishLine.yield()
+        }
+        defer {
+            flushTask.cancel()
+            timerTask.cancel()
+            finishLine.finish()
+        }
+        var signals = winner.makeAsyncIterator()
+        _ = await signals.next()
+    }
+
+    // MARK: - Effect Waiting
+
+    /// Waits until all in-flight effects complete, returning `true` when idle or
+    /// `false` if `timeout` elapsed first.
+    @discardableResult
+    package func waitForEffects(timeout: Duration? = nil) async throws -> Bool {
+        try Task.checkCancellation()
+        if effectTasks.isEmpty { return true }
+        if let timeout, timeout <= .zero { return false }
+        let id = UUID()
+        let becameIdle = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, !effectTasks.isEmpty else {
+                    continuation.resume(returning: effectTasks.isEmpty)
+                    return
+                }
+                idleWaiters[id] = continuation
+                if let timeout {
+                    let clampedTimeout = min(timeout, .seconds(31_536_000))
+                    idleTimeoutTasks[id] = Task { @MainActor [weak self] in
+                        do {
+                            try await Task.sleep(for: clampedTimeout)
+                            self?.resumeIdleWaiter(id, becameIdle: false)
+                        } catch {
+                            // Cancelled when effects completed early.
+                        }
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.resumeIdleWaiter(id, becameIdle: false)
+            }
+        }
+        try Task.checkCancellation()
+        return becameIdle
+    }
+
+    private func resumeIdleWaitersIfNeeded() {
+        guard effectTasks.isEmpty else { return }
+        for task in idleTimeoutTasks.values { task.cancel() }
+        idleTimeoutTasks.removeAll()
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters.values {
+            waiter.resume(returning: true)
+        }
+    }
+
+    private func resumeIdleWaiter(_ id: UUID, becameIdle: Bool) {
+        idleTimeoutTasks.removeValue(forKey: id)?.cancel()
+        guard let waiter = idleWaiters.removeValue(forKey: id) else { return }
+        waiter.resume(returning: becameIdle)
     }
 }
 

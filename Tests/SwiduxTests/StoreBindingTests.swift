@@ -28,6 +28,8 @@ private final class TrackingFlag: Sendable {
 private struct BindingTestState: Sendable, Equatable {
     var items: [TestEntity] = []
     var extras: [TestEntity] = []
+    var isSheetPresented = false
+    var selectedID: UUID? = nil
 }
 
 @Observable
@@ -35,13 +37,19 @@ private struct BindingTestState: Sendable, Equatable {
 private final class BindingTestStateObserver {
     var items: [TestEntity]
     var extras: [TestEntity]
+    var isSheetPresented: Bool
+    var selectedID: UUID?
 
     init(
         items: [TestEntity] = [],
-        extras: [TestEntity] = []
+        extras: [TestEntity] = [],
+        isSheetPresented: Bool = false,
+        selectedID: UUID? = nil
     ) {
         self.items = items
         self.extras = extras
+        self.isSheetPresented = isSheetPresented
+        self.selectedID = selectedID
     }
 }
 
@@ -52,29 +60,42 @@ extension BindingTestState: SwiduxObservable {
     init(observer: BindingTestStateObserver) {
         self.items = observer.items
         self.extras = observer.extras
+        self.isSheetPresented = observer.isSheetPresented
+        self.selectedID = observer.selectedID
     }
 
     @MainActor
     static func makeObserver(from state: BindingTestState) -> BindingTestStateObserver {
-        BindingTestStateObserver(items: state.items, extras: state.extras)
+        BindingTestStateObserver(
+            items: state.items,
+            extras: state.extras,
+            isSheetPresented: state.isSheetPresented,
+            selectedID: state.selectedID
+        )
     }
 
     @MainActor
     static func apply(_ snapshot: BindingTestState, to observer: BindingTestStateObserver) {
         observer.items = snapshot.items
         observer.extras = snapshot.extras
+        observer.isSheetPresented = snapshot.isSheetPresented
+        observer.selectedID = snapshot.selectedID
     }
 
     @MainActor
     static func applyRestore(from snapshot: BindingTestState, to current: inout BindingTestState) {
         current.items = snapshot.items
         current.extras = snapshot.extras
+        current.isSheetPresented = snapshot.isSheetPresented
+        current.selectedID = snapshot.selectedID
     }
 }
 
 private enum BindingTestAction: Sendable, Equatable {
     case replaceItems([TestEntity])
     case replaceExtras([TestEntity])
+    case setSheetPresented(Bool)
+    case setSelectedID(UUID?)
 }
 
 private func bindingTestReducer(
@@ -86,6 +107,10 @@ private func bindingTestReducer(
         state.items = next
     case .replaceExtras(let next):
         state.extras = next
+    case .setSheetPresented(let presented):
+        state.isSheetPresented = presented
+    case .setSelectedID(let id):
+        state.selectedID = id
     }
     return nil
 }
@@ -193,5 +218,39 @@ struct StoreBindingTests {
 
         await Task.yield()
         #expect(!trackingFired.fired)
+    }
+
+    @Test("isPresented boolean and optional bindings dispatch only on dismiss")
+    @MainActor
+    func presentationBindings() {
+        let store = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(isSheetPresented: true, selectedID: UUID()),
+            reducer: bindingTestReducer
+        )
+
+        let boolBinding = store.binding(isPresented: \.isSheetPresented, dismiss: .setSheetPresented(false))
+        #expect(boolBinding.wrappedValue == true)
+        boolBinding.wrappedValue = true
+        #expect(store.isSheetPresented == true)
+        boolBinding.wrappedValue = false
+        #expect(store.isSheetPresented == false)
+
+        let optBinding = store.binding(isPresented: \.selectedID, dismiss: .setSelectedID(nil))
+        #expect(optBinding.wrappedValue == true)
+        optBinding.wrappedValue = false
+        #expect(store.selectedID == nil)
+    }
+
+    @Test("animated binding dispatches action and updates observer")
+    @MainActor
+    func animatedBinding() {
+        let store = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let entity = TestEntity(name: "Animated")
+        let binding = store.binding(\.items, animation: .default) { .replaceItems($0) }
+        binding.wrappedValue = [entity]
+        #expect(store.items == [entity])
     }
 }

@@ -390,4 +390,58 @@ struct UndoPluginTests {
             #expect(!undoManager.canUndo)
         }
     }
+
+    @MainActor
+    @Test("clear resets undo and redo stacks")
+    func clearResetsStacks() {
+        let undo = UndoPlugin<TestState, TestAction>()
+        let plugins = PluginHost<TestState, TestAction>()
+        plugins.register(undo)
+        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        store.undoManager = undoManager
+
+        undoManager.beginUndoGrouping()
+        store.send(.insert(TestEntity(name: "first")))
+        undoManager.endUndoGrouping()
+
+        undoManager.beginUndoGrouping()
+        store.send(.insert(TestEntity(name: "second")))
+        undoManager.endUndoGrouping()
+
+        store.undo()
+        #expect(store.canUndo)
+        #expect(store.canRedo)
+
+        store.clearUndoHistory()
+        #expect(!store.canUndo)
+        #expect(!store.canRedo)
+        #expect(!undo.canUndo)
+        #expect(!undo.canRedo)
+        #expect(!undoManager.canUndo)
+    }
+
+    @MainActor
+    @Test("actionName names platform UndoManager steps")
+    func actionNameRegistersTitle() {
+        let undo = UndoPlugin<TestState, TestAction>(
+            actionName: { action in
+                if case .insert = action { return "Add Item" }
+                return nil
+            }
+        )
+        let plugins = PluginHost<TestState, TestAction>()
+        plugins.register(undo)
+        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer, plugins: plugins)
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        store.undoManager = undoManager
+
+        undoManager.beginUndoGrouping()
+        store.send(.insert(TestEntity(name: "Item")))
+        undoManager.endUndoGrouping()
+
+        #expect(undoManager.undoActionName == "Add Item")
+    }
 }

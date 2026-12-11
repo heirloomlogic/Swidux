@@ -23,6 +23,44 @@ private let logger = Logger(subsystem: "swidux", category: "remoteconfig")
 /// object, so the body is streamed and abandoned the moment it grows past the
 /// cap.
 public enum BoundedResponse {
+    /// Ephemeral `URLSession` with no disk cache, cookie storage, or credential
+    /// storage, so remote-config fetches never write request URLs or set cookies
+    /// into shared system caches.
+    package static let ephemeralSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration)
+    }()
+
+    /// Returns `true` when `endpoint` uses `https` with a non-empty host, or
+    /// `http` targeting a loopback host (`localhost`, `127.0.0.1`, `::1`).
+    package static func isAllowedEndpoint(_ endpoint: URL) -> Bool {
+        guard let scheme = endpoint.scheme?.lowercased(),
+            let host = endpoint.host()?.lowercased(),
+            !host.isEmpty
+        else { return false }
+        if scheme == "https" {
+            return true
+        }
+        guard scheme == "http" else { return false }
+        return SecureConfigRedirects.loopbackHosts.contains(host)
+    }
+
+    /// Emits a `fault` log in Release builds when a remote-config channel is
+    /// configured with a loopback `http` endpoint.
+    package static func warnIfLoopbackInRelease(_ endpoint: URL, channel: String) {
+        #if !DEBUG
+        if endpoint.scheme?.lowercased() == "http" {
+            let loggable = FetchFailureLog.loggable(endpoint)
+            logger.fault(
+                "\(channel, privacy: .public) configured with loopback HTTP endpoint \(loggable, privacy: .public) in a Release build."
+            )
+        }
+        #endif
+    }
+
     /// Fetches `request`, refusing anything larger than `limit` or slower than
     /// `deadline`.
     ///
@@ -128,8 +166,13 @@ public enum BoundedResponse {
         guard limit >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
         let (bytes, response) = try await session.bytes(for: request, delegate: SecureConfigRedirects())
         // Dropping the iterator does not promise transport cancellation.
-        // Close the transfer on every early rejection as well as normal EOF.
-        defer { bytes.task.cancel() }
+        // Close the transfer on every early rejection before clean EOF.
+        var reachedEOF = false
+        defer {
+            if !reachedEOF {
+                bytes.task.cancel()
+            }
+        }
         guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
@@ -150,9 +193,9 @@ public enum BoundedResponse {
 
         var data = Data()
         if response.expectedContentLength > 0 {
-            data.reserveCapacity(min(Int(response.expectedContentLength), limit))
+            data.reserveCapacity(Int(min(response.expectedContentLength, Int64(limit))))
         }
-        let chunkSize = 65_536
+        let chunkSize = min(65_536, max(limit, 1))
         var chunk = [UInt8]()
         chunk.reserveCapacity(chunkSize)
         for try await byte in bytes {
@@ -163,15 +206,10 @@ public enum BoundedResponse {
             if chunk.count == chunkSize {
                 data.append(contentsOf: chunk)
                 chunk.removeAll(keepingCapacity: true)
-                if data.count > limit {
-                    throw URLError(.dataLengthExceedsMaximum)
-                }
             }
         }
         data.append(contentsOf: chunk)
-        if data.count > limit {
-            throw URLError(.dataLengthExceedsMaximum)
-        }
+        reachedEOF = true
         return data
     }
 }
@@ -179,7 +217,7 @@ public enum BoundedResponse {
 /// HTTPS requests cannot acquire an insecure hop through a redirect, even when
 /// the host app permits insecure loads. Local HTTP stays local for development.
 final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
-    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
+    static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
 
     func urlSession(
         _ session: URLSession,

@@ -100,6 +100,24 @@ struct BoundedResponseTests {
         #expect(BoundedResponse.unseededDefaultWarning(for: response) == nil)
     }
 
+    @Test(
+        "isAllowedEndpoint validates HTTPS host presence and loopback-only HTTP",
+        arguments: [
+            ("https://example.test/config", true),
+            ("https:///config", false),
+            ("https://", false),
+            ("http://localhost:8080/config", true),
+            ("http://127.0.0.1/config", true),
+            ("http://[::1]:8080/config", true),
+            ("http://example.test/config", false),
+            ("ftp://example.test/config", false),
+        ]
+    )
+    func allowedEndpoints(rawURL: String, expected: Bool) throws {
+        let url = try #require(URL(string: rawURL))
+        #expect(BoundedResponse.isAllowedEndpoint(url) == expected)
+    }
+
     /// Fetches `path` from the staged protocol, cancelling it from outside if
     /// it is still running after 5 s — so a missing deadline fails the test
     /// instead of hanging the run.
