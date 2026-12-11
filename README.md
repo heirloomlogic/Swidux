@@ -17,7 +17,8 @@
 - **Predictable mutations.** Reducers are pure and synchronous. Async work is explicit, off the MainActor, and dispatches results back through actions.
 - **No observer-class boilerplate.** `@Swidux` writes the `@Observable` companion class for you. SwiftUI gets per-property observation without hand-maintained class trees.
 - **Bring your own database.** Your persistence layer (`GRDB`, `SQLiteData`, SwiftData, or files) lives in `AppEnvironment` and runs through explicit `Effect`s — no framework ORM or hidden mirror. Scalar preferences (theme, sort order) and device identity get a testable abstraction: `KeyValueStore`.
-- **Batteries included.** Undo/redo, version killswitches, parental gates, RevenueCat-shaped paywalls, analytics, and remote feature flags are one `plugins.register(...)` away.
+- **Batteries included.** Undo/redo, action logging, version killswitches, parental gates, RevenueCat or StoreKit 2 paywalls, analytics, and remote feature flags are one `plugins.register(...)` away.
+- **Deterministic testing & SwiftUI ergonomics.** Test async effects and state transitions step by step with `TestStore`, compose effects with `Effect.merge` / `Effect.concatenate` / `Effect.send`, bind controls with `store.binding` and `.bindUndoManager(to: store)`, and wire UI with `.paywallSheet`, `.parentalGate`, `.trackScreen`, `.killswitchBlocker`, `.recordsExposure`, and `.storeKitPaywallService`.
 - **Strict-concurrency-native.** Built for Swift 6 from the ground up. `Sendable`, `@MainActor`, and `@concurrent` are wired into the dispatch cycle so your app composes safely with async/await.
 
 ## Installation
@@ -82,7 +83,40 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-Walk through a complete counter app — actions, reducer, plugins, views, undo, async effects — in [Build Your First Swidux App](https://heirloomlogic.github.io/Swidux/documentation/swidux/buildingyourfirstapp). The runnable version of that tutorial lives at [`Examples/Counter/`](Examples/Counter/).
+Walk through a complete counter app — actions, reducer, plugins, views, `TestStore`, undo, async effects — in [Build Your First Swidux App](https://heirloomlogic.github.io/Swidux/documentation/swidux/buildingyourfirstapp). The runnable version of that tutorial lives at [`Examples/Counter/`](Examples/Counter/).
+
+### Everyday ergonomics
+
+```swift
+// Built-in action logging + undo in Store.configured()
+let plugins = PluginHost<AppState, AppAction>()
+plugins.register(LoggingPlugin<AppState, AppAction>(category: "dispatch"))
+plugins.register(UndoPlugin(isUndoable: ...))
+
+// Compose async work in reducers without boilerplate
+return .merge(
+    Effect.send(.analytics(.track(AnalyticsEvent("saved")))),
+    Effect { send in
+        let items = try await environment.database.fetch()
+        await send(.loaded(items))
+    }
+)
+
+// One-line SwiftUI bindings & undo bridging
+ContentView()
+    .bindUndoManager(to: store)
+    .trackScreen("counters", store: store, action: AppAction.analytics)
+
+Slider(value: store.binding(\.ui.asyncDelay) { .setAsyncDelay($0) }, in: 0.1...3.0)
+
+// Exhaustive step-by-step testing with TestStore
+let testStore = TestStore(initialState: AppState(), reducer: reduce)
+try testStore.send(.incrementAsync(id))
+try await testStore.receive(.increment(id)) {
+    $0.counters[0].count = 1
+}
+try await testStore.finish()
+```
 
 ## Plugins
 
@@ -98,7 +132,7 @@ plugins.register(KillswitchPlugin(state: \.killswitch, action: AppAction.killswi
 
 ### Parental gate
 
-Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Passed reasons are remembered for the session — once `"purchase"` clears, subsequent `.request(reason: "purchase")` auto-pass. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
+Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Passed reasons are remembered for the session — once `"purchase"` clears, subsequent `.request(reason: "purchase")` auto-pass. Drop in `.parentalGate(store:state:action:)` for a cross-platform challenge sheet with cooldown countdown, or pass a custom view builder. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
 
 ```swift
 plugins.register(ParentalGatePlugin(state: \.parentalGate, action: AppAction.parentalGate, extractAction: { if case .parentalGate(let a) = $0 { return a }; return nil }))
@@ -106,7 +140,7 @@ plugins.register(ParentalGatePlugin(state: \.parentalGate, action: AppAction.par
 
 ### Paywall
 
-Manage paywall presentation, entitlement observation, free-trial state (`TrialStatus`), and purchase restoration. The plugin is purchase-agnostic — it doesn't know about products or prices. For native StoreKit 2 (lifetime unlocks with free trials, subscriptions, hybrid catalogs, version grandfathering, zero bundled UI), add the in-repo `SwiduxStoreKitPaywall` product and configure `StoreKitPaywallService` with its preset or DSL. For RevenueCat, drop in [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall). Wrap either service in `ResilientPaywallService`, backed by `KeychainKeyValueStore`, so a transient read failure never gates a paid user as free. Check `store.paywall.isGateSatisfied` before running a gated feature, and read `store.paywall.trial` for trial-countdown messaging. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall).
+Manage paywall presentation, entitlement observation, free-trial state (`TrialStatus`), and purchase restoration. The plugin is purchase-agnostic — it doesn't know about products or prices. Bind your custom sheet with `.paywallSheet(store:state:action:content:)`. For native StoreKit 2 (lifetime unlocks with free trials, subscriptions, hybrid catalogs, version grandfathering, `.storeKitPaywallService(_:)` environment helper, zero bundled UI), add the in-repo `SwiduxStoreKitPaywall` product and configure `StoreKitPaywallService` with its preset or DSL (see [StoreKit Paywall Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginstorekitpaywallreference)). For RevenueCat, drop in [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall). Wrap either service in `ResilientPaywallService`, backed by `KeychainKeyValueStore`, so a transient read failure never gates a paid user as free. Check `store.paywall.isGateSatisfied` before running a gated feature, and read `store.paywall.trial` and `store.paywall.isPaid` for trial-countdown messaging. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall).
 
 ```swift
 let storeKit = StoreKitPaywallService {
@@ -126,7 +160,7 @@ someView.devPaywall(state: store.paywall, service: simulatedPaywallService, onAc
 
 ### Analytics
 
-Centralize event tracking behind a provider-agnostic `AnalyticsService`. A declarative `AnalyticsMapper` turns domain actions into tracked events in `afterReduce`, auto-identify sends people-properties derived from state, and screen views, opt-out, and shutdown flushing are first-class. The plugin doesn't know about your backend — implement `AnalyticsService` against Amplitude, PostHog, Segment, or a custom server, or drop in the ready-made [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) adapter for Mixpanel. `SwiduxAnalytics` also ships `RecordingAnalyticsService`, which records every call in order so tests and previews can assert on analytics without a vendor SDK. See [Add Analytics](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddanalytics).
+Centralize event tracking behind a provider-agnostic `AnalyticsService`. A declarative `AnalyticsMapper` (or `.onTransition` diff mapper) turns domain actions into tracked events in `afterReduce`, auto-identify sends people-properties derived from state, `.trackScreen(_:properties:store:action:)` tracks SwiftUI screen appearances, and opt-out and bounded shutdown flushing are first-class. The plugin doesn't know about your backend — implement `AnalyticsService` against Amplitude, PostHog, Segment, or a custom server, or drop in the ready-made [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) adapter for Mixpanel. `SwiduxAnalytics` also ships `RecordingAnalyticsService`, which records every call in order so tests and previews can assert on analytics without a vendor SDK. See [Add Analytics](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddanalytics).
 
 ```swift
 plugins.register(AnalyticsPlugin(state: \.analytics, extractAction: { if case .analytics(let a) = $0 { return a }; return nil }, service: MixpanelAnalyticsService(token: "..."), mapper: mapper, identity: identity))
@@ -134,7 +168,7 @@ plugins.register(AnalyticsPlugin(state: \.analytics, extractAction: { if case .a
 
 ### Feature flags
 
-Typed feature flags, A/B variants, and remote-tunable scalar values from a single JSON config fetched through a provider-agnostic `FeatureFlagsService`. Bucketing is a pure hash, so the same input always lands in the same bucket with no network round-trip per read. It is keyed on a Keychain-backed `deviceID`, so it stays stable across reinstall and is shared with analytics. Local overrides give QA a one-action toggle that wins over remote evaluation, and a `FlagDescriptor` manifest plus one `FlagGovernance` test keeps stale "forever flags" out of the codebase. See [Add Feature Flags](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddfeatureflags).
+Typed feature flags, A/B variants, and remote-tunable scalar values from a single JSON config fetched through a provider-agnostic `FeatureFlagsService` (`HTTPFeatureFlagsService`, `StaticFeatureFlagsService`, or custom). Bucketing is a pure hash keyed on a Keychain-backed `deviceID`, local overrides provide `.setLocalOverride(_:to:)` typed actions, `.recordsExposure(of:store:state:action:)` tracks exposures without reflection, and `FlagGovernance.audit` catches expired or duplicate flags in CI. See [Add Feature Flags](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddfeatureflags).
 
 ```swift
 plugins.register(FeatureFlagsPlugin(state: \.featureFlags, action: AppAction.featureFlags, extractAction: { if case .featureFlags(let a) = $0 { return a }; return nil }, service: HTTPFeatureFlagsService(url: configURL), deviceIDKeyPath: \.deviceID, keyValueStore: kv))
@@ -173,7 +207,7 @@ Full DocC reference at https://heirloomlogic.github.io/Swidux/documentation/swid
 
 - **I want to learn** — [Build Your First Swidux App](https://heirloomlogic.github.io/Swidux/documentation/swidux/buildingyourfirstapp)
 - **I want to add a paywall / killswitch / parental gate / analytics / feature flags / persistence** — the per-plugin how-tos linked above and [Add Persistence](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddpersistence)
-- **I want the API** — [Macros Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/macrosreference), [KeyValueStore Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/keyvaluestoreguide), [Undo / Redo](https://heirloomlogic.github.io/Swidux/documentation/swidux/undoredo)
+- **I want the API** — [Macros Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/macrosreference), [StoreKit Paywall Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginstorekitpaywallreference), [KeyValueStore Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/keyvaluestoreguide), [Undo / Redo](https://heirloomlogic.github.io/Swidux/documentation/swidux/undoredo)
 - **I want to understand the design** — [Architecture Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/architectureguide), [Plugin Architecture](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginarchitecture), [Design Principles](https://heirloomlogic.github.io/Swidux/documentation/swidux/designprinciples)
 - **I want to write my own plugin** — [Building a Domain Plugin](https://heirloomlogic.github.io/Swidux/documentation/swidux/buildingadomainplugin)
 - **Something isn't working** — [Troubleshooting](https://heirloomlogic.github.io/Swidux/documentation/swidux/troubleshooting)

@@ -55,17 +55,17 @@ enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(
             .showCelebrationEmoji, owner: "growth",
-            expires: Date(timeIntervalSince1970: 1_798_761_600),  // 2027-01-01
+            expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
             purpose: "Celebrate non-zero counts with 🎉"
         ),
         .variant(
             .counterButtonStyle, owner: "design",
-            expires: Date(timeIntervalSince1970: 1_798_761_600),  // 2027-01-01
+            expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
             purpose: "Borderless vs. bordered counter buttons (A/B)"
         ),
         .value(
             .maxCounters, owner: "platform",
-            expires: Date(timeIntervalSince1970: 1_798_761_600),  // 2027-01-01
+            expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
             purpose: "Remote cap on the number of counters"
         ),
     ]
@@ -86,10 +86,8 @@ struct FeatureFlagsDemoView: View {
                         set: { newValue in
                             store.send(
                                 .featureFlags(
-                                    .setLocalOverride(
-                                        key: BoolFlag.showCelebrationEmoji.key,
-                                        value: .bool(newValue)
-                                    )))
+                                    .setLocalOverride(.showCelebrationEmoji, to: newValue)
+                                ))
                         }
                     )
                 ) {
@@ -108,10 +106,8 @@ struct FeatureFlagsDemoView: View {
                         set: { newValue in
                             store.send(
                                 .featureFlags(
-                                    .setLocalOverride(
-                                        key: VariantFlag<CounterButtonStyle>.counterButtonStyle.key,
-                                        value: .string(newValue.rawValue)
-                                    )))
+                                    .setLocalOverride(.counterButtonStyle, to: newValue)
+                                ))
                         }
                     )
                 ) {
@@ -134,10 +130,8 @@ struct FeatureFlagsDemoView: View {
                         set: { newValue in
                             store.send(
                                 .featureFlags(
-                                    .setLocalOverride(
-                                        key: ValueFlag<Int>.maxCounters.key,
-                                        value: .int(newValue)
-                                    )))
+                                    .setLocalOverride(.maxCounters, to: newValue)
+                                ))
                         }
                     ), in: 1...20
                 ) {

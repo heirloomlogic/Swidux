@@ -54,6 +54,26 @@ To reformat in place, use the Persnipe command plugin:
 swift package plugin --allow-writing-to-package-directory format-source-code
 ```
 
+## Full verification checklist
+
+Before merging changes to Swidux itself, verify all six checks pass locally:
+
+```sh
+swift test
+swift test -c release
+xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Sources Tests
+xcodebuild build -scheme Swidux-Package -destination 'generic/platform=iOS Simulator' -skipMacroValidation -skipPackagePluginValidation
+xcodebuild build -project Examples/Counter/Counter.xcodeproj -scheme Counter -destination 'platform=macOS' -skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO
+swift package --allow-writing-to-directory /tmp/swidux-docs \
+  generate-documentation \
+  --target Swidux --target SwiduxAnalytics --target SwiduxFeatureFlags \
+  --target SwiduxKillswitch --target SwiduxParentalGate --target SwiduxPaywall \
+  --target SwiduxStoreKitPaywall --target SwiduxDevPaywallUI \
+  --enable-experimental-combined-documentation --disable-indexing \
+  --transform-for-static-hosting --hosting-base-path /Swidux \
+  --output-path /tmp/swidux-docs
+```
+
 ## Release notes
 
 Write release notes on the GitHub Release. Releases are the only record of changes; `CHANGELOG.md` just points there.
