@@ -65,7 +65,7 @@ let kv = UserDefaultsKeyValueStore()                       // flags config cache
 let deviceID = KeychainKeyValueStore(service: "com.example.app").deviceIdentity()
 
 let initial = AppState(
-    featureFlags: .hydrated(from: kv, deviceID: deviceID),
+    featureFlags: .hydrated(from: kv, deviceID: deviceID, endpoint: configURL),
     deviceID: deviceID
 )
 
@@ -147,17 +147,17 @@ Give every flag a required owner and expiry, and add one CI test that fails when
 enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(.newOnboarding, owner: "growth",
-              expires: Date(timeIntervalSince1970: 1_788_000_000), purpose: "New onboarding flow"),
+              expires: FlagGovernance.date(year: 2027, month: 1, day: 1), purpose: "New onboarding flow"),
         .variant(.checkoutLayout, owner: "checkout",
-                 expires: Date(timeIntervalSince1970: 1_785_000_000), purpose: "Checkout A/B"),
+                 expires: FlagGovernance.date(year: 2027, month: 1, day: 1), purpose: "Checkout A/B"),
         .value(.maxFreeUploads, owner: "platform",
-               expires: Date(timeIntervalSince1970: 1_785_000_000), purpose: "Free upload cap"),
+               expires: FlagGovernance.date(year: 2027, month: 1, day: 1), purpose: "Free upload cap"),
     ]
 }
 
 @Test func noForeverFlags() {
-    let report = FlagGovernance.expirationReport(FlagManifest.all)
-    #expect(report == nil, "\(report ?? "")")   // failure names each expired flag + owner
+    let issues = FlagGovernance.audit(FlagManifest.all)
+    #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
 }
 ```
 

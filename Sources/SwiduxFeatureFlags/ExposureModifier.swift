@@ -31,6 +31,30 @@ extension View {
         modifier(
             ExposureModifier(
                 store: store,
+                sliceKeyPath: nil,
+                flagKey: flag.key,
+                usesBucketing: true,
+                bucketingID: bucketingID,
+                recordAction: action(.recordExposure(of: flag, bucketingID: bucketingID))
+            )
+        )
+    }
+
+    /// Records an exposure for a variant flag using an explicit key path to
+    /// the observed `FeatureFlagsStateObserver` slice (bypassing reflection).
+    public func recordsExposure<RootState, RootAction, Variant>(
+        of flag: VariantFlag<Variant>,
+        bucketingID: String? = nil,
+        store: Store<RootState, RootAction>,
+        state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
+        action: @escaping (FeatureFlagsAction) -> RootAction
+    ) -> some View where Variant: RawRepresentable & Sendable, Variant.RawValue == String {
+        modifier(
+            ExposureModifier(
+                store: store,
+                sliceKeyPath: flags,
+                flagKey: flag.key,
+                usesBucketing: true,
                 bucketingID: bucketingID,
                 recordAction: action(.recordExposure(of: flag, bucketingID: bucketingID))
             )
@@ -50,6 +74,30 @@ extension View {
         modifier(
             ExposureModifier(
                 store: store,
+                sliceKeyPath: nil,
+                flagKey: flag.key,
+                usesBucketing: true,
+                bucketingID: bucketingID,
+                recordAction: action(.recordExposure(of: flag, bucketingID: bucketingID))
+            )
+        )
+    }
+
+    /// Records an exposure for a boolean flag using an explicit key path to
+    /// the observed `FeatureFlagsStateObserver` slice (bypassing reflection).
+    public func recordsExposure<RootState, RootAction>(
+        of flag: BoolFlag,
+        bucketingID: String? = nil,
+        store: Store<RootState, RootAction>,
+        state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
+        action: @escaping (FeatureFlagsAction) -> RootAction
+    ) -> some View {
+        modifier(
+            ExposureModifier(
+                store: store,
+                sliceKeyPath: flags,
+                flagKey: flag.key,
+                usesBucketing: true,
                 bucketingID: bucketingID,
                 recordAction: action(.recordExposure(of: flag, bucketingID: bucketingID))
             )
@@ -66,6 +114,29 @@ extension View {
         modifier(
             ExposureModifier(
                 store: store,
+                sliceKeyPath: nil,
+                flagKey: flag.key,
+                usesBucketing: false,
+                bucketingID: nil,
+                recordAction: action(.recordExposure(of: flag))
+            )
+        )
+    }
+
+    /// Records an exposure for a `Bool` value flag using an explicit key path
+    /// to the observed `FeatureFlagsStateObserver` slice.
+    public func recordsExposure<RootState, RootAction>(
+        of flag: ValueFlag<Bool>,
+        store: Store<RootState, RootAction>,
+        state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
+        action: @escaping (FeatureFlagsAction) -> RootAction
+    ) -> some View {
+        modifier(
+            ExposureModifier(
+                store: store,
+                sliceKeyPath: flags,
+                flagKey: flag.key,
+                usesBucketing: false,
                 bucketingID: nil,
                 recordAction: action(.recordExposure(of: flag))
             )
@@ -82,6 +153,29 @@ extension View {
         modifier(
             ExposureModifier(
                 store: store,
+                sliceKeyPath: nil,
+                flagKey: flag.key,
+                usesBucketing: false,
+                bucketingID: nil,
+                recordAction: action(.recordExposure(of: flag))
+            )
+        )
+    }
+
+    /// Records an exposure for an `Int` value flag using an explicit key path
+    /// to the observed `FeatureFlagsStateObserver` slice.
+    public func recordsExposure<RootState, RootAction>(
+        of flag: ValueFlag<Int>,
+        store: Store<RootState, RootAction>,
+        state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
+        action: @escaping (FeatureFlagsAction) -> RootAction
+    ) -> some View {
+        modifier(
+            ExposureModifier(
+                store: store,
+                sliceKeyPath: flags,
+                flagKey: flag.key,
+                usesBucketing: false,
                 bucketingID: nil,
                 recordAction: action(.recordExposure(of: flag))
             )
@@ -98,6 +192,29 @@ extension View {
         modifier(
             ExposureModifier(
                 store: store,
+                sliceKeyPath: nil,
+                flagKey: flag.key,
+                usesBucketing: false,
+                bucketingID: nil,
+                recordAction: action(.recordExposure(of: flag))
+            )
+        )
+    }
+
+    /// Records an exposure for a `Double` value flag using an explicit key path
+    /// to the observed `FeatureFlagsStateObserver` slice.
+    public func recordsExposure<RootState, RootAction>(
+        of flag: ValueFlag<Double>,
+        store: Store<RootState, RootAction>,
+        state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
+        action: @escaping (FeatureFlagsAction) -> RootAction
+    ) -> some View {
+        modifier(
+            ExposureModifier(
+                store: store,
+                sliceKeyPath: flags,
+                flagKey: flag.key,
+                usesBucketing: false,
                 bucketingID: nil,
                 recordAction: action(.recordExposure(of: flag))
             )
@@ -114,6 +231,29 @@ extension View {
         modifier(
             ExposureModifier(
                 store: store,
+                sliceKeyPath: nil,
+                flagKey: flag.key,
+                usesBucketing: false,
+                bucketingID: nil,
+                recordAction: action(.recordExposure(of: flag))
+            )
+        )
+    }
+
+    /// Records an exposure for a `String` value flag using an explicit key path
+    /// to the observed `FeatureFlagsStateObserver` slice.
+    public func recordsExposure<RootState, RootAction>(
+        of flag: ValueFlag<String>,
+        store: Store<RootState, RootAction>,
+        state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
+        action: @escaping (FeatureFlagsAction) -> RootAction
+    ) -> some View {
+        modifier(
+            ExposureModifier(
+                store: store,
+                sliceKeyPath: flags,
+                flagKey: flag.key,
+                usesBucketing: false,
                 bucketingID: nil,
                 recordAction: action(.recordExposure(of: flag))
             )
@@ -122,8 +262,10 @@ extension View {
 }
 
 struct ExposureSliceKey: Equatable {
-    let config: FeatureFlagsConfig
-    let localOverrides: [String: FlagValue]
+    let scopedDefinition: FlagDefinition?
+    let scopedOverride: FlagValue?
+    let fullConfig: FeatureFlagsConfig?
+    let fullOverrides: [String: FlagValue]?
     let resolvedUserID: String?
     let resolvedDeviceID: String
 }
@@ -135,11 +277,20 @@ struct ExposureTrigger: Equatable {
 
 struct ExposureModifier<RootState: SwiduxObservable, RootAction>: ViewModifier {
     let store: Store<RootState, RootAction>
+    let sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>?
+    let flagKey: String?
+    let usesBucketing: Bool
     let bucketingID: String?
     let recordAction: RootAction
 
     func body(content: Content) -> some View {
-        let trigger = Self.trigger(for: store, bucketingID: bucketingID)
+        let trigger = Self.trigger(
+            for: store,
+            sliceKeyPath: sliceKeyPath,
+            flagKey: flagKey,
+            usesBucketing: usesBucketing,
+            bucketingID: bucketingID
+        )
         content
             .onAppear {
                 store.send(recordAction)
@@ -153,30 +304,98 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction>: ViewModifier {
         for store: Store<RootState, RootAction>,
         bucketingID: String?
     ) -> ExposureTrigger {
-        ExposureTrigger(slice: sliceKey(for: store), bucketingID: bucketingID)
+        trigger(
+            for: store,
+            sliceKeyPath: nil,
+            flagKey: nil,
+            usesBucketing: true,
+            bucketingID: bucketingID
+        )
     }
 
-    private static func sliceKey(for store: Store<RootState, RootAction>) -> ExposureSliceKey? {
-        if let observer = findUniqueFeatureFlagsObserver(in: store.observer) {
-            return ExposureSliceKey(
+    static func trigger(
+        for store: Store<RootState, RootAction>,
+        sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>? = nil,
+        flagKey: String? = nil,
+        usesBucketing: Bool = true,
+        bucketingID: String?
+    ) -> ExposureTrigger {
+        ExposureTrigger(
+            slice: sliceKey(
+                for: store,
+                sliceKeyPath: sliceKeyPath,
+                flagKey: flagKey,
+                usesBucketing: usesBucketing
+            ),
+            bucketingID: bucketingID
+        )
+    }
+
+    private static func sliceKey(
+        for store: Store<RootState, RootAction>,
+        sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>?,
+        flagKey: String?,
+        usesBucketing: Bool
+    ) -> ExposureSliceKey? {
+        if let sliceKeyPath {
+            let observer = store.observer[keyPath: sliceKeyPath]
+            return makeSliceKey(
                 config: observer.config,
                 localOverrides: observer.localOverrides,
-                resolvedUserID: observer.resolvedUserID,
-                resolvedDeviceID: observer.resolvedDeviceID
+                resolvedUserID: usesBucketing ? observer.resolvedUserID : nil,
+                resolvedDeviceID: usesBucketing ? observer.resolvedDeviceID : "",
+                flagKey: flagKey
+            )
+        }
+        if let observer = findUniqueFeatureFlagsObserver(in: store.observer) {
+            return makeSliceKey(
+                config: observer.config,
+                localOverrides: observer.localOverrides,
+                resolvedUserID: usesBucketing ? observer.resolvedUserID : nil,
+                resolvedDeviceID: usesBucketing ? observer.resolvedDeviceID : "",
+                flagKey: flagKey
             )
         }
         if let plugin = store.plugins.plugins.lazy
             .compactMap({ $0 as? FeatureFlagsPlugin<RootState, RootAction> }).first
         {
             let slice = RootState(observer: store.observer)[keyPath: plugin.stateKeyPath]
-            return ExposureSliceKey(
+            return makeSliceKey(
                 config: slice.config,
                 localOverrides: slice.localOverrides,
-                resolvedUserID: slice.resolvedUserID,
-                resolvedDeviceID: slice.resolvedDeviceID
+                resolvedUserID: usesBucketing ? slice.resolvedUserID : nil,
+                resolvedDeviceID: usesBucketing ? slice.resolvedDeviceID : "",
+                flagKey: flagKey
             )
         }
         return nil
+    }
+
+    private static func makeSliceKey(
+        config: FeatureFlagsConfig,
+        localOverrides: [String: FlagValue],
+        resolvedUserID: String?,
+        resolvedDeviceID: String,
+        flagKey: String?
+    ) -> ExposureSliceKey {
+        if let flagKey {
+            return ExposureSliceKey(
+                scopedDefinition: config.flags[flagKey],
+                scopedOverride: localOverrides[flagKey],
+                fullConfig: nil,
+                fullOverrides: nil,
+                resolvedUserID: resolvedUserID,
+                resolvedDeviceID: resolvedDeviceID
+            )
+        }
+        return ExposureSliceKey(
+            scopedDefinition: nil,
+            scopedOverride: nil,
+            fullConfig: config,
+            fullOverrides: localOverrides,
+            resolvedUserID: resolvedUserID,
+            resolvedDeviceID: resolvedDeviceID
+        )
     }
 
     private static func findUniqueFeatureFlagsObserver(in root: AnyObject) -> FeatureFlagsStateObserver? {

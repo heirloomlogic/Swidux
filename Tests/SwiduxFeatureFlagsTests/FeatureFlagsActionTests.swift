@@ -45,4 +45,53 @@ struct FeatureFlagsActionTests {
                 != .recordExposure(of: VariantFlag<Layout>("other", default: .control))
         )
     }
+
+    @Test("typed setLocalOverride and clearLocalOverride convenience factories match wire keys")
+    func typedOverrideFactories() {
+        let boolFlag = BoolFlag("b")
+        let variantFlag = VariantFlag<Layout>("v", default: .control)
+        let intFlag = ValueFlag<Int>("i", default: 1)
+        let doubleFlag = ValueFlag<Double>("d", default: 1.5)
+        let stringFlag = ValueFlag<String>("s", default: "a")
+        let valueBoolFlag = ValueFlag<Bool>("vb", default: false)
+
+        #expect(
+            FeatureFlagsAction.setLocalOverride(boolFlag, to: true)
+                == .setLocalOverride(key: "b", value: .bool(true))
+        )
+        #expect(
+            FeatureFlagsAction.setLocalOverride(variantFlag, to: .treatment)
+                == .setLocalOverride(key: "v", value: .string("treatment"))
+        )
+        #expect(FeatureFlagsAction.setLocalOverride(intFlag, to: 42) == .setLocalOverride(key: "i", value: .int(42)))
+        #expect(
+            FeatureFlagsAction.setLocalOverride(doubleFlag, to: 2.5)
+                == .setLocalOverride(key: "d", value: .double(2.5))
+        )
+        #expect(
+            FeatureFlagsAction.setLocalOverride(stringFlag, to: "z")
+                == .setLocalOverride(key: "s", value: .string("z"))
+        )
+        #expect(
+            FeatureFlagsAction.setLocalOverride(valueBoolFlag, to: true)
+                == .setLocalOverride(key: "vb", value: .bool(true))
+        )
+
+        #expect(FeatureFlagsAction.clearLocalOverride(boolFlag) == .clearLocalOverride(key: "b"))
+        #expect(FeatureFlagsAction.clearLocalOverride(variantFlag) == .clearLocalOverride(key: "v"))
+        #expect(FeatureFlagsAction.clearLocalOverride(intFlag) == .clearLocalOverride(key: "i"))
+    }
+
+    @Test("FlagExposure description redacts explicit bucketingID")
+    func exposureDescriptionRedactsBucketingID() {
+        let action = FeatureFlagsAction.recordExposure(of: BoolFlag("k"), bucketingID: "user-secret-123")
+        guard case .recordFlagExposure(let exposure) = action else {
+            Issue.record("Expected recordFlagExposure")
+            return
+        }
+        let desc = String(describing: exposure)
+        #expect(desc.contains("k"))
+        #expect(!desc.contains("user-secret-123"))
+        #expect(desc.contains("<redacted>"))
+    }
 }

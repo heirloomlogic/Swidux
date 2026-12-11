@@ -17,6 +17,27 @@ public protocol FeatureFlagsService: Sendable {
     func fetch() async throws -> FeatureFlagsConfig
 }
 
+/// Static feature-flags service returning a fixed config.
+///
+/// Useful for SwiftUI previews, tests, bundled defaults, and offline-first setups
+/// where flags ship inside the app binary without a network endpoint.
+public struct StaticFeatureFlagsService: FeatureFlagsService {
+    /// Fixed config returned by ``fetch()``.
+    public let config: FeatureFlagsConfig
+
+    /// Creates a service that always returns `config`.
+    ///
+    /// - Parameter config: Config to return from every fetch; defaults to `.empty`.
+    public init(config: FeatureFlagsConfig = .empty) {
+        self.config = config
+    }
+
+    /// Returns the configured static config immediately.
+    public func fetch() async throws -> FeatureFlagsConfig {
+        config
+    }
+}
+
 /// Default service: fetches the JSON wire format from a URL.
 ///
 /// Apps host their flags JSON wherever convenient — static file on a CDN,
@@ -51,7 +72,7 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     ///     that isn't finite and positive (`.infinity`, say) sets no deadline.
     public init(
         url: URL,
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         decoder: JSONDecoder = .init(),
         fetchTimeout: TimeInterval = 10
     ) {
@@ -59,22 +80,16 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
             Self.isAllowedEndpoint(url),
             "HTTPFeatureFlagsService URL must use HTTPS: \(url)"
         )
+        BoundedResponse.warnIfLoopbackInRelease(url, channel: "Feature flags")
         self.url = url
-        self.session = session
+        self.session = session ?? BoundedResponse.ephemeralSession
         self.decoder = decoder
         self.fetchTimeout = fetchTimeout
     }
 
     /// Returns `true` when `url` uses `https` or a loopback `http` host.
     static func isAllowedEndpoint(_ url: URL) -> Bool {
-        let scheme = url.scheme?.lowercased()
-        if scheme == "https" {
-            return true
-        }
-        guard scheme == "http", let host = url.host()?.lowercased() else {
-            return false
-        }
-        return ["localhost", "127.0.0.1", "::1"].contains(host)
+        BoundedResponse.isAllowedEndpoint(url)
     }
 
     /// Fetches and decodes the wire-format config. Throws on transport

@@ -67,7 +67,7 @@ FNV-1a with murmur3's `fmix32` finalizer was chosen because it's simple and depe
 
 Bucketing is only stable if the fallback identity is. The plugin takes a non-optional `deviceIDKeyPath: KeyPath<State, String>` into your `AppState`, so the *app* owns the identity and the *same* value can drive analytics (`AnalyticsIdentity(userID: \.deviceID, …)`) — one identity, so A/B exposure correlates with the user analytics reports against.
 
-Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via `hydrated(from:deviceID:)`:
+Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via one of the `hydrated` factories (pass `endpoint:` to scope the config cache to a specific remote-config URL, and optionally `userID:` if an authenticated user is already known at launch):
 
 ```swift
 // In Store.configured()
@@ -82,7 +82,7 @@ let plugin = FeatureFlagsPlugin<AppState, AppAction>(
 )
 
 let initial = AppState(
-    featureFlags: .hydrated(from: kv, deviceID: deviceID),
+    featureFlags: .hydrated(from: kv, deviceID: deviceID, endpoint: configURL),
     deviceID: deviceID
 )
 ```
@@ -100,31 +100,33 @@ For each read, in priority:
 ## Persistence
 
 - **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
-- **Last-known config** persisted after every successful refresh. Hydrates as fallback before first network success.
-- **Local overrides** *not* persisted by default. Restart = clean state.
+- **Last-known config** persisted after every successful refresh using an endpoint-scoped envelope (`KVKey.featureFlagsConfigV2`) when backed by `HTTPFeatureFlagsService` (or legacy `.featureFlagsConfig` otherwise), with `defaultConfig:` support during hydration before first network success.
+- **Local overrides** *not* persisted by default. Restart = clean state. Use typed convenience factories `.setLocalOverride(.newOnboarding, to: true)` and `.clearLocalOverride(.newOnboarding)` when dispatching overrides.
 - **`exposedValues`** *not* persisted. New session = fresh exposure events.
 
 ## Governance: no forever flags
 
-Owner and expiry are **required** metadata for every flag, enforced by a single unit test rather than the wire format (the JSON stays dumb and fail-open). Declare a manifest with the type-erasing factories — `owner` and `expires` are non-optional, so a flag can't be registered without them — and the keys are single-sourced from the typed flag declarations:
+Owner and expiry are **required** metadata for every flag, enforced by a single unit test rather than the wire format (the JSON stays dumb and fail-open). Declare a manifest with the type-erasing factories — `owner` and `expires` are non-optional, so a flag can't be registered without them — and use `FlagGovernance.date(year:month:day:)`, `duplicateKeys(in:)`, `expirationReport(_:)`, or `audit(_:knownConfig:asOf:)`:
 
 ```swift
 enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(.newOnboarding, owner: "growth",
-              expires: Date(timeIntervalSince1970: 1_788_000_000), purpose: "New onboarding flow"),
+              expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+              purpose: "New onboarding flow"),
         .variant(.checkoutLayout, owner: "checkout",
-                 expires: Date(timeIntervalSince1970: 1_785_000_000), purpose: "Checkout A/B"),
+                 expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+                 purpose: "Checkout A/B"),
     ]
 }
 
 @Test func noForeverFlags() {
-    let report = FlagGovernance.expirationReport(FlagManifest.all)
-    #expect(report == nil, "\(report ?? "")")   // failure names each expired flag + owner
+    let issues = FlagGovernance.audit(FlagManifest.all)
+    #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
 }
 ```
 
-When a flag passes its expiry, the test fails and the report names the flag, its owner, and how long it's been expired — so a stale flag gets retired instead of living forever. This has no effect on runtime evaluation.
+When a flag passes its expiry or duplicates a key, the governance test fails naming each issue, flag, and owner — so stale or duplicate flags can't survive quietly. Passing `knownConfig:` to `audit` also catches unmanifested remote keys. This has no effect on runtime evaluation.
 
 > The manifest is the single declaration site, so a typed flag key never added to it escapes governance. Closing that gap fully would need a macro; until then, convention plus code review covers it.
 
@@ -140,8 +142,10 @@ Or via the SwiftUI sugar:
 
 ```swift
 WizardView()
-    .recordsExposure(of: .checkoutLayout, store: store, action: AppAction.featureFlags)
+    .recordsExposure(of: .checkoutLayout, store: store, state: \.featureFlags, action: AppAction.featureFlags)
 ```
+
+Passing `state: \.featureFlags` avoids `Mirror` reflection on `RootState.Observer` and is preferred in new code; omitting `state:` remains supported for backward compatibility. Note also that `FlagExposure` conforms to `CustomStringConvertible` and redacts `bucketingID` from logs and `String(describing:)` output.
 
 Pass the typed flag, not its key. The plugin evaluates the exposure through the same path as the read, so the recorded value is the one the user saw:
 
@@ -174,13 +178,15 @@ One method. Caching, hydration, evaluation all live in the plugin.
 
 The plugin bounds every fetch with its `fetchTimeout:` init parameter (default 30 seconds). A fetch still running at the deadline is cancelled and reported as `.refreshFailed`, and its result is dropped if it arrives later. That keeps a custom service that never returns from holding `isFetching`, which would otherwise block every later `.refresh` for the session. Keep the value above your service's own timeout so the service's error is the one reported.
 
-### Built-in: `HTTPFeatureFlagsService`
+### Built-in services: `HTTPFeatureFlagsService` and `StaticFeatureFlagsService`
 
-`URLSession` + `JSONDecoder`. Apps host their JSON anywhere — static file on a CDN, Cloudflare Worker, their own server. Zero backend infrastructure required. See <doc:HostingRemoteConfig> for what the server must return in each case.
+`HTTPFeatureFlagsService` decodes remote JSON over an ephemeral `URLSession` by default (persistent caches and cookies disabled when `session:` is `nil`). Apps host their JSON anywhere — static file on a CDN, Cloudflare Worker, their own server. Zero backend infrastructure required. See <doc:HostingRemoteConfig> for what the server must return in each case.
 
-The URL must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure at init). Responses over 1 MB and non-2xx statuses throw, and malformed variant definitions (empty array, negative weights, weights not summing to 100) fail decoding — in every case the plugin keeps its last-known-good cached config.
+The URL must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure at init). Responses over 1 MB, non-2xx statuses, `version != 1`, and malformed variant definitions (empty array, > 256 variants, negative weights, weights not summing to 100) fail decoding — in every case the plugin keeps its last-known-good cached config.
 
-Third-party adapters (LaunchDarkly, GrowthBook, Statsig) conform to the same protocol without changing the plugin.
+For Xcode Previews, deterministic tests, or bundled-config prototypes, pass `StaticFeatureFlagsService(config:)` to return an in-memory `FeatureFlagsConfig` without hitting the network.
+
+Third-party adapters (LaunchDarkly, GrowthBook, Statsig) conform to the same `FeatureFlagsService` protocol without changing the plugin.
 
 ### Diagnostics
 

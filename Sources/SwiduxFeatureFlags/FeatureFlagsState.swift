@@ -3,8 +3,12 @@
 //  SwiduxFeatureFlags
 //
 
+import CryptoKit
 import Foundation
 import Swidux
+import os
+
+private let stateLogger = Logger(subsystem: "swidux", category: "featureflags")
 
 /// State slice owned by ``FeatureFlagsPlugin``.
 ///
@@ -94,11 +98,95 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
 
         return FeatureFlagsState(config: config, resolvedDeviceID: deviceID)
     }
+
+    /// Builds an initial state scoped to a specific remote endpoint and optional
+    /// signed-in user identity.
+    ///
+    /// - Parameters:
+    ///   - store: Key-value store holding previously fetched configuration.
+    ///   - deviceID: Stable per-install fallback bucketing identity.
+    ///   - endpoint: Remote endpoint to scope the cached configuration to.
+    ///   - defaultConfig: Bundled fallback when no matching cache exists.
+    /// - Returns: Hydrated ``FeatureFlagsState``.
+    public static func hydrated(
+        from store: any KeyValueStore,
+        deviceID: String,
+        endpoint: URL,
+        defaultConfig: FeatureFlagsConfig? = nil
+    ) -> FeatureFlagsState {
+        hydrated(
+            from: store,
+            deviceID: deviceID,
+            userID: nil,
+            endpoint: endpoint,
+            defaultConfig: defaultConfig
+        )
+    }
+
+    /// Builds an initial state with an explicit initial `userID` and optional
+    /// remote `endpoint` scoping.
+    ///
+    /// When `endpoint` is non-`nil`, only cache entries matching that endpoint's
+    /// digest are honored; mismatched endpoints fall back to `defaultConfig`.
+    ///
+    /// - Parameters:
+    ///   - store: Key-value store holding previously fetched configuration.
+    ///   - deviceID: Stable per-install fallback bucketing identity.
+    ///   - userID: Signed-in user identity, or `nil`.
+    ///   - endpoint: Remote endpoint to scope cached configuration to, or `nil`.
+    ///   - defaultConfig: Bundled fallback when no matching cache exists.
+    /// - Returns: Hydrated ``FeatureFlagsState``.
+    public static func hydrated(
+        from store: any KeyValueStore,
+        deviceID: String,
+        userID: String?,
+        endpoint: URL? = nil,
+        defaultConfig: FeatureFlagsConfig? = nil
+    ) -> FeatureFlagsState {
+        let config: FeatureFlagsConfig
+        if let endpoint {
+            let expectedDigest = endpointDigest(for: endpoint)
+            if let cached = store.value(.featureFlagsConfigV2),
+                cached.endpointDigest == expectedDigest
+            {
+                config = cached.config
+            } else {
+                config = defaultConfig ?? .empty
+            }
+        } else {
+            config = store.value(.featureFlagsConfig) ?? defaultConfig ?? .empty
+        }
+
+        return FeatureFlagsState(
+            config: config,
+            resolvedDeviceID: deviceID,
+            resolvedUserID: userID
+        )
+    }
+
+    /// SHA-256 hex digest of `endpoint.absoluteString` used to isolate cached
+    /// configs across endpoints without storing query secrets in plaintext.
+    static func endpointDigest(for endpoint: URL) -> String {
+        let digest = SHA256.hash(data: Data(endpoint.absoluteString.utf8))
+        return digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+    }
+}
+
+/// Endpoint-scoped cached feature-flags envelope stored at
+/// `swidux.featureFlags.config.v2`.
+struct CachedFeatureFlagsConfig: Codable, Equatable, Sendable {
+    let endpointDigest: String
+    let config: FeatureFlagsConfig
 }
 
 extension KVKey where Value == FeatureFlagsConfig {
     /// Last successfully fetched feature-flags config. Hydrated at startup.
     public static let featureFlagsConfig = KVKey<FeatureFlagsConfig>("swidux.featureFlags.config")
+}
+
+extension KVKey where Value == CachedFeatureFlagsConfig {
+    /// Endpoint-scoped cached feature-flags envelope.
+    static let featureFlagsConfigV2 = KVKey<CachedFeatureFlagsConfig>("swidux.featureFlags.config.v2")
 }
 
 // MARK: - Read API (shared evaluation)
@@ -116,6 +204,16 @@ enum FlagEvaluator {
     ) -> Bool? {
         if case .bool(let v) = localOverrides[flag.key] { return v }
         guard case .boolean(let rollout) = config.flags[flag.key] else { return nil }
+        #if DEBUG
+        if bucketingID.isEmpty {
+            stateLogger.warning(
+                """
+                Evaluating BoolFlag '\(flag.key, privacy: .public)' with an empty bucketingID; \
+                seed deviceID at hydration.
+                """
+            )
+        }
+        #endif
         return Bucketing.isInRollout(
             bucket: Bucketing.bucket(id: bucketingID, flagKey: flag.key), rollout: rollout)
     }
@@ -134,6 +232,16 @@ enum FlagEvaluator {
         guard case .variant(let variants) = config.flags[flag.key], !variants.isEmpty else {
             return nil
         }
+        #if DEBUG
+        if bucketingID.isEmpty {
+            stateLogger.warning(
+                """
+                Evaluating VariantFlag '\(flag.key, privacy: .public)' with an empty bucketingID; \
+                seed deviceID at hydration.
+                """
+            )
+        }
+        #endif
         let bucket = Bucketing.bucket(id: bucketingID, flagKey: flag.key)
         let index = Bucketing.variantIndex(bucket: bucket, variantWeights: variants.lazy.map { $0.weight })
         return Variant(rawValue: variants[index].value)

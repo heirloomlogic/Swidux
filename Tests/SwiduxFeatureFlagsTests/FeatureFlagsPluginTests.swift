@@ -870,6 +870,137 @@ struct FeatureFlagsPluginTests {
                 != ExposureModifier.trigger(for: store, bucketingID: "team-b")
         )
     }
+
+    @Test("non-finite Double local override is ignored cleanly")
+    func nonFiniteOverrideIgnored() {
+        let plugin = makePlugin()
+        var state = TestState()
+        _ = plugin.reduce(
+            state: &state,
+            action: .featureFlags(.setLocalOverride(key: "bad", value: .double(.nan)))
+        )
+        _ = plugin.reduce(
+            state: &state,
+            action: .featureFlags(.setLocalOverride(key: "bad2", value: .double(.infinity)))
+        )
+        #expect(state.featureFlags.localOverrides.isEmpty)
+    }
+
+    @Test("HTTPFeatureFlagsService persists endpoint-scoped v2 cache via plugin")
+    func httpServicePersistsV2Cache() async throws {
+        let kv = InMemoryKeyValueStore()
+        let endpoint = URL(static: "https://flags.example.test/config.json")
+        let plugin = FeatureFlagsPlugin<TestState, TestAction>(
+            state: \.featureFlags,
+            action: TestAction.featureFlags,
+            extractAction: {
+                if case .featureFlags(let a) = $0 { return a }
+                return nil
+            },
+            service: HTTPFeatureFlagsService(url: endpoint),
+            deviceIDKeyPath: \.deviceID,
+            refreshPolicy: .manual,
+            keyValueStore: kv
+        )
+        var state = TestState()
+        let updated = FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 100)])
+        let effect = plugin.reduce(
+            state: &state,
+            action: .featureFlags(.refreshSucceeded(updated, fetchedAt: Date()))
+        )
+        try await effect? { _ in }
+
+        let hydrated = FeatureFlagsState.hydrated(
+            from: kv,
+            deviceID: "d",
+            endpoint: endpoint
+        )
+        #expect(hydrated.config == updated)
+        #expect(kv.value(.featureFlagsConfig) == nil)
+    }
+
+    @Test("scoped ExposureTrigger ignores unrelated flags and direct state overloads compile")
+    func scopedExposureTriggerAndDirectOverloads() {
+        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: {
+                guard case .featureFlags(let a) = $0 else { return nil }
+                return a
+            },
+            service: MockFeatureFlagsService(outcome: .success(.empty)),
+            deviceIDKeyPath: \.deviceID,
+            userIDKeyPath: \.userID,
+            refreshPolicy: .manual,
+            keyValueStore: InMemoryKeyValueStore()
+        )
+        let host = PluginHost<ExposureModifierRoot, ExposureModifierAction>()
+        host.register(plugin)
+        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: host)
+        defer { store.cancelEffects() }
+
+        let lift = ExposureModifierAction.featureFlags
+        _ = Text("direct")
+            .recordsExposure(
+                of: VariantFlag<Checkout>("c", default: .control),
+                store: store,
+                state: \.featureFlags,
+                action: lift
+            )
+            .recordsExposure(of: BoolFlag("target"), store: store, state: \.featureFlags, action: lift)
+            .recordsExposure(
+                of: ValueFlag<Bool>("vb", default: false),
+                store: store,
+                state: \.featureFlags,
+                action: lift
+            )
+            .recordsExposure(of: ValueFlag<Int>("vi", default: 0), store: store, state: \.featureFlags, action: lift)
+            .recordsExposure(of: ValueFlag<Double>("vd", default: 0), store: store, state: \.featureFlags, action: lift)
+            .recordsExposure(
+                of: ValueFlag<String>("vs", default: ""),
+                store: store,
+                state: \.featureFlags,
+                action: lift
+            )
+
+        // Sync `resolvedDeviceID` before sampling the baseline trigger so
+        // only flag config changes are under test below.
+        store.send(.bumpSibling)
+
+        let before = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "target",
+            usesBucketing: true,
+            bucketingID: nil
+        )
+        // Updating an unrelated flag leaves the scoped trigger equal.
+        let otherConfig = FeatureFlagsConfig(version: 1, flags: ["other": .boolean(rollout: 100)])
+        store.send(.featureFlags(.refreshSucceeded(otherConfig, fetchedAt: Date())))
+        let afterOther = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "target",
+            usesBucketing: true,
+            bucketingID: nil
+        )
+        #expect(afterOther == before)
+
+        // Updating the scoped flag changes the trigger.
+        let targetConfig = FeatureFlagsConfig(
+            version: 1,
+            flags: ["other": .boolean(rollout: 100), "target": .boolean(rollout: 50)]
+        )
+        store.send(.featureFlags(.refreshSucceeded(targetConfig, fetchedAt: Date())))
+        let afterTarget = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "target",
+            usesBucketing: true,
+            bucketingID: nil
+        )
+        #expect(afterTarget != before)
+    }
 }
 
 @Swidux
