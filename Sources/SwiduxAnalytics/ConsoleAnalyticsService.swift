@@ -49,23 +49,25 @@ public struct ConsoleAnalyticsService: AnalyticsService {
 
     /// Logs the event name and its properties.
     public func track(_ event: AnalyticsEvent) async {
-        logger.info(
-            "track \(event.name, privacy: .public) \(consoleAnalyticsPropertiesDescription(event.properties), privacy: .public)"
-        )
+        warnIfNonFiniteDoubles(in: event.properties, context: "event '\(sanitizeConsoleText(event.name))'")
+        let safeName = sanitizeConsoleText(event.name)
+        let safeProps = consoleAnalyticsPropertiesDescription(event.properties)
+        logger.info("track \(safeName, privacy: .public) \(safeProps, privacy: .public)")
     }
 
     /// Logs the identified user ID and people properties.
     public func identify(userID: String, properties: [String: AnalyticsValue]) async {
-        logger.info(
-            "identify \(userID, privacy: .public) \(consoleAnalyticsPropertiesDescription(properties), privacy: .public)"
-        )
+        warnIfNonFiniteDoubles(in: properties, context: "identify '\(sanitizeConsoleText(userID))'")
+        let safeUser = sanitizeConsoleText(userID)
+        let safeProps = consoleAnalyticsPropertiesDescription(properties)
+        logger.info("identify \(safeUser, privacy: .public) \(safeProps, privacy: .public)")
     }
 
     /// Logs the alias link.
     public func alias(newID: String, previousID: String?) async {
-        logger.info(
-            "alias \(newID, privacy: .public) <- \(previousID ?? "nil", privacy: .public)"
-        )
+        let safeNew = sanitizeConsoleText(newID)
+        let safePrev = previousID.map(sanitizeConsoleText) ?? "nil"
+        logger.info("alias \(safeNew, privacy: .public) <- \(safePrev, privacy: .public)")
     }
 
     /// Logs the identity reset.
@@ -77,6 +79,57 @@ public struct ConsoleAnalyticsService: AnalyticsService {
     public func flush() async {
         logger.info("flush")
     }
+
+    private func warnIfNonFiniteDoubles(in properties: [String: AnalyticsValue], context: String) {
+        for (key, value) in properties where value.containsNonFiniteDouble {
+            let safeKey = sanitizeConsoleText(key)
+            logger.warning(
+                "Analytics \(context, privacy: .public) contains non-finite Double for key '\(safeKey, privacy: .public)'."
+            )
+        }
+    }
+}
+
+private let maxConsoleStringLength = 512
+
+/// Escapes newlines/control characters and caps rendered length so console log
+/// lines cannot be forged or flooded by arbitrary event values.
+func sanitizeConsoleText(_ text: String) -> String {
+    var result = ""
+    result.reserveCapacity(min(text.count, maxConsoleStringLength))
+    for scalar in text.unicodeScalars {
+        switch scalar.value {
+        case 0x0A:
+            result.append("\\n")
+        case 0x0D:
+            result.append("\\r")
+        case 0x09:
+            result.append("\\t")
+        case 0x00..<0x20, 0x7F:
+            result.append(" ")
+        default:
+            result.unicodeScalars.append(scalar)
+        }
+        if result.count >= maxConsoleStringLength {
+            return String(result.prefix(maxConsoleStringLength - 1)) + "\u{2026}"
+        }
+    }
+    return result
+}
+
+extension AnalyticsValue {
+    fileprivate var containsNonFiniteDouble: Bool {
+        switch self {
+        case .double(let value):
+            !value.isFinite
+        case .array(let elements):
+            elements.contains(where: \.containsNonFiniteDouble)
+        case .dict(let dict):
+            dict.values.contains(where: \.containsNonFiniteDouble)
+        case .string, .int, .bool, .date, .null:
+            false
+        }
+    }
 }
 
 /// Renders a single ``AnalyticsValue`` as a human-readable string for console
@@ -84,7 +137,7 @@ public struct ConsoleAnalyticsService: AnalyticsService {
 func consoleAnalyticsDescription(_ value: AnalyticsValue) -> String {
     switch value {
     case .string(let string):
-        return string
+        return sanitizeConsoleText(string)
     case .int(let int):
         return String(int)
     case .double(let double):
@@ -99,7 +152,7 @@ func consoleAnalyticsDescription(_ value: AnalyticsValue) -> String {
         return "[" + elements.map(consoleAnalyticsDescription).joined(separator: ", ") + "]"
     case .dict(let dict):
         let body = dict.sorted { $0.key < $1.key }
-            .map { "\($0.key): \(consoleAnalyticsDescription($0.value))" }
+            .map { "\(sanitizeConsoleText($0.key)): \(consoleAnalyticsDescription($0.value))" }
             .joined(separator: ", ")
         return "{" + body + "}"
     }
@@ -110,6 +163,6 @@ func consoleAnalyticsDescription(_ value: AnalyticsValue) -> String {
 func consoleAnalyticsPropertiesDescription(_ properties: [String: AnalyticsValue]) -> String {
     guard !properties.isEmpty else { return "{}" }
     return properties.sorted { $0.key < $1.key }
-        .map { "\($0.key)=\(consoleAnalyticsDescription($0.value))" }
+        .map { "\(sanitizeConsoleText($0.key))=\(consoleAnalyticsDescription($0.value))" }
         .joined(separator: ", ")
 }

@@ -132,12 +132,12 @@ struct ServiceCallQueueTests {
         #expect(Array(drained.dropFirst()) == expectedTail)
     }
 
-    @Test("Draining many non-droppable and droppable calls preserves FIFO order and empties storage")
+    @Test("Draining many non-droppable reset calls preserves FIFO order and empties storage")
     func largeDrainPreservesOrder() async {
         var queue = ServiceCallQueue()
         let count = 5_000
         for tag in 1...count {
-            queue.append(call(.identity, tag: tag))
+            queue.append(call(.reset, tag: tag))
         }
         #expect(queue.count == count)
         #expect(queue.droppableCount == 0)
@@ -146,5 +146,24 @@ struct ServiceCallQueueTests {
         #expect(drained == Array(1...count))
         #expect(queue.isEmpty)
         #expect(queue.popFirst() == nil)
+    }
+
+    @Test("Identity calls past identityCapacity evict the oldest identity call while keeping tracks and resets")
+    func identityCapDropsOldestIdentityOnly() async {
+        var queue = ServiceCallQueue()
+        queue.append(call(.track, tag: -1))
+        queue.append(call(.reset, tag: -2))
+        let overflow = 5
+        for tag in 1...(ServiceCallQueue.identityCapacity + overflow) {
+            queue.append(call(.identity, tag: tag))
+        }
+        #expect(queue.identityCount == ServiceCallQueue.identityCapacity)
+        #expect(queue.droppableCount == 1)
+
+        let drained = await drain(&queue)
+        let expectedIdentities = Array((overflow + 1)...(ServiceCallQueue.identityCapacity + overflow))
+        #expect(drained == [-1, -2] + expectedIdentities)
+        #expect(queue.identityCount == 0)
+        #expect(queue.isEmpty)
     }
 }

@@ -112,10 +112,10 @@ public struct AnalyticsEvent: Sendable, Equatable {
 
 ### `AnalyticsValue`
 
-Closed enum keeping the protocol provider-agnostic and `Sendable`. Each service adapter maps these cases to its native property type.
+Closed `Hashable` enum (with NaN-safe canonical equality and hashing) keeping the protocol provider-agnostic and `Sendable`. Each service adapter maps these cases to its native property type.
 
 ```swift
-public enum AnalyticsValue: Sendable, Equatable {
+public enum AnalyticsValue: Sendable, Hashable {
     case string(String)
     case int(Int)
     case double(Double)
@@ -124,6 +124,15 @@ public enum AnalyticsValue: Sendable, Equatable {
     case array([AnalyticsValue])
     case dict([String: AnalyticsValue])
     case null
+
+    public var stringValue: String? { ... }
+    public var intValue: Int? { ... }
+    public var doubleValue: Double? { ... }
+    public var boolValue: Bool? { ... }
+    public var dateValue: Date? { ... }
+    public var arrayValue: [AnalyticsValue]? { ... }
+    public var dictValue: [String: AnalyticsValue]? { ... }
+    public var isNull: Bool { ... }
 }
 ```
 
@@ -141,18 +150,23 @@ let props: [String: AnalyticsValue] = [
 
 ### `AnalyticsMapper<State, Action>`
 
-Wraps the declarative `(state, action) -> [AnalyticsEvent]` closure.
+Wraps either a post-state mapping closure or a transition closure comparing pre-reduce and post-reduce state (`AnalyticsMapper.onTransition`).
 
 ```swift
 public struct AnalyticsMapper<State, Action>: Sendable {
     public typealias Map = @Sendable (State, Action) -> [AnalyticsEvent]
     public let map: Map
+    public let needsPreviousState: Bool
+
     public init(_ map: @escaping Map)
+    public static func onTransition(
+        _ transform: @escaping @Sendable (State, State, Action) -> [AnalyticsEvent]
+    ) -> AnalyticsMapper
     public static var none: AnalyticsMapper { ... }
 }
 ```
 
-Returning an empty array is the no-op case. `.none` is the default mapper for plugins that only use explicit `AnalyticsAction` dispatches.
+Use `.onTransition` when an event should fire only when state crosses a boundary (passing `oldState`, `newState`, and `action`). Returning an empty array is the no-op case. `.none` is the default mapper for plugins that only use explicit `AnalyticsAction` dispatches.
 
 ### `AnalyticsIdentity<State>`
 
@@ -229,8 +243,13 @@ public actor RecordingAnalyticsService: AnalyticsService {
     public var aliasCalls: [AliasCall] { get }
     public var resetCount: Int { get }
     public var flushCount: Int { get }
+    public var eventNames: [String] { get }
+    public var identifiedUserIDs: [String] { get }
 
+    public func events(named name: String) -> [AnalyticsEvent]
+    public func lastEvent(named name: String) -> AnalyticsEvent?
     public func setOptedOut(_ optedOut: Bool) async
+    public func clear()
 
     public struct IdentifyCall: Sendable, Equatable {
         public init(userID: String, properties: [String: AnalyticsValue] = [:])
@@ -244,7 +263,7 @@ public actor RecordingAnalyticsService: AnalyticsService {
 
 ### `ConsoleAnalyticsService`
 
-Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a recursive pretty-printer for `AnalyticsValue`. The recommended default before a vendor is chosen.
+Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a recursive pretty-printer for `AnalyticsValue` that escapes control characters (newline, carriage return, tab, ASCII control codes) and caps long values at 512 characters to prevent log-injection forging, and logs a warning for non-finite `Double` values. The recommended default before a vendor is chosen.
 
 ```swift
 public struct ConsoleAnalyticsService: AnalyticsService {
@@ -264,11 +283,11 @@ Queues `service.track(event)`, with `currentScreen` auto-attached as the `screen
 
 ### `screenView(String, properties:)`
 
-Sets `currentScreen` to the given name **regardless of opt-out** (the screen state still progresses for when the user opts back in). Queues `service.track` with a `"screen_view"` event whose properties include `screen_name` plus any extras. Skipped when opted out.
+Sets `currentScreen` to the given name **regardless of opt-out** (the screen state still progresses for when the user opts back in). Queues `service.track` with a `"screen_view"` event whose properties include `screen_name` plus any extras. Skipped when opted out. In SwiftUI views, attach `.trackScreen(_:properties:store:action:)` to dispatch this cleanly on appearance.
 
 ### `identify(userID:, properties:)`
 
-Sets `lastIdentifiedUserID = userID` and queues `service.identify`. Skipped when opted out. Use this when the app needs to force identity before the auto-identify keypath would observe the change — see *Explicit identify and auto-identify* below for how the two interact.
+Empty or whitespace-only `userID` values are ignored cleanly without mutating state or calling `service.identify` (and auto-identify normalizes blank user IDs to `nil`). For non-empty IDs, sets `lastIdentifiedUserID = userID` and queues `service.identify`. Skipped when opted out. Use this when the app needs to force identity before the auto-identify keypath would observe the change — see *Explicit identify and auto-identify* below for how the two interact.
 
 ### `alias(newID:, previousID:)`
 
@@ -287,7 +306,7 @@ Sets `lastIdentifiedUserID = nil` and queues `service.reset()`. Runs even when o
 
 Dispatch never waits for the service. Every call the plugin makes — explicit, mapped, and auto-identify — joins one queue that a worker task drains off the main actor, one call at a time, in dispatch order. A `track` that awaits a network round trip holds back every call behind it for the length of the request.
 
-The queue holds at most 1,000 `track` calls (explicit `track`, `screenView`, and mapper events). Queuing one past that drops the oldest queued `track`; nothing reports the drop. `identify`, `alias` and `reset` are never dropped, however many are waiting. Opting out discards every call still in the queue that needs consent — see *Consent*.
+The queue holds at most 1,000 `track` calls (explicit `track`, `screenView`, and mapper events) and at most 1,000 `identify`/`alias` calls. Queuing one past either cap drops the oldest queued call of that kind while leaving other kinds and `reset` calls intact; nothing reports the drop. `reset` is never dropped, however many are waiting. Opting out discards every call still in the queue that needs consent — see *Consent*.
 
 The opt-out hook, `onConsentChange(true)`, doesn't join this queue: opt-out hooks run in dispatch order without waiting for service calls, so a stalled service call cannot delay a withdrawal. The worker takes no further call off the queue while an opt-out hook is in flight, so every call still queued when it is dispatched, and every call queued after it, waits for the hook to return. The opt-in hook, `onConsentChange(false)`, does join the queue. It runs after every call queued before it, so an opt-out's `reset` still waiting behind a stalled call reaches the SDK before the SDK opts back in, and calls queued after it wait for it to return. An opt-out that arrives while the opt-in hook is still queued removes it; one that arrives while the hook is running waits for it to finish.
 
@@ -343,7 +362,7 @@ An explicit `.identify` naming the same user the identity derives is recorded li
 
 ## Flushing
 
-`AnalyticsPlugin.flush()` waits until every queued service call has run and every consent hook has returned, then calls `service.flush()`. It waits without bound, so on shutdown paths use `flush(timeout:)`, which gives up once the deadline passes (queued work keeps running; the caller just stops waiting). `Store` has no typed accessor for a registered plugin, so keep a reference to the one you registered — see <doc:HowToAddAnalytics> Step 6:
+`AnalyticsPlugin.flush()` uses a sequence barrier so it waits only until every service call and consent hook queued *when `flush()` was called* has finished (newer events arriving later cannot starve it), then calls `service.flush()`. Both `flush()` and `flush(timeout:)` tolerate cancellation and extreme timeouts cleanly (`flush(timeout:)` clamps to 1 year), and `AnalyticsPlugin.cancel()` aborts running worker/consent/flush tasks, clears pending queued calls, and unblocks any callers awaiting `flush`. On shutdown paths use `flush(timeout:)`, which gives up once the deadline passes (queued work keeps running; the caller just stops waiting). `Store` has no typed accessor for a registered plugin, so keep a reference to the one you registered — see <doc:HowToAddAnalytics> Step 6:
 
 ```swift
 .onChange(of: scenePhase) { _, phase in
