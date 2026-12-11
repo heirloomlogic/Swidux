@@ -48,8 +48,8 @@ public struct EntitlementSnapshot: Sendable, Equatable {
     }
 
     /// `true` when the user holds a paid subscription or permanent license
-    /// (excludes an unpaid free trial).
-    public var isPaid: Bool { isPro || hasPermanentLicense }
+    /// (excludes an active unpaid or introductory free trial).
+    public var isPaid: Bool { hasPermanentLicense || (isPro && !trial.isActive) }
 
     /// `true` when the user is entitled via subscription, permanent license, or
     /// an active free trial.

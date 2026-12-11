@@ -108,7 +108,7 @@ let hybridStoreKit = StoreKitPaywallService {
 }
 ```
 
-Hold a reference to `storeKit` in your app environment so your custom paywall view can load localized prices via `try await storeKit.products()` and trigger purchases via `try await storeKit.purchase(productID)`. Verified purchases finish automatically and broadcast through `customerInfoStream()`.
+Inject `storeKit` into SwiftUI with `.storeKitPaywallService(storeKit)` (read back via `@Environment(\.storeKitPaywallService)`) so your custom paywall view can load localized prices via `try await storeKit.products()` and trigger purchases via `try await storeKit.purchase(productID)`. Verified purchases finish automatically and broadcast through `customerInfoStream()`. See <doc:PluginStoreKitPaywallReference>.
 
 ### Path C: Custom backend
 
@@ -207,15 +207,13 @@ struct ContentView: View {
 
 ## Step 6: Present the paywall
 
-Bind a sheet to `store.paywall.isPresented` and dispatch `.paywall(.dismiss)` when it closes:
+Bind a sheet with `.paywallSheet(store:state:action:content:)` (or `.paywallSheet(state:onAction:content:)`), which binds `store.paywall.isPresented` and dispatches `.paywall(.dismiss)` automatically when it closes:
 
 ```swift
-.sheet(isPresented: Binding(
-    get: { store.paywall.isPresented },
-    set: { if !$0 { store.send(.paywall(.dismiss)) } }
-)) {
-    PaywallSheet()
-}
+RootView()
+    .paywallSheet(store: store, state: \.paywall, action: AppAction.paywall) {
+        PaywallSheet()
+    }
 ```
 
 If you are still on `SimulatedPaywallService` with the `SwiduxDevPaywallUI` sheet, the `.devPaywall(state:service:onAction:)` call is replaced, not kept, when you adopt RevenueCat. See "Moving to a real provider" in <doc:PluginPaywallReference> for the exact change.

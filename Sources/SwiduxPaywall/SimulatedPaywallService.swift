@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import Swidux
 import os
 
 /// Errors thrown by ``SimulatedPaywallService`` when a failure is simulated.
@@ -51,6 +52,7 @@ public actor SimulatedPaywallService: PaywallService {
     public private(set) var refreshShouldFail = false
     /// Artificial latency applied to `customerInfo()` and `restorePurchases()`.
     public private(set) var artificialDelay: Duration = .zero
+    private let now: @Sendable () -> Date
     private let logger: Logger
 
     /// Creates a simulated paywall service with an initial entitlement.
@@ -68,6 +70,25 @@ public actor SimulatedPaywallService: PaywallService {
         subsystem: String = "Swidux",
         category: String = "Paywall"
     ) {
+        self.init(
+            isPro: isPro,
+            hasPermanentLicense: hasPermanentLicense,
+            trial: trial,
+            now: { Date() },
+            subsystem: subsystem,
+            category: category
+        )
+    }
+
+    init(
+        isPro: Bool = false,
+        hasPermanentLicense: Bool = false,
+        trial: TrialStatus = .none,
+        now: @escaping @Sendable () -> Date,
+        subsystem: String = "Swidux",
+        category: String = "Paywall"
+    ) {
+        self.now = now
         self.current = EntitlementSnapshot(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
@@ -102,8 +123,9 @@ public actor SimulatedPaywallService: PaywallService {
             logger.info("customerInfo -> simulated failure")
             throw SimulatedPaywallError.refreshFailed
         }
-        logger.info("customerInfo -> \(self.describe(self.current), privacy: .public)")
-        return current
+        let snapshot = resolvedSnapshot()
+        logger.info("customerInfo -> \(self.describe(snapshot), privacy: .public)")
+        return snapshot
     }
 
     /// A long-lived multicast stream that yields the current entitlement
@@ -135,8 +157,9 @@ public actor SimulatedPaywallService: PaywallService {
             logger.info("restorePurchases -> simulated failure")
             throw SimulatedPaywallError.restoreFailed
         }
-        logger.info("restorePurchases -> \(self.describe(self.current), privacy: .public)")
-        return current
+        let snapshot = resolvedSnapshot()
+        logger.info("restorePurchases -> \(self.describe(snapshot), privacy: .public)")
+        return snapshot
     }
 
     // MARK: - Simulation controls (driven by the dev paywall UI)
@@ -151,8 +174,9 @@ public actor SimulatedPaywallService: PaywallService {
     ///
     /// - Parameter duration: Length of the simulated trial window.
     public func grantTrial(duration: Duration = .seconds(14 * 86_400)) {
-        let start = Date()
-        let seconds = max(0, Self.interval(of: duration))
+        let start = now()
+        let rawSeconds = duration.timeInterval
+        let seconds = rawSeconds.isFinite ? max(0, rawSeconds) : 0
         let trial: TrialStatus =
             seconds > 0
             ? .active(startedAt: start, expiresAt: start.addingTimeInterval(seconds))
@@ -163,7 +187,7 @@ public actor SimulatedPaywallService: PaywallService {
     /// Transitions the simulated state to an expired trial with no paid unlock
     /// and broadcasts it.
     public func expireTrial() {
-        update(EntitlementSnapshot(trial: .expired(endedAt: Date())), label: "expire trial")
+        update(EntitlementSnapshot(trial: .expired(endedAt: now())), label: "expire trial")
     }
 
     /// Grants a permanent/lifetime license and broadcasts it.
@@ -253,13 +277,28 @@ public actor SimulatedPaywallService: PaywallService {
         logger.info("refreshShouldFail = \(shouldFail, privacy: .public)")
     }
 
-    /// Sets an artificial latency applied to `customerInfo()` / `restorePurchases()`.
+    /// Sets an artificial latency applied to `customerInfo()` / `restorePurchases()`,
+    /// clamped to `[0, 31_536_000]` seconds.
     public func setArtificialDelay(_ delay: Duration) {
-        artificialDelay = delay
-        logger.info("artificialDelay = \(delay, privacy: .public)")
+        let clamped = min(max(.zero, delay), .seconds(31_536_000))
+        artificialDelay = clamped
+        logger.info("artificialDelay = \(clamped, privacy: .public)")
     }
 
     // MARK: - Internals
+
+    private func resolvedSnapshot() -> EntitlementSnapshot {
+        let currentTime = now()
+        guard case .active(_, let expiresAt) = current.trial, currentTime >= expiresAt else {
+            return current
+        }
+        return EntitlementSnapshot(
+            isPro: current.isPro,
+            hasPermanentLicense: current.hasPermanentLicense,
+            trial: .expired(endedAt: expiresAt),
+            source: current.source
+        )
+    }
 
     private func update(_ snapshot: EntitlementSnapshot, label: String) {
         guard snapshot != current else {
@@ -279,7 +318,7 @@ public actor SimulatedPaywallService: PaywallService {
     ) {
         guard !Task.isCancelled else { return }
         continuations[id] = continuation
-        continuation.yield(current)
+        continuation.yield(resolvedSnapshot())
     }
 
     private func removeContinuation(_ id: UUID) {
@@ -288,7 +327,7 @@ public actor SimulatedPaywallService: PaywallService {
 
     private func applyDelay() async throws {
         guard artificialDelay > .zero else { return }
-        try await Task.sleep(for: artificialDelay)
+        try await ContinuousClock().sleep(for: artificialDelay)
     }
 
     private func describe(_ snapshot: EntitlementSnapshot) -> String {
@@ -302,10 +341,5 @@ public actor SimulatedPaywallService: PaywallService {
                 "expired(endedAt=\(endedAt.ISO8601Format()))"
             }
         return "isPro=\(snapshot.isPro) hasPermanentLicense=\(snapshot.hasPermanentLicense) trial=\(trialSummary)"
-    }
-
-    private static func interval(of duration: Duration) -> TimeInterval {
-        TimeInterval(duration.components.seconds)
-            + TimeInterval(duration.components.attoseconds) * 1e-18
     }
 }

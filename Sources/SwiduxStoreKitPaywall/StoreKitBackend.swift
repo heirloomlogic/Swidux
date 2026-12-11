@@ -45,15 +45,25 @@ struct StoreKitTransactionRecord: Sendable {
     }
 }
 
+/// App Store signing environment reported by `AppTransaction.environment`.
+enum StoreKitAppEnvironment: String, Sendable, Equatable, Hashable {
+    case production
+    case sandbox
+    case xcode
+}
+
 /// Verified app-level receipt metadata extracted from `AppTransaction.shared`.
 struct StoreKitAppTransactionInfo: Sendable, Equatable {
     let originalPurchaseDate: Date
     let originalAppVersion: String
-    /// `true` when `AppTransaction.environment == .sandbox` (TestFlight and
-    /// App Store Review), where Apple hardcodes `originalPurchaseDate` to
-    /// August 1, 2013 (`2013-08-01T07:00:00Z`) rather than the user's real
-    /// install date.
-    let isSandbox: Bool
+    /// App Store receipt environment; non-`.production` environments must not
+    /// receive production-only privileges such as Sandbox grandfathering or
+    /// placeholder trial anchor dates.
+    let environment: StoreKitAppEnvironment
+
+    /// `true` when the app receipt comes from Apple's Sandbox or Xcode
+    /// StoreKit testing environment rather than App Store Production.
+    var isSandbox: Bool { environment != .production }
 
     init(
         originalPurchaseDate: Date,
@@ -62,7 +72,17 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
     ) {
         self.originalPurchaseDate = originalPurchaseDate
         self.originalAppVersion = originalAppVersion
-        self.isSandbox = isSandbox
+        self.environment = isSandbox ? .sandbox : .production
+    }
+
+    init(
+        originalPurchaseDate: Date,
+        originalAppVersion: String,
+        environment: StoreKitAppEnvironment
+    ) {
+        self.originalPurchaseDate = originalPurchaseDate
+        self.originalAppVersion = originalAppVersion
+        self.environment = environment
     }
 }
 
@@ -74,7 +94,29 @@ struct StoreKitProductMetadata: Sendable, Equatable {
     let description: String
     let displayPrice: String
     let price: Decimal
+    let currencyCode: String?
     let subscriptionPeriod: StoreKitProduct.SubscriptionPeriod?
+    let introductoryOffer: StoreKitProduct.IntroductoryOffer?
+
+    init(
+        id: String,
+        displayName: String,
+        description: String,
+        displayPrice: String,
+        price: Decimal,
+        currencyCode: String? = nil,
+        subscriptionPeriod: StoreKitProduct.SubscriptionPeriod? = nil,
+        introductoryOffer: StoreKitProduct.IntroductoryOffer? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+        self.displayPrice = displayPrice
+        self.price = price
+        self.currencyCode = currencyCode
+        self.subscriptionPeriod = subscriptionPeriod
+        self.introductoryOffer = introductoryOffer
+    }
 }
 
 /// Outcome of a backend purchase request.
@@ -91,13 +133,22 @@ protocol StoreKitBackend: Sendable {
     func currentEntitlements() async -> [StoreKitTransactionRecord]
     func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord>
     func appTransaction() async -> StoreKitAppTransactionInfo?
+    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata]
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome
     func sync() async throws
 }
 
+extension StoreKitBackend {
+    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool {
+        false
+    }
+}
+
 /// Production StoreKit 2 backend speaking directly to Apple's `StoreKit` APIs.
-struct LiveStoreKitBackend: StoreKitBackend {
+actor LiveStoreKitBackend: StoreKitBackend {
+    private var cachedProducts: [String: Product] = [:]
+
     func currentEntitlements() async -> [StoreKitTransactionRecord] {
         var records: [StoreKitTransactionRecord] = []
         for await result in Transaction.currentEntitlements {
@@ -106,7 +157,7 @@ struct LiveStoreKitBackend: StoreKitBackend {
         return records
     }
 
-    func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
+    nonisolated func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
         AsyncStream { continuation in
             let task = Task {
                 for await result in Transaction.updates {
@@ -129,32 +180,63 @@ struct LiveStoreKitBackend: StoreKitBackend {
             return StoreKitAppTransactionInfo(
                 originalPurchaseDate: appTransaction.originalPurchaseDate,
                 originalAppVersion: appTransaction.originalAppVersion,
-                isSandbox: appTransaction.environment == .sandbox
+                environment: Self.environment(from: appTransaction.environment)
             )
         case .unverified:
             return nil
         }
     }
 
+    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool {
+        guard !productIDs.isEmpty else { return false }
+        let storeProducts: [Product]
+        do {
+            storeProducts = try await resolvedProducts(for: productIDs)
+        } catch {
+            return false
+        }
+        let groupIDs = Set(storeProducts.compactMap { $0.subscription?.subscriptionGroupID })
+        for groupID in groupIDs {
+            guard let statuses = try? await Product.SubscriptionInfo.status(for: groupID) else {
+                continue
+            }
+            for status in statuses where status.state == .inGracePeriod {
+                if case .verified(let transaction) = status.transaction,
+                    productIDs.contains(transaction.productID),
+                    transaction.revocationDate == nil
+                {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata] {
         guard !ids.isEmpty else { return [] }
-        let storeProducts = try await Product.products(for: ids)
+        let storeProducts = try await resolvedProducts(for: ids)
         return storeProducts.map { product in
-            StoreKitProductMetadata(
+            let rawCode = product.priceFormatStyle.currencyCode
+            let currencyCode = rawCode.isEmpty ? nil : rawCode
+            return StoreKitProductMetadata(
                 id: product.id,
                 displayName: product.displayName,
                 description: product.description,
                 displayPrice: product.displayPrice,
                 price: product.price,
+                currencyCode: currencyCode,
                 subscriptionPeriod: product.subscription.map {
                     Self.period(from: $0.subscriptionPeriod)
+                },
+                introductoryOffer: product.subscription?.introductoryOffer.map {
+                    Self.introductoryOffer(from: $0)
                 }
             )
         }
     }
 
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome {
-        let storeProducts = try await Product.products(for: [productID])
+        let storeProducts = try await resolvedProducts(for: [productID])
         guard let product = storeProducts.first else {
             throw StoreKitPaywallError.productNotFound(productID)
         }
@@ -173,6 +255,32 @@ struct LiveStoreKitBackend: StoreKitBackend {
 
     func sync() async throws {
         try await AppStore.sync()
+    }
+
+    private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
+        let missing = ids.filter { cachedProducts[$0] == nil }
+        if !missing.isEmpty {
+            let fetched = try await Product.products(for: missing)
+            for product in fetched {
+                cachedProducts[product.id] = product
+            }
+        }
+        return ids.compactMap { cachedProducts[$0] }
+    }
+
+    private static func environment(
+        from environment: StoreKit.AppStore.Environment
+    ) -> StoreKitAppEnvironment {
+        switch environment {
+        case .production:
+            .production
+        case .sandbox:
+            .sandbox
+        case .xcode:
+            .xcode
+        default:
+            .sandbox
+        }
     }
 
     private static func record(
@@ -207,6 +315,29 @@ struct LiveStoreKitBackend: StoreKitBackend {
                 verificationFailureReason: error.localizedDescription
             )
         }
+    }
+
+    private static func introductoryOffer(
+        from offer: Product.SubscriptionOffer
+    ) -> StoreKitProduct.IntroductoryOffer {
+        let paymentMode: StoreKitProduct.IntroductoryOffer.PaymentMode =
+            switch offer.paymentMode {
+            case .freeTrial:
+                .freeTrial
+            case .payAsYouGo:
+                .payAsYouGo
+            case .payUpFront:
+                .payUpFront
+            default:
+                .payAsYouGo
+            }
+        return StoreKitProduct.IntroductoryOffer(
+            paymentMode: paymentMode,
+            displayPrice: offer.displayPrice,
+            price: offer.price,
+            period: period(from: offer.period),
+            periodCount: offer.periodCount
+        )
     }
 
     private static func period(

@@ -196,7 +196,7 @@ public struct ResilientPaywallService: PaywallService {
         self.store = store
         self.maxAttempts = maxAttempts
         self.seedsFromCache = seedsFromCache
-        self.maxCacheAgeInterval = max(0, Self.interval(of: maxCacheAge))
+        self.maxCacheAgeInterval = max(0, maxCacheAge.timeInterval)
         self.retryBaseDelay = retryBaseDelay
         self.now = now
     }
@@ -442,21 +442,28 @@ public struct ResilientPaywallService: PaywallService {
         let age = currentTime.timeIntervalSince(cached.cachedAt)
         let skewTolerance = min(60, maxCacheAgeInterval)
         if age >= -skewTolerance, age <= maxCacheAgeInterval {
-            let resolvedTrial: TrialStatus =
-                switch cached.trial {
-                case .active(let startedAt, let expiresAt):
-                    if currentTime >= expiresAt
-                        || currentTime < startedAt.addingTimeInterval(-skewTolerance)
-                    {
-                        .expired(endedAt: expiresAt)
-                    } else {
-                        .active(startedAt: startedAt, expiresAt: expiresAt)
-                    }
-                case .none, .expired:
-                    cached.trial
+            let isPro: Bool
+            let resolvedTrial: TrialStatus
+            switch cached.trial {
+            case .active(let startedAt, let expiresAt):
+                if currentTime >= expiresAt
+                    || currentTime < startedAt.addingTimeInterval(-skewTolerance)
+                {
+                    resolvedTrial = .expired(endedAt: expiresAt)
+                    // A native introductory free trial carries `isPro = true` while
+                    // active; once expired offline without a permanent license, it
+                    // must not stay `isPro == true`.
+                    isPro = cached.hasPermanentLicense ? cached.isPro : false
+                } else {
+                    resolvedTrial = .active(startedAt: startedAt, expiresAt: expiresAt)
+                    isPro = cached.isPro
                 }
+            case .none, .expired:
+                resolvedTrial = cached.trial
+                isPro = cached.isPro
+            }
             return EntitlementSnapshot(
-                isPro: cached.isPro,
+                isPro: isPro,
                 hasPermanentLicense: cached.hasPermanentLicense,
                 trial: resolvedTrial,
                 source: source
@@ -473,17 +480,13 @@ public struct ResilientPaywallService: PaywallService {
     /// and finite inside `Duration`'s representation.
     func backoffDelay(beforeAttempt attempt: Int) -> Duration {
         let doublings = min(20, max(0, attempt - 2))
-        let baseSeconds = max(0, Self.interval(of: retryBaseDelay))
+        let rawBase = retryBaseDelay.timeInterval
+        let baseSeconds = rawBase.isFinite ? max(0, rawBase) : 0
         let scaled = baseSeconds * pow(2, Double(doublings))
         let jittered = scaled * Double.random(in: 0.8...1.2)
         let maxDelaySeconds: TimeInterval = 1e12
         let clamped = jittered.isFinite ? min(maxDelaySeconds, max(0, jittered)) : maxDelaySeconds
         return .seconds(clamped)
-    }
-
-    private static func interval(of duration: Duration) -> TimeInterval {
-        TimeInterval(duration.components.seconds)
-            + TimeInterval(duration.components.attoseconds) * 1e-18
     }
 }
 
@@ -513,8 +516,8 @@ private final class EntitlementCacheOrdering: Sendable {
     let state = Mutex(State())
 }
 
-private enum EntitlementReadError: LocalizedError {
+package enum EntitlementReadError: LocalizedError, Equatable {
     case superseded
 
-    var errorDescription: String? { "A newer entitlement result superseded this read." }
+    package var errorDescription: String? { "A newer entitlement result superseded this read." }
 }

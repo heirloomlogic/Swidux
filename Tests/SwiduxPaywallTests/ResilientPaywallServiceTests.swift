@@ -522,6 +522,36 @@ struct ResilientPaywallServiceTests {
         }
         #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: false))
     }
+
+    @Test("expired cached native introductory trial drops isPro when offline without permanent license")
+    func expiredCachedNativeIntroTrialDropsPro() async throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let end = start.addingTimeInterval(3600)
+        let clock = Mutex(end.addingTimeInterval(10))
+        let store = InMemoryKeyValueStore()
+        store.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                trial: .active(startedAt: start, expiresAt: end),
+                cachedAt: end.addingTimeInterval(-60)
+            ),
+            for: .lastKnownEntitlement
+        )
+
+        let service = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: .max),
+            store: store,
+            maxAttempts: 1,
+            now: { clock.withLock { $0 } }
+        )
+
+        let offline = try await service.customerInfo()
+        #expect(offline.isPro == false)
+        #expect(offline.isPaid == false)
+        #expect(offline.isGateSatisfied == false)
+        #expect(offline.trial == .expired(endedAt: end))
+    }
 }
 
 // MARK: - Test fixtures

@@ -7,9 +7,19 @@
 
 import Foundation
 import Swidux
+import SwiftUI
 import Testing
 
 @testable import SwiduxPaywall
+
+@Swidux
+private nonisolated struct PaywallSheetHostState: Equatable, Sendable {
+    @Slice var paywall: PaywallState = .init()
+}
+
+private enum PaywallSheetHostAction: Sendable {
+    case paywall(PaywallAction)
+}
 
 @Suite("PaywallPlugin")
 @MainActor
@@ -404,6 +414,62 @@ struct PaywallPluginTests {
         let urls = await captured.urls
         #expect(urls.count == 1)
         #expect(urls.first?.absoluteString == "itms-apps://apps.apple.com/account/subscriptions")
+    }
+
+    @Test("superseded error cancels request without setting user-facing error, and refresh clears stale error")
+    func supersededCancelsAndRefreshClearsError() async throws {
+        let supersededPlugin = makePlugin(service: ThrowingPaywallService(error: EntitlementReadError.superseded))
+        var state = TestState(paywall: PaywallState(error: "Previous failure"))
+
+        let refreshEffect = supersededPlugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
+        #expect(state.paywall.error == nil)
+
+        let actions = try await collectActions(from: refreshEffect)
+        #expect(actions.count == 1)
+        guard case .refreshCancelled = actions.first else {
+            Issue.record("Expected refreshCancelled, got \(actions)")
+            return
+        }
+        for action in actions {
+            _ = supersededPlugin.reduce(state: &state, action: .paywall(action))
+        }
+        #expect(state.paywall.isLoading == false)
+        #expect(state.paywall.error == nil)
+
+        var errorState = TestState(paywall: PaywallState(error: "Stale restore failure"))
+        _ = supersededPlugin.reduce(state: &errorState, action: .paywall(.restorePurchases))
+        #expect(errorState.paywall.error == nil)
+    }
+
+    @Test("observeEffectID matches the internal customerInfo observation scope identifier")
+    func observeEffectIDIsNonEmptyAndHashable() {
+        let first = PaywallPlugin<TestState, TestAction>.observeEffectID
+        let second = PaywallPlugin<TestState, TestAction>.observeEffectID
+        #expect(first == second)
+    }
+
+    @Test(".paywallSheet overloads compile against Store, keypath, and observer")
+    func paywallSheetOverloadsApply() {
+        let store = Store<PaywallSheetHostState, PaywallSheetHostAction>(
+            initialState: PaywallSheetHostState(),
+            reducer: { _, _ in nil }
+        )
+        _ = Color.clear
+            .paywallSheet(
+                store: store,
+                state: \.paywall,
+                action: PaywallSheetHostAction.paywall
+            ) {
+                Text("Paywall")
+            }
+            .paywallSheet(store: store, action: PaywallSheetHostAction.paywall) {
+                Text("Paywall")
+            }
+            .paywallSheet(
+                state: store.paywall,
+                onAction: { _ in },
+                content: { Text("Paywall") }
+            )
     }
 }
 

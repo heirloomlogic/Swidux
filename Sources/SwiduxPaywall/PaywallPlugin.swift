@@ -20,7 +20,11 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
     /// Root action type of the host app.
     public typealias Action = RootAction
 
-    private let stateKeyPath: WritableKeyPath<RootState, PaywallState>
+    /// Cancellation identifier used for ``PaywallAction/observeCustomerInfo`` effects,
+    /// allowing host code to stop live entitlement observation via `store.cancel(id:)`.
+    public static var observeEffectID: ObserveCustomerInfoID { ObserveCustomerInfoID() }
+
+    let stateKeyPath: WritableKeyPath<RootState, PaywallState>
     private let toRootAction: @Sendable (PaywallAction) -> RootAction
     private let extractAction: @Sendable (RootAction) -> PaywallAction?
     private let service: any PaywallService
@@ -35,7 +39,9 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
         service: any PaywallService,
         openURL: @escaping @Sendable (URL) async -> Void = { url in
             #if canImport(UIKit)
-            await MainActor.run { UIApplication.shared.open(url) }
+            await Task { @MainActor in
+                _ = await UIApplication.shared.open(url)
+            }.value
             #elseif canImport(AppKit)
             await MainActor.run { _ = NSWorkspace.shared.open(url) }
             #endif
@@ -68,7 +74,7 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
         case .dismiss:
             state.isPresented = false
             state.requestedReason = nil
-            return Effect { send in await send(.refreshCustomerInfo) }
+            return .send(.refreshCustomerInfo)
 
         case .observeCustomerInfo:
             // A second dispatch must not create another live subscription.
@@ -105,6 +111,7 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
 
         case .refreshCustomerInfo:
             state.isLoading = true
+            state.error = nil
             let service = self.service
             return requestEffect(requests.beginRead()) { try await service.customerInfo() }
 
@@ -138,6 +145,7 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
 
         case .restorePurchases:
             state.isLoading = true
+            state.error = nil
             let service = self.service
             return requestEffect(requests.beginRestore()) { try await service.restorePurchases() }
 
@@ -188,9 +196,10 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
                     }
                 } catch {
                     let message = error.localizedDescription
+                    let isSuperseded = (error as? EntitlementReadError) == .superseded
                     await MainActor.run {
                         guard requests.isLive(generation) else { return }
-                        if Task.isCancelled {
+                        if Task.isCancelled || isSuperseded {
                             send(.refreshCancelled(requestID: generation))
                         } else {
                             requests.end(generation)
@@ -210,7 +219,11 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
     }
 }
 
-private struct ObserveCustomerInfoID: Hashable, Sendable {}
+/// Effect cancellation identifier for ``PaywallPlugin``'s long-lived customer-info stream.
+public struct ObserveCustomerInfoID: Hashable, Sendable {
+    /// Creates an observation cancellation identifier.
+    public init() {}
+}
 
 /// Decides which request results may still land.
 ///

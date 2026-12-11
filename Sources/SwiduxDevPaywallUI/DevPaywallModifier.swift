@@ -104,6 +104,15 @@ public struct DevPaywallView: View {
             }
         }
 
+        @MainActor var isPaid: Bool {
+            switch self {
+            case .snapshot(let state):
+                state.isPaid
+            case .observer(let observer):
+                observer.isPaid
+            }
+        }
+
         @MainActor var trial: TrialStatus {
             switch self {
             case .snapshot(let state):
@@ -160,6 +169,7 @@ public struct DevPaywallView: View {
     @State private var editedRestoreFail = false
     @State private var editedRefreshFail = false
     @State private var editedDelay = false
+    @State private var pendingServiceTask: Task<Void, Never>?
 
     /// Creates the debug paywall view from a `PaywallState` value.
     public init(
@@ -192,6 +202,9 @@ public struct DevPaywallView: View {
                     LabeledContent("Reason", value: state.requestedReason ?? "—")
                         .accessibilityValue(state.requestedReason ?? "None")
                     LabeledContent("Gate satisfied", value: state.isGateSatisfied ? "Yes" : "No")
+                    LabeledContent("Paid", value: state.isPaid ? "Yes" : "No")
+                    LabeledContent("Pro", value: state.isPro ? "Yes" : "No")
+                    LabeledContent("Lifetime", value: state.hasPermanentLicense ? "Yes" : "No")
                     LabeledContent("Trial", value: trialSummary)
                     LabeledContent("Loading", value: state.isLoading ? "Yes" : "No")
                     LabeledContent("Error", value: state.error ?? "—")
@@ -200,17 +213,43 @@ public struct DevPaywallView: View {
 
                 Section("Entitlements") {
                     Toggle("Pro", isOn: isProBinding)
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Toggles simulated Pro subscription access")
                     Toggle("Permanent license", isOn: permanentLicenseBinding)
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Toggles simulated lifetime unlock")
                     Button {
-                        Task { await service.grantTrial() }
+                        enqueueMutation { await $0.grantTrial() }
                     } label: {
                         Label("Start trial", systemImage: "gift")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityHint("Starts a 14-day simulated free trial")
                     Button {
-                        Task { await service.expireTrial() }
+                        enqueueMutation { await $0.expireTrial() }
                     } label: {
                         Label("Expire trial", systemImage: "hourglass.bottomhalf.filled")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityHint("Marks the simulated trial as expired")
+                    Button {
+                        enqueueMutation { await $0.setTrial(.none) }
+                    } label: {
+                        Label("Clear trial", systemImage: "xmark.circle")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityHint("Clears the simulated trial back to none")
+                    Button(role: .destructive) {
+                        enqueueMutation { await $0.setFree() }
+                    } label: {
+                        Label("Reset to free", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityHint("Clears Pro, permanent license, and trial entitlements")
                 }
 
                 Section("Flows") {
@@ -218,23 +257,37 @@ public struct DevPaywallView: View {
                         onAction(.restorePurchases)
                     } label: {
                         Label("Restore purchases", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityHint("Runs restore purchases through PaywallPlugin")
                     Button {
                         onAction(.refreshCustomerInfo)
                     } label: {
                         Label("Refresh customer info", systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityHint("Refreshes entitlement status from the service")
                 }
 
                 Section("QA simulation") {
                     Toggle("Restore fails", isOn: restoreShouldFailBinding)
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Simulates errors on restorePurchases")
                     Toggle("Refresh fails", isOn: refreshShouldFailBinding)
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Simulates errors on customerInfo")
                     Stepper(
                         "Artificial delay: \(delaySeconds, specifier: "%.1f")s",
                         value: delaySecondsBinding,
                         in: 0...5,
                         step: 0.5
                     )
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Artificial delay")
+                    .accessibilityValue("\(delaySeconds, specifier: "%.1f") seconds")
+                    .accessibilityHint("Adjusts simulated network latency")
                 }
             }
         }
@@ -263,14 +316,26 @@ public struct DevPaywallView: View {
                     .font(.title2)
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel("Close")
+            .accessibilityHint("Dismisses the simulated paywall")
         }
         .padding(.horizontal, 24)
         .padding(.top, 24)
         .padding(.bottom, 12)
+    }
+
+    private func enqueueMutation(_ operation: @escaping @Sendable (SimulatedPaywallService) async -> Void) {
+        let service = self.service
+        let previous = pendingServiceTask
+        pendingServiceTask = Task {
+            _ = await previous?.result
+            await operation(service)
+        }
     }
 
     // No `store.binding(_:sending:)` here: toggles drive the simulation surface
@@ -279,7 +344,7 @@ public struct DevPaywallView: View {
         Binding(
             get: { state.isPro },
             set: { newValue in
-                Task { await service.setPro(newValue) }
+                enqueueMutation { await $0.setPro(newValue) }
             }
         )
     }
@@ -288,7 +353,7 @@ public struct DevPaywallView: View {
         Binding(
             get: { state.hasPermanentLicense },
             set: { newValue in
-                Task { await service.setPermanentLicense(newValue) }
+                enqueueMutation { await $0.setPermanentLicense(newValue) }
             }
         )
     }
@@ -299,7 +364,7 @@ public struct DevPaywallView: View {
             set: { newValue in
                 editedRestoreFail = true
                 restoreShouldFail = newValue
-                Task { await service.setRestoreShouldFail(newValue) }
+                enqueueMutation { await $0.setRestoreShouldFail(newValue) }
             }
         )
     }
@@ -310,7 +375,7 @@ public struct DevPaywallView: View {
             set: { newValue in
                 editedRefreshFail = true
                 refreshShouldFail = newValue
-                Task { await service.setRefreshShouldFail(newValue) }
+                enqueueMutation { await $0.setRefreshShouldFail(newValue) }
             }
         )
     }
@@ -321,7 +386,7 @@ public struct DevPaywallView: View {
             set: { newValue in
                 editedDelay = true
                 delaySeconds = newValue
-                Task { await service.setArtificialDelay(.seconds(newValue)) }
+                enqueueMutation { await $0.setArtificialDelay(.seconds(newValue)) }
             }
         )
     }
@@ -345,4 +410,12 @@ public struct DevPaywallView: View {
         let components = delay.components
         return Double(components.seconds) + Double(components.attoseconds) * 1e-18
     }
+}
+
+#Preview {
+    DevPaywallView(
+        state: PaywallState(requestedReason: "Export PDF"),
+        service: SimulatedPaywallService(),
+        onAction: { _ in }
+    )
 }
