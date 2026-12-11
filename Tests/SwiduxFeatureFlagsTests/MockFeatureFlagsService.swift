@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import Synchronization
 
 @testable import SwiduxFeatureFlags
 
@@ -20,19 +21,37 @@ actor HangingFeatureFlagsService: FeatureFlagsService {
 }
 
 /// Test-only service that returns a preconfigured config or throws.
-final class MockFeatureFlagsService: FeatureFlagsService, @unchecked Sendable {
-    enum Outcome {
+final class MockFeatureFlagsService: FeatureFlagsService, Sendable {
+    enum Outcome: Sendable {
         case success(FeatureFlagsConfig)
         case failure(any Error)
     }
 
-    var outcome: Outcome
-    private(set) var fetchCount: Int = 0
+    private struct State {
+        var outcome: Outcome
+        var fetchCount = 0
+    }
 
-    init(outcome: Outcome) { self.outcome = outcome }
+    private let state: Mutex<State>
+
+    var outcome: Outcome {
+        get { state.withLock { $0.outcome } }
+        set { state.withLock { $0.outcome = newValue } }
+    }
+
+    var fetchCount: Int {
+        state.withLock { $0.fetchCount }
+    }
+
+    init(outcome: Outcome) {
+        self.state = Mutex(State(outcome: outcome))
+    }
 
     func fetch() async throws -> FeatureFlagsConfig {
-        fetchCount += 1
+        let outcome = state.withLock { state -> Outcome in
+            state.fetchCount += 1
+            return state.outcome
+        }
         switch outcome {
         case .success(let config): return config
         case .failure(let error): throw error

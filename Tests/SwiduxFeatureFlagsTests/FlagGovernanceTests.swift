@@ -71,4 +71,32 @@ struct FlagGovernanceTests {
         // The current flag must not appear.
         #expect(!report.contains("current"))
     }
+
+    @Test("date, duplicateKeys, and audit detect expiry, duplicates, and undeclared remote keys")
+    func dateDuplicatesAndAudit() {
+        let expected = Date(timeIntervalSince1970: 1_767_225_600)  // 2026-01-01T00:00:00Z
+        #expect(FlagGovernance.date(year: 2026, month: 1, day: 1) == expected)
+
+        let duplicate = FlagDescriptor.bool(
+            BoolFlag("current"),
+            owner: "other",
+            expires: Self.days(10),
+            purpose: "duplicate"
+        )
+        let manifest = [Self.current, duplicate, Self.expiredRecently]
+        #expect(FlagGovernance.duplicateKeys(in: manifest) == ["current"])
+
+        let remoteConfig = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "current": .boolean(rollout: 100),
+                "shadow_key": .boolean(rollout: 50),
+            ]
+        )
+        let issues = FlagGovernance.audit(manifest, knownConfig: remoteConfig, asOf: Self.now)
+        #expect(issues.count == 3)
+        #expect(issues.contains { $0.contains("Duplicate") && $0.contains("current") })
+        #expect(issues.contains { $0.contains("Expired") && $0.contains("layout") })
+        #expect(issues.contains { $0.contains("shadow_key") })
+    }
 }

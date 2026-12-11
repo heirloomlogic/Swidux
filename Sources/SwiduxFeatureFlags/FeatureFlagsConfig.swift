@@ -159,6 +159,13 @@ public enum FlagDefinition: Sendable, Equatable, Codable {
                     debugDescription: "variant flag has no variants"
                 )
             }
+            guard variants.count <= 256 else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .variants,
+                    in: container,
+                    debugDescription: "variant flag may declare at most 256 variants"
+                )
+            }
             guard variants.allSatisfy({ (0...100).contains($0.weight) }) else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .variants,

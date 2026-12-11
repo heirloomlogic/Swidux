@@ -74,7 +74,10 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         self.deviceIDKeyPath = deviceIDKeyPath
         self.userIDKeyPath = userIDKeyPath
         self.refreshPolicy = refreshPolicy
-        self.configWriter = ConfigWriter(keyValueStore)
+        self.configWriter = ConfigWriter(
+            keyValueStore,
+            endpoint: (service as? HTTPFeatureFlagsService)?.url
+        )
         self.onExposure = onExposure
         self.fetchTimeout = fetchTimeout
     }
@@ -87,6 +90,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
     /// cache writes, and exposure callbacks.
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
         guard let local = extractAction(action) else { return nil }
+        syncIdentity(into: &state)
         return reduceLocal(state: &state[keyPath: stateKeyPath], action: local)
     }
 
@@ -98,6 +102,10 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
     /// re-resolving it here keeps the slice authoritative if the host's value
     /// ever changes. The user ID changes on sign-in/out, so it must be tracked.
     public func afterReduce(state: inout RootState, action: RootAction) {
+        syncIdentity(into: &state)
+    }
+
+    private func syncIdentity(into state: inout RootState) {
         sync(deviceIDKeyPath, into: \.resolvedDeviceID, of: &state)
         if let userIDKeyPath {
             sync(userIDKeyPath, into: \.resolvedUserID, of: &state)
@@ -145,7 +153,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
                     // flag stays latched for the session. Dispatching from a
                     // cancelled effect works; `StoreEffectLifecycleTests` pins
                     // that, because this depends on it.
-                    await send(lift(.refreshFailed(String(describing: error))))
+                    await send(lift(.refreshFailed(FetchFailureLog.summary(of: error))))
                 }
             }
 
@@ -156,6 +164,12 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             state.lastFetchError = nil
             state.isFetching = false
             guard !isRedundant else { return nil }
+            guard config.version == 1 else {
+                logger.error(
+                    "Refusing to persist feature-flags config with unsupported version \(config.version)."
+                )
+                return nil
+            }
             guard config.hasOnlyFiniteDoubles else {
                 logger.error("Refusing to persist feature-flags config containing a non-finite Double.")
                 return nil
@@ -163,7 +177,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             let writer = self.configWriter
             writer.stage(config)
             return Effect { _ in
-                writer.flush()
+                await writer.flush()
             }
 
         case .refreshFailed(let message):
@@ -172,6 +186,10 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             return nil
 
         case .setLocalOverride(let key, let value):
+            guard value.isFinite else {
+                logger.warning("Refusing non-finite Double override for flag '\(key, privacy: .public)'.")
+                return nil
+            }
             state.localOverrides[key] = value
             return nil
 
@@ -192,10 +210,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
 
     /// Flushes any pending feature-flags config persistence to the key-value store.
     public func flush() async {
-        let writer = self.configWriter
-        await Task.detached {
-            writer.flush()
-        }.value
+        await configWriter.flush()
     }
 
     /// Fires `onExposure` unless `value` is `nil` (the read rendered its
@@ -240,6 +255,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         guard timeout > .zero else {
             return try await service.fetch()
         }
+        let clampedTimeout = min(timeout, .seconds(31_536_000))
         let (outcomes, outcome) = AsyncStream<Result<FeatureFlagsConfig, any Error>>.makeStream()
         let fetch = Task {
             do {
@@ -249,18 +265,24 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
             }
         }
         let timer = Task {
-            try await Task.sleep(for: timeout)
-            outcome.yield(.failure(FetchTimedOut(timeout: timeout)))
+            try await Task.sleep(for: clampedTimeout)
+            outcome.yield(.failure(FetchTimedOut(timeout: clampedTimeout)))
         }
-        defer {
+        return try await withTaskCancellationHandler {
+            defer {
+                fetch.cancel()
+                timer.cancel()
+                outcome.finish()
+            }
+            var first = outcomes.makeAsyncIterator()
+            guard let result = await first.next() else { throw CancellationError() }
+            try Task.checkCancellation()
+            return try result.get()
+        } onCancel: {
             fetch.cancel()
             timer.cancel()
             outcome.finish()
         }
-        var first = outcomes.makeAsyncIterator()
-        guard let result = await first.next() else { throw CancellationError() }
-        try Task.checkCancellation()
-        return try result.get()
     }
 
     private func shouldDebounce(state: FeatureFlagsState) -> Bool {
@@ -284,22 +306,26 @@ private struct ExposureKey: Hashable {
 
 /// Serializes config persistence so concurrent `.refreshSucceeded` writes
 /// cannot reorder and overwrite newer config with an older one.
-private final class ConfigWriter: Sendable {
+private actor ConfigWriter {
     private let store: any KeyValueStore
+    private let endpointDigest: String?
     private let latest = Mutex<FeatureFlagsConfig?>(nil)
-    private let writing = Mutex(())
 
-    init(_ store: any KeyValueStore) {
+    init(_ store: any KeyValueStore, endpoint: URL?) {
         self.store = store
+        self.endpointDigest = endpoint.map(FeatureFlagsState.endpointDigest(for:))
     }
 
-    func stage(_ config: FeatureFlagsConfig) {
+    nonisolated func stage(_ config: FeatureFlagsConfig) {
         latest.withLock { $0 = config }
     }
 
     func flush() {
-        writing.withLock { _ in
-            guard let config = latest.withLock({ $0.take() }) else { return }
+        guard let config = latest.withLock({ $0.take() }) else { return }
+        if let endpointDigest {
+            let envelope = CachedFeatureFlagsConfig(endpointDigest: endpointDigest, config: config)
+            _ = store.setValue(envelope, for: .featureFlagsConfigV2)
+        } else {
             _ = store.setValue(config, for: .featureFlagsConfig)
         }
     }

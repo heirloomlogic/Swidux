@@ -105,6 +105,67 @@ extension FlagDescriptor {
 /// }
 /// ```
 public enum FlagGovernance {
+    /// Builds a UTC midnight `Date` from Gregorian calendar components for
+    /// deterministic flag expiry deadlines.
+    ///
+    /// - Parameters:
+    ///   - year: Four-digit Gregorian year.
+    ///   - month: Calendar month (`1...12`).
+    ///   - day: Day of month (`1...31`).
+    /// - Returns: Midnight UTC on the requested day, or `.distantPast` if invalid.
+    public static func date(year: Int, month: Int, day: Int) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let components = DateComponents(year: year, month: month, day: day, hour: 0, minute: 0, second: 0)
+        return calendar.date(from: components) ?? .distantPast
+    }
+
+    /// Returns duplicate flag keys appearing more than once in `manifest`, sorted
+    /// ascending.
+    ///
+    /// - Parameter manifest: Flag descriptors to inspect.
+    /// - Returns: Sorted list of duplicate keys.
+    public static func duplicateKeys(in manifest: [FlagDescriptor]) -> [String] {
+        var seen: Set<String> = []
+        var duplicates: Set<String> = []
+        for descriptor in manifest where !seen.insert(descriptor.key).inserted {
+            duplicates.insert(descriptor.key)
+        }
+        return duplicates.sorted()
+    }
+
+    /// Runs a comprehensive manifest audit checking for duplicate keys, expired
+    /// flags, and optional remote config keys missing from `manifest`.
+    ///
+    /// - Parameters:
+    ///   - manifest: Declared flag governance manifest.
+    ///   - knownConfig: Optional bundled or remote config to cross-check for undeclared keys.
+    ///   - now: Reference timestamp for expiry evaluation.
+    /// - Returns: Human-readable issue descriptions (empty when healthy).
+    public static func audit(
+        _ manifest: [FlagDescriptor],
+        knownConfig: FeatureFlagsConfig? = nil,
+        asOf now: Date = Date()
+    ) -> [String] {
+        var issues: [String] = []
+        for key in duplicateKeys(in: manifest) {
+            issues.append("Duplicate flag key '\(key)' in manifest.")
+        }
+        for descriptor in expired(in: manifest, asOf: now) {
+            issues.append(
+                "Expired flag '\(descriptor.key)' (owner: \(descriptor.owner)): \(descriptor.purpose)"
+            )
+        }
+        if let knownConfig {
+            let declaredKeys = Set(manifest.map(\.key))
+            let undeclared = knownConfig.flags.keys.filter { !declaredKeys.contains($0) }.sorted()
+            for key in undeclared {
+                issues.append("Remote config key '\(key)' is missing from the FlagDescriptor manifest.")
+            }
+        }
+        return issues
+    }
+
     /// Returns the descriptors that have reached or passed their expiry,
     /// oldest-expired first. A flag is expired when `now >= expires`.
     public static func expired(

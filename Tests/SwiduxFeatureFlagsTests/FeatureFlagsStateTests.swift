@@ -53,4 +53,47 @@ struct FeatureFlagsStateTests {
         let state = FeatureFlagsState.hydrated(from: store, deviceID: "d", defaultConfig: fallback)
         #expect(state.config == fallback)
     }
+
+    @Test("hydrated with endpoint isolates v2 cache per endpoint and seeds userID")
+    func hydratedScopesToEndpointAndSeedsUserID() {
+        let store = InMemoryKeyValueStore()
+        let endpointA = URL(static: "https://a.example.test/flags.json")
+        let endpointB = URL(static: "https://b.example.test/flags.json")
+        let configA = FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 100)])
+        let fallback = FeatureFlagsConfig(version: 1, flags: ["fb": .boolean(rollout: 50)])
+
+        store.setValue(
+            CachedFeatureFlagsConfig(
+                endpointDigest: FeatureFlagsState.endpointDigest(for: endpointA),
+                config: configA
+            ),
+            for: .featureFlagsConfigV2
+        )
+
+        let matching = FeatureFlagsState.hydrated(
+            from: store,
+            deviceID: "device-1",
+            userID: "user-9",
+            endpoint: endpointA,
+            defaultConfig: fallback
+        )
+        #expect(matching.config == configA)
+        #expect(matching.resolvedUserID == "user-9")
+        #expect(matching.defaultBucketingID == "user-9")
+
+        let mismatched = FeatureFlagsState.hydrated(
+            from: store,
+            deviceID: "device-1",
+            endpoint: endpointB,
+            defaultConfig: fallback
+        )
+        #expect(mismatched.config == fallback)
+    }
+
+    @Test("StaticFeatureFlagsService returns configured flags")
+    func staticFeatureFlagsService() async throws {
+        let expected = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 100)])
+        let service = StaticFeatureFlagsService(config: expected)
+        #expect(try await service.fetch() == expected)
+    }
 }

@@ -10,7 +10,7 @@
 /// exposure through the same path as the read: an override the read
 /// ignores is ignored here too, a remote variant the app's enum can't parse
 /// records nothing, and an explicit `bucketingID` buckets the same way.
-public struct FlagExposure: Sendable, Equatable {
+public struct FlagExposure: Sendable, Equatable, CustomStringConvertible {
     /// Evaluates a flag against `(config, localOverrides, bucketingID)`.
     typealias Evaluation = @Sendable (FeatureFlagsConfig, [String: FlagValue], String) -> FlagValue?
 
@@ -40,6 +40,12 @@ public struct FlagExposure: Sendable, Equatable {
         self.bucketingID = bucketingID
         self.flagType = ObjectIdentifier(flagType)
         self.evaluate = evaluate
+    }
+
+    /// Summary suitable for action loggers, redacting any explicit `bucketingID`.
+    public var description: String {
+        let identity = bucketingID == nil ? "default" : "<redacted>"
+        return "FlagExposure(key: \(key), bucketingID: \(identity))"
     }
 
     /// Two exposures are equal when they name the same key, flag type, and
