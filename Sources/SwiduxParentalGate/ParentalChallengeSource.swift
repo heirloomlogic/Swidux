@@ -23,7 +23,7 @@ public struct ParentalChallengeSource: Sendable {
             return MathChallenge(left: left, right: right, op: .plus)
         case .minus:
             let left = Int.random(in: 20...40)
-            let right = Int.random(in: 1...(left - 1))
+            let right = Int.random(in: 5...(left - 5))
             return MathChallenge(left: left, right: right, op: .minus)
         case .times:
             let left = Int.random(in: 3...9)

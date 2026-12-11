@@ -137,7 +137,7 @@ This pattern keeps the gate logic local to the feature it protects: the gate jus
 
 ## Step 5: Present the challenge sheet
 
-Drive sheet presentation off `pendingReason`. Bind text input to a local `@State` for the typed answer, dispatch `ParentalGateAction.submitAnswer(_:)` on confirm, and `ParentalGateAction.regenerateChallenge` for a "new question" button.
+For the quickest setup, attach the built-in `.parentalGate(store:state:action:)` sheet modifier — it binds to `isPresented`, shows `challenge.prompt` and any active cooldown countdown, disables Regenerate/Submit during cooldown, and dispatches `.dismiss` automatically when closed:
 
 ```swift
 struct ContentView: View {
@@ -145,27 +145,29 @@ struct ContentView: View {
 
     var body: some View {
         // … your app UI
-            .sheet(isPresented: Binding(
-                get: { store.parentalGate.pendingReason != nil },
-                set: { if !$0 { store.send(.parentalGate(.dismiss)) } }
-            )) {
-                ParentalGateSheet()
-            }
+            .parentalGate(store: store, state: \.parentalGate, action: AppAction.parentalGate)
     }
 }
+```
 
-struct ParentalGateSheet: View {
+Or pass a trailing custom view builder to `.parentalGate(store:state:action:content:)` (or bind directly to `store.parentalGate.isPresented` and `challenge.prompt`) to supply your own sheet chrome:
+
+```swift
+struct CustomParentalGateSheet: View {
     @Environment(AppStore.self) private var store
     @State private var answer: String = ""
 
     var body: some View {
         VStack(spacing: 16) {
             if let challenge = store.parentalGate.challenge {
-                Text("\(challenge.left) \(challenge.op.symbol) \(challenge.right) = ?")
+                Text("What is \(challenge.prompt)?")
                     .font(.title)
 
                 TextField("Answer", text: $answer)
+                    #if os(iOS)
                     .keyboardType(.numberPad)
+                    #endif
+                    .disabled(store.parentalGate.isInCooldown)
 
                 if let until = store.parentalGate.cooldownUntil {
                     Text("Too many wrong answers. Try again in \(Text(until, style: .timer)).")
@@ -177,13 +179,15 @@ struct ParentalGateSheet: View {
                         store.send(.parentalGate(.regenerateChallenge))
                         answer = ""
                     }
+                    .disabled(store.parentalGate.isInCooldown)
+
                     Button("Submit") {
                         if let value = Int(answer) {
                             store.send(.parentalGate(.submitAnswer(value)))
                         }
                         answer = ""
                     }
-                    .disabled(store.parentalGate.cooldownUntil != nil)
+                    .disabled(store.parentalGate.isInCooldown)
                 }
             }
         }
