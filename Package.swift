@@ -91,8 +91,16 @@ let devSentinel = packageDir.appendingPathComponent(".dev-tooling").path
 
 if FileManager.default.fileExists(atPath: devSentinel) {
     package.dependencies += [
-        .package(url: "https://github.com/apple/swift-docc-plugin", exact: "1.5.0"),
-        .package(url: "https://github.com/HeirloomLogic/Persnicket", exact: "2.2.0"),
+        // swift-docc-plugin 1.5.0
+        .package(
+            url: "https://github.com/apple/swift-docc-plugin",
+            revision: "647c708be89f834fa6a6d4945442793a77ddf5b6"
+        ),
+        // Persnicket 2.2.0
+        .package(
+            url: "https://github.com/HeirloomLogic/Persnicket",
+            revision: "06bda7e73c3e4d1358f1e612225716bfaf17cca6"
+        ),
     ]
     for target in package.targets where target.type != .plugin && target.type != .binary {
         target.plugins = (target.plugins ?? []) + [.plugin(name: "Persnoop", package: "Persnicket")]
