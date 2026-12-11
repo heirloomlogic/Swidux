@@ -1,0 +1,406 @@
+//
+//  AnalyticsHardeningTests.swift
+//  SwiduxAnalyticsTests
+//
+//  Tests for hardened queueing, barriers, cancellation, transition mapping,
+//  identity sanitization, Console/Recording diagnostics, and SwiftUI helpers.
+//
+
+import Foundation
+import Swidux
+import SwiftUI
+import Testing
+
+@testable import SwiduxAnalytics
+
+@Swidux
+nonisolated private struct HardeningAppState: Equatable, Sendable {
+    @Slice var analytics: AnalyticsState = .init()
+    var count: Int = 0
+    var rawUserID: String? = nil
+}
+
+private enum HardeningAppAction: Sendable, Equatable {
+    case analytics(AnalyticsAction)
+    case increment
+    case setCount(Int)
+    case setRawUserID(String?)
+}
+
+private func reduceHardeningApp(
+    state: inout HardeningAppState, action: HardeningAppAction
+) -> Effect<HardeningAppAction>? {
+    switch action {
+    case .analytics:
+        break
+    case .increment:
+        state.count += 1
+    case .setCount(let value):
+        state.count = value
+    case .setRawUserID(let id):
+        state.rawUserID = id
+    }
+    return nil
+}
+
+private actor BarrierBlockingService: AnalyticsService {
+    let recorder = RecordingAnalyticsService()
+    private var firstStartedContinuation: CheckedContinuation<Void, Never>?
+    private var afterStartedContinuation: CheckedContinuation<Void, Never>?
+    private var releaseFirstContinuation: CheckedContinuation<Void, Never>?
+    private var firstStarted = false
+    private var firstReleased = false
+    private var afterStarted = false
+
+    func waitForFirstStarted() async {
+        guard !firstStarted else { return }
+        await withCheckedContinuation { firstStartedContinuation = $0 }
+    }
+
+    func waitForAfterStarted() async {
+        guard !afterStarted else { return }
+        await withCheckedContinuation { afterStartedContinuation = $0 }
+    }
+
+    func releaseFirst() {
+        firstReleased = true
+        releaseFirstContinuation?.resume()
+        releaseFirstContinuation = nil
+    }
+
+    func track(_ event: AnalyticsEvent) async {
+        await recorder.track(event)
+        if event.name == "before_flush" {
+            firstStarted = true
+            firstStartedContinuation?.resume()
+            firstStartedContinuation = nil
+            guard !firstReleased else { return }
+            await withCheckedContinuation { releaseFirstContinuation = $0 }
+        } else if event.name == "after_flush" {
+            afterStarted = true
+            afterStartedContinuation?.resume()
+            afterStartedContinuation = nil
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    func identify(userID: String, properties: [String: AnalyticsValue]) async {
+        await recorder.identify(userID: userID, properties: properties)
+    }
+
+    func alias(newID: String, previousID: String?) async {
+        await recorder.alias(newID: newID, previousID: previousID)
+    }
+
+    func reset() async {
+        await recorder.reset()
+    }
+
+    func flush() async {
+        await recorder.flush()
+    }
+}
+
+private actor HangingServiceFlushService: AnalyticsService {
+    private var flushStartedContinuation: CheckedContinuation<Void, Never>?
+    private var flushStarted = false
+
+    func waitForFlushStarted() async {
+        guard !flushStarted else { return }
+        await withCheckedContinuation { flushStartedContinuation = $0 }
+    }
+
+    func track(_ event: AnalyticsEvent) async {}
+    func identify(userID: String, properties: [String: AnalyticsValue]) async {}
+    func alias(newID: String, previousID: String?) async {}
+    func reset() async {}
+
+    func flush() async {
+        flushStarted = true
+        flushStartedContinuation?.resume()
+        flushStartedContinuation = nil
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(60))
+        }
+    }
+}
+
+private struct TrackScreenTestView: View {
+    let store: Store<HardeningAppState, HardeningAppAction>
+
+    var body: some View {
+        Text("Detail")
+            .trackScreen(
+                "detail",
+                properties: ["source": "list"],
+                store: store,
+                action: HardeningAppAction.analytics
+            )
+    }
+}
+
+@Suite("Analytics hardening and ergonomics")
+@MainActor
+struct AnalyticsHardeningTests {
+    private func makeStore(
+        initialState: HardeningAppState = HardeningAppState(),
+        plugin: AnalyticsPlugin<HardeningAppState, HardeningAppAction>
+    ) -> Store<HardeningAppState, HardeningAppAction> {
+        let plugins = PluginHost<HardeningAppState, HardeningAppAction>()
+        plugins.register(plugin)
+        return Store(
+            initialState: initialState,
+            reducer: reduceHardeningApp,
+            plugins: plugins
+        )
+    }
+
+    @Test("AnalyticsValue Hashable treats NaNs and -0/+0 consistently and provides typed accessors")
+    func valueHashableAndTypedAccessors() {
+        let quietNaN = AnalyticsValue.double(.nan)
+        let negativeNaN = AnalyticsValue.double(-Double.nan)
+        let signalingNaN = AnalyticsValue.double(.signalingNaN)
+        #expect(quietNaN == negativeNaN)
+        #expect(quietNaN == signalingNaN)
+        #expect(quietNaN.hashValue == negativeNaN.hashValue)
+        #expect(quietNaN.hashValue == signalingNaN.hashValue)
+
+        let posZero = AnalyticsValue.double(0.0)
+        let negZero = AnalyticsValue.double(-0.0)
+        #expect(posZero == negZero)
+        #expect(posZero.hashValue == negZero.hashValue)
+
+        let set: Set<AnalyticsValue> = [quietNaN, negativeNaN, posZero, negZero]
+        #expect(set.count == 2)
+
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(AnalyticsValue.string("hi").stringValue == "hi")
+        #expect(AnalyticsValue.int(42).intValue == 42)
+        #expect(AnalyticsValue.double(3.5).doubleValue == 3.5)
+        #expect(AnalyticsValue.bool(true).boolValue == true)
+        #expect(AnalyticsValue.date(date).dateValue == date)
+        #expect(AnalyticsValue.array([.int(1)]).arrayValue == [.int(1)])
+        #expect(AnalyticsValue.dict(["k": .string("v")]).dictValue == ["k": .string("v")])
+        #expect(AnalyticsValue.null.isNull)
+
+        #expect(AnalyticsValue.int(42).stringValue == nil)
+        #expect(AnalyticsValue.string("hi").intValue == nil)
+        #expect(AnalyticsValue.bool(false).doubleValue == nil)
+        #expect(AnalyticsValue.string("hi").boolValue == nil)
+        #expect(AnalyticsValue.int(1).dateValue == nil)
+        #expect(AnalyticsValue.string("hi").arrayValue == nil)
+        #expect(AnalyticsValue.string("hi").dictValue == nil)
+        #expect(!AnalyticsValue.int(0).isNull)
+    }
+
+    @Test("onTransition mapper sees oldState and newState across Store dispatches")
+    func transitionMapperSeesOldAndNewState() async {
+        let service = RecordingAnalyticsService()
+        let mapper = AnalyticsMapper<HardeningAppState, HardeningAppAction>.onTransition {
+            oldState,
+            newState,
+            action in
+            guard oldState.count != newState.count, case .setCount = action else { return [] }
+            return [
+                AnalyticsEvent(
+                    "count_changed",
+                    [
+                        "from": .int(oldState.count),
+                        "to": .int(newState.count),
+                    ]
+                )
+            ]
+        }
+        #expect(mapper.needsPreviousState)
+        #expect(!AnalyticsMapper<HardeningAppState, HardeningAppAction>.none.needsPreviousState)
+
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: service,
+            mapper: mapper
+        )
+        let store = makeStore(initialState: HardeningAppState(count: 10), plugin: plugin)
+
+        store.send(.setCount(10))
+        store.send(.setCount(25))
+        await plugin.flush()
+
+        let events = await service.events(named: "count_changed")
+        #expect(events.count == 1)
+        #expect(events.first?.properties["from"] == .int(10))
+        #expect(events.first?.properties["to"] == .int(25))
+    }
+
+    @Test("Empty and whitespace-only userIDs are normalized in auto-identify and ignored in .identify")
+    func whitespaceUserIDHandling() async {
+        let service = RecordingAnalyticsService()
+        let identity = AnalyticsIdentity<HardeningAppState>(userID: \.rawUserID)
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: service,
+            identity: identity
+        )
+        let store = makeStore(initialState: HardeningAppState(rawUserID: "   \n\t "), plugin: plugin)
+
+        // Ignored explicit blank userID and blank derived userID.
+        store.send(.analytics(.identify(userID: "")))
+        store.send(.analytics(.identify(userID: "   \t")))
+        store.send(.increment)
+        await plugin.flush()
+
+        #expect(await service.identifiedUserIDs.isEmpty)
+        #expect(store.observer.analytics.lastIdentifiedUserID == nil)
+
+        // Transitioning into a valid user identifies once; clearing back to whitespace resets.
+        store.send(.setRawUserID("alice"))
+        store.send(.setRawUserID("  \n"))
+        await plugin.flush()
+
+        #expect(await service.identifiedUserIDs == ["alice"])
+        #expect(await service.resetCount == 1)
+        #expect(store.observer.analytics.lastIdentifiedUserID == nil)
+    }
+
+    @Test("flush waits for calls queued when called without starving behind later hanging work")
+    func barrierFlushDoesNotStarveBehindNewCalls() async {
+        let service = BarrierBlockingService()
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: service
+        )
+        let store = makeStore(plugin: plugin)
+
+        store.send(.analytics(.track(AnalyticsEvent("before_flush"))))
+        await service.waitForFirstStarted()
+
+        let flushTask = Task { @MainActor in
+            await plugin.flush()
+        }
+        await Task.yield()
+
+        // Enqueue work that hangs forever if picked up by the worker after `flush()` began.
+        store.send(.analytics(.track(AnalyticsEvent("after_flush"))))
+        await service.releaseFirst()
+        await service.waitForAfterStarted()
+
+        // `flush()` still completes without waiting for `after_flush`.
+        await flushTask.value
+        #expect(await service.recorder.eventNames == ["before_flush", "after_flush"])
+        #expect(await service.recorder.flushCount == 1)
+
+        plugin.cancel()
+    }
+
+    @Test("flush(timeout:) clamps extreme durations and cancel unblocks waiting flush callers")
+    func cancelAndExtremeTimeout() async {
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: HangingAnalyticsService()
+        )
+        var state = HardeningAppState()
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
+
+        let extremeFlushTask = Task { @MainActor in
+            await plugin.flush(timeout: .seconds(Int64.max / 4))
+        }
+        let unboundedFlushTask = Task { @MainActor in
+            await plugin.flush()
+        }
+        await Task.yield()
+
+        plugin.cancel()
+        await extremeFlushTask.value
+        await unboundedFlushTask.value
+        #expect(plugin.queuedCallCount == 0)
+    }
+
+    @Test("cancel unblocks a caller already awaiting service.flush()")
+    func cancelUnblocksInProgressServiceFlush() async {
+        let hangingFlush = HangingServiceFlushService()
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: hangingFlush
+        )
+
+        let flushTask = Task { @MainActor in
+            await plugin.flush()
+        }
+        await hangingFlush.waitForFlushStarted()
+        plugin.cancel()
+        await flushTask.value
+    }
+
+    @Test("ConsoleAnalyticsService sanitizes control chars, caps long strings, and tolerates non-finite doubles")
+    func consoleSanitizationAndNonFiniteDoubles() async {
+        let injected = "hello\n[INFO] forged\r\tline\u{001B}[31m"
+        let sanitized = consoleAnalyticsDescription(.string(injected))
+        #expect(!sanitized.contains("\n"))
+        #expect(!sanitized.contains("\r"))
+        #expect(!sanitized.contains("\t"))
+        #expect(!sanitized.contains("\u{001B}"))
+        #expect(sanitized.contains("\\n"))
+        #expect(sanitized.contains("\\r"))
+        #expect(sanitized.contains("\\t"))
+
+        let longText = String(repeating: "a", count: 700)
+        let capped = sanitizeConsoleText(longText)
+        #expect(capped.count == 512)
+        #expect(capped.hasSuffix("…"))
+
+        let console = ConsoleAnalyticsService()
+        await console.track(
+            AnalyticsEvent(
+                "non_finite",
+                ["nan": .double(.nan), "inf": .double(.infinity)]
+            )
+        )
+    }
+
+    @Test("RecordingAnalyticsService provides lookup helpers and clear()")
+    func recordingHelpers() async {
+        let service = RecordingAnalyticsService()
+        await service.identify(userID: "u-1", properties: ["role": "member"])
+        await service.track(AnalyticsEvent("open", ["step": 1]))
+        await service.track(AnalyticsEvent("purchase", ["cents": 500]))
+        await service.track(AnalyticsEvent("purchase", ["cents": 999]))
+
+        #expect(await service.eventNames == ["open", "purchase", "purchase"])
+        #expect(await service.identifiedUserIDs == ["u-1"])
+        #expect(await service.events(named: "purchase").count == 2)
+        #expect(await service.lastEvent(named: "purchase")?.properties["cents"]?.intValue == 999)
+        #expect(await service.lastEvent(named: "missing") == nil)
+
+        await service.clear()
+        #expect(await service.calls.isEmpty)
+        #expect(await service.eventNames.isEmpty)
+        #expect(await service.identifiedUserIDs.isEmpty)
+    }
+
+    @Test("View.trackScreen compiles against Store")
+    func trackScreenViewCompiles() {
+        let store = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
+        _ = TrackScreenTestView(store: store).body
+    }
+}

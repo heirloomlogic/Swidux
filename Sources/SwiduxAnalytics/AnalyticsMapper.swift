@@ -27,10 +27,47 @@ public struct AnalyticsMapper<State, Action>: Sendable {
 
     /// The configured mapping closure.
     public let map: Map
+    let needsPreviousState: Bool
+    private let transitionMap: (@Sendable (State, State, Action) -> [AnalyticsEvent])?
 
     /// Creates a mapper from an explicit closure.
     public init(_ map: @escaping Map) {
         self.map = map
+        self.needsPreviousState = false
+        self.transitionMap = nil
+    }
+
+    private init(
+        map: @escaping Map,
+        needsPreviousState: Bool,
+        transitionMap: (@Sendable (State, State, Action) -> [AnalyticsEvent])?
+    ) {
+        self.map = map
+        self.needsPreviousState = needsPreviousState
+        self.transitionMap = transitionMap
+    }
+
+    /// Creates a mapper that receives both the pre-reduction and post-reduction
+    /// state alongside the dispatched action, so transitions (e.g. count
+    /// crossing a threshold or sign-in state changing) can be detected cleanly.
+    ///
+    /// - Parameter transform: Closure invoked with `(oldState, newState, action)`.
+    /// - Returns: A transition-aware ``AnalyticsMapper``.
+    public static func onTransition(
+        _ transform: @escaping @Sendable (State, State, Action) -> [AnalyticsEvent]
+    ) -> AnalyticsMapper {
+        AnalyticsMapper(
+            map: { state, action in transform(state, state, action) },
+            needsPreviousState: true,
+            transitionMap: transform
+        )
+    }
+
+    func events(oldState: State?, newState: State, action: Action) -> [AnalyticsEvent] {
+        if needsPreviousState, let transitionMap, let oldState {
+            return transitionMap(oldState, newState, action)
+        }
+        return map(newState, action)
     }
 
     /// A mapper that emits no events. Default for plugins that only use

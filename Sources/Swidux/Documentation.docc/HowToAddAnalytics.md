@@ -116,7 +116,7 @@ struct MyAnalyticsService: AnalyticsService {
 
 Translate `AnalyticsValue` cases (`.string`, `.int`, `.double`, `.bool`, `.date`, `.array`, `.dict`, `.null`) into whatever your SDK takes. The mapping is mechanical: each case has an obvious target type.
 
-Return promptly from each method. The plugin calls the service one call at a time, in dispatch order, so a `track` that awaits an HTTP request holds back every call behind it for the length of the request. At most 1,000 `track` calls wait; past that the plugin drops the oldest queued `track`, while `identify`, `alias` and `reset` are never dropped. If you're writing a custom backend, append to a queue and upload from a background task instead of awaiting the network in `track`.
+Return promptly from each method. The plugin calls the service one call at a time, in dispatch order, so a `track` that awaits an HTTP request holds back every call behind it for the length of the request. At most 1,000 `track` calls and at most 1,000 `identify`/`alias` calls wait at once; past either cap the plugin drops the oldest queued call of that kind, while `reset` is never dropped. If you're writing a custom backend, append to a queue and upload from a background task instead of awaiting the network in `track`.
 
 ### Previews and tests
 

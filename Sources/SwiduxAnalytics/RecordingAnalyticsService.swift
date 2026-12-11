@@ -126,6 +126,32 @@ public actor RecordingAnalyticsService: AnalyticsService {
         calls.count(where: { $0 == .flush })
     }
 
+    /// Names of all tracked events, in arrival order.
+    public var eventNames: [String] {
+        trackedEvents.map(\.name)
+    }
+
+    /// Every `identify(userID:properties:)` user ID, in arrival order.
+    public var identifiedUserIDs: [String] {
+        identifyCalls.map(\.userID)
+    }
+
+    /// All tracked events matching `name`, in arrival order.
+    ///
+    /// - Parameter name: Event name to match.
+    /// - Returns: Matching ``AnalyticsEvent`` values.
+    public func events(named name: String) -> [AnalyticsEvent] {
+        trackedEvents.filter { $0.name == name }
+    }
+
+    /// The most recently tracked event matching `name`, or `nil`.
+    ///
+    /// - Parameter name: Event name to match.
+    /// - Returns: The last matching ``AnalyticsEvent``, or `nil`.
+    public func lastEvent(named name: String) -> AnalyticsEvent? {
+        trackedEvents.last { $0.name == name }
+    }
+
     /// Creates an empty recorder.
     public init() {
         #if !DEBUG
@@ -168,5 +194,10 @@ public actor RecordingAnalyticsService: AnalyticsService {
     /// hook so consent appears in ``calls`` alongside the service calls.
     public func setOptedOut(_ optedOut: Bool) async {
         calls.append(.setOptedOut(optedOut))
+    }
+
+    /// Clears all recorded calls so tests can isolate phases.
+    public func clear() {
+        calls.removeAll()
     }
 }
