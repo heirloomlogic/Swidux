@@ -5,13 +5,6 @@ import SwiftSyntaxMacros
 /// Diagnoses stored properties the classifier would silently skip — a missing
 /// type annotation, a combined (multi-binding) or tuple-pattern declaration, or
 /// a declaration inside `#if` — and `lazy` ones the generated code can't read.
-/// A skipped property never reaches the generated observer, so its value
-/// resets on every pack with no other signal; make it a compile error.
-///
-/// Unconditional `let` properties aren't mirrored (an immutable leaf can't lose
-/// state, and a `let` without a default is diagnosed separately by
-/// `SwiduxMacro`), whereas stored `let` bindings inside `#if` are still flagged
-/// because they affect synthesized initializers across build configurations.
 func diagnoseSkippedStoredProperties(
     of structDecl: StructDeclSyntax,
     in context: some MacroExpansionContext
@@ -48,14 +41,6 @@ func diagnoseSkippedStoredProperties(
 }
 
 /// Flags every stored property declared under `#if`, at any depth.
-///
-/// The classifier sees only the struct's direct members, and emitting the
-/// property unconditionally would reference it in configurations where it
-/// doesn't exist. Re-emitting matching `#if` blocks in the observer and
-/// initializers is possible, but a pointed error is the smaller, safer fix.
-///
-/// Only members the macro would carry or must initialize are flagged; computed
-/// and type-level ones never reach generated code.
 private func diagnoseStoredProperties(
     in ifConfig: IfConfigDeclSyntax,
     in context: some MacroExpansionContext
@@ -77,7 +62,7 @@ private func diagnoseStoredProperties(
 
 /// Whether `varDecl` declares instance storage that is neither type-level nor
 /// computed.
-private func isStoredInstanceProperty(_ varDecl: VariableDeclSyntax, includingLets: Bool) -> Bool {
+func isStoredInstanceProperty(_ varDecl: VariableDeclSyntax, includingLets: Bool) -> Bool {
     let keyword = varDecl.bindingSpecifier.tokenKind
     guard keyword == .keyword(.var) || (includingLets && keyword == .keyword(.let)),
         !isTypeMember(varDecl),
@@ -87,12 +72,6 @@ private func isStoredInstanceProperty(_ varDecl: VariableDeclSyntax, includingLe
 }
 
 /// The names of the struct's instance `let` properties that have no default.
-///
-/// `@Swidux` doesn't mirror `let`s, but every initializer it generates must
-/// still initialize them. The restoring initializer keeps `current`'s value;
-/// `init(observer:)` has no value to give them, so `@Swidux` diagnoses them
-/// (`letRequiresDefault`). A `let` with a default is already initialized and
-/// must not be assigned again.
 func undefaultedLetNames(of structDecl: StructDeclSyntax) -> [String] {
     structDecl.memberBlock.members.flatMap { member -> [String] in
         guard let varDecl = member.decl.as(VariableDeclSyntax.self),
@@ -128,28 +107,87 @@ func suffixedTypeName(_ typeName: String, suffix: String) -> String {
     return "\(qualifier)\(unquotedIdentifier(trailing))\(suffix)"
 }
 
+/// Returns the root (leftmost) unquoted identifier of a potentially qualified
+/// type name (`"Feature"` for `"Feature.ChildState"`).
+func rootIdentifier(of typeName: String) -> String {
+    guard let dotIndex = typeName.firstIndex(of: ".") else {
+        return unquotedIdentifier(typeName)
+    }
+    let prefix = typeName[..<dotIndex]
+    let trimmedStart = prefix.drop(while: \.isWhitespace)
+    let trimmed = String(trimmedStart.reversed().drop(while: \.isWhitespace).reversed())
+    return unquotedIdentifier(trimmed)
+}
+
 /// Returns the trailing marker name of `attribute`, supporting both unqualified
 /// (`@Slice`) and module-qualified (`@Swidux.Slice`) spellings.
 func attributeMarkerName(_ attribute: AttributeSyntax) -> String? {
     if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
         return unquotedIdentifier(identifier.name.text)
     }
-    if let member = attribute.attributeName.as(MemberTypeSyntax.self) {
+    if let member = attribute.attributeName.as(MemberTypeSyntax.self),
+        let base = member.baseType.as(IdentifierTypeSyntax.self),
+        base.genericArgumentClause == nil,
+        unquotedIdentifier(base.name.text) == "Swidux"
+    {
         return unquotedIdentifier(member.name.text)
     }
     return nil
 }
 
-/// Whether a declaration is `lazy`. The classifier skips it, so the generated
-/// code — which reads each property from an immutable value — never names it;
-/// `diagnoseSkippedStoredProperties` reports it instead.
+/// Whether `attribute` is an `@available(...)` attribute.
+func isAvailableAttribute(_ attribute: AttributeSyntax) -> Bool {
+    if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
+        return unquotedIdentifier(identifier.name.text) == "available"
+    }
+    return false
+}
+
+/// Whether `attribute` explicitly applies `@MainActor`.
+func isMainActorAttribute(_ attribute: AttributeSyntax) -> Bool {
+    if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
+        return unquotedIdentifier(identifier.name.text) == "MainActor"
+    }
+    if let member = attribute.attributeName.as(MemberTypeSyntax.self) {
+        return unquotedIdentifier(member.name.text) == "MainActor"
+    }
+    return false
+}
+
+/// Collects `@available(...)` attribute strings from enclosing containers and
+/// `structDecl` (for file-scope declarations) or `structDecl` alone (for nested peers).
+func availabilityAttributes(
+    of structDecl: StructDeclSyntax,
+    lexicalContext: [Syntax],
+    includeEnclosingContainers: Bool
+) -> [String] {
+    var result: [String] = []
+    var seen: Set<String> = []
+    func collect(_ list: AttributeListSyntax) {
+        for elem in list {
+            guard case .attribute(let attr) = elem, isAvailableAttribute(attr) else { continue }
+            let text = attr.trimmedDescription
+            if seen.insert(text).inserted {
+                result.append(text)
+            }
+        }
+    }
+    if includeEnclosingContainers {
+        for container in lexicalContext.reversed().compactMap({ $0.asProtocol(DeclGroupSyntax.self) }) {
+            collect(container.attributes)
+        }
+    }
+    collect(structDecl.attributes)
+    return result
+}
+
+/// Whether a declaration is `lazy`.
 func isLazy(_ varDecl: VariableDeclSyntax) -> Bool {
     varDecl.modifiers.contains { $0.name.tokenKind == .keyword(.lazy) }
 }
 
 /// Whether a declaration is type-level (`static`/`class`) rather than instance
-/// state. `@Swidux` does not mirror it: the generated code reads every property
-/// through an instance, and a static one isn't reachable that way.
+/// state.
 func isTypeMember(_ varDecl: VariableDeclSyntax) -> Bool {
     varDecl.modifiers.contains { modifier in
         modifier.name.tokenKind == .keyword(.static) || modifier.name.tokenKind == .keyword(.class)
@@ -158,11 +196,6 @@ func isTypeMember(_ varDecl: VariableDeclSyntax) -> Bool {
 
 /// Whether a binding stores its value: it has no accessor block, or one made up
 /// only of `willSet`/`didSet` observers.
-///
-/// An observer doesn't make a property computed — it still has storage, so it
-/// is state the macro must carry. A getter, explicit or shorthand, does.
-/// The generated observer class doesn't need the observers: it only holds the
-/// value, and packing assigns inside an `init`, where observers don't fire.
 func isStoredBinding(_ binding: PatternBindingSyntax) -> Bool {
     guard let accessorBlock = binding.accessorBlock else { return true }
     guard case .accessors(let accessors) = accessorBlock.accessors else { return false }
@@ -183,17 +216,14 @@ struct ClassifiedProperty {
     let kind: PropertyKind
     let defaultValue: ExprSyntax?
     let binding: PatternBindingSyntax
-    /// Whether the property carries `@Slice`. Differs from `kind == .nested`
-    /// only for a type `@Slice` can't nest, which is diagnosed and kept a leaf.
     let isMarkedSlice: Bool
-    /// The access level the property spells, if any; the generated observer
-    /// never republishes it wider. See `memberAccessPrefix`.
     let accessLevel: AccessLevel?
+    let setterAccessLevel: AccessLevel?
 
     var observerTypeName: String {
         switch kind {
         case .nested:
-            return suffixedTypeName(baseTypeName, suffix: "Observer")
+            return "\(baseTypeName).Observer"
         case .leaf:
             return typeSyntax.trimmedDescription
         }
@@ -213,6 +243,7 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
             varDecl.bindingSpecifier.tokenKind == .keyword(.var),
             !isTypeMember(varDecl),
             !isLazy(varDecl),
+            varDecl.bindings.count == 1,
             let binding = varDecl.bindings.first,
             isStoredBinding(binding),
             let pattern = binding.pattern.as(IdentifierPatternSyntax.self),
@@ -235,40 +266,63 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
             defaultValue: defaultValue,
             binding: binding,
             isMarkedSlice: hasNested,
-            accessLevel: AccessLevel(varDecl.modifiers)
+            accessLevel: AccessLevel(varDecl.modifiers),
+            setterAccessLevel: setterAccessLevel(of: varDecl.modifiers)
         )
     }
 }
 
-/// Diagnostics for struct shapes `@Swidux` can't generate peers for: generic
-/// parameters, which a separate peer declaration can't name, and `private`/
-/// `fileprivate` access when nested, where the peers must name the struct from
-/// outside it.
-///
-/// A `private`/`fileprivate` struct at file scope (`lexicalContext.isEmpty`) is
-/// exempted, since both mean "this file" and the peers can simply be emitted
-/// `fileprivate` beside it. A nested `private` type — or a struct inside a
-/// `private` inner container — is narrower than anything an extension at file
-/// scope can name.
-///
-/// Empty when the struct is supported. Callers emit no expansion otherwise, so
-/// the error stands alone instead of arriving with a wall of failures reported
-/// against generated code.
+/// Diagnostics for struct shapes `@Swidux` can't generate peers for.
 func unsupportedStructDiagnostics(
     of structDecl: StructDeclSyntax,
     lexicalContext: [Syntax] = []
 ) -> [Diagnostic] {
     var diagnostics: [Diagnostic] = []
+    if structDecl.name.presence == .missing || structDecl.name.text.isEmpty {
+        diagnostics.append(Diagnostic(node: structDecl.structKeyword, message: SwiduxDiagnostic.requiresStruct))
+        return diagnostics
+    }
     if let generics = structDecl.genericParameterClause {
         diagnostics.append(Diagnostic(node: generics, message: SwiduxDiagnostic.genericStruct))
     }
+    for contextNode in lexicalContext {
+        guard let declGroup = contextNode.asProtocol(DeclGroupSyntax.self) else {
+            diagnostics.append(
+                Diagnostic(node: structDecl.structKeyword, message: SwiduxDiagnostic.localScopeStruct))
+            break
+        }
+        if let genericClause = declGroup.as(StructDeclSyntax.self)?.genericParameterClause {
+            diagnostics.append(Diagnostic(node: genericClause, message: SwiduxDiagnostic.enclosingGenericContainer))
+        } else if let genericClause = declGroup.as(ClassDeclSyntax.self)?.genericParameterClause {
+            diagnostics.append(Diagnostic(node: genericClause, message: SwiduxDiagnostic.enclosingGenericContainer))
+        } else if let genericClause = declGroup.as(ActorDeclSyntax.self)?.genericParameterClause {
+            diagnostics.append(Diagnostic(node: genericClause, message: SwiduxDiagnostic.enclosingGenericContainer))
+        } else if let genericClause = declGroup.as(EnumDeclSyntax.self)?.genericParameterClause {
+            diagnostics.append(Diagnostic(node: genericClause, message: SwiduxDiagnostic.enclosingGenericContainer))
+        } else if let ext = declGroup.as(ExtensionDeclSyntax.self), let whereClause = ext.genericWhereClause {
+            diagnostics.append(Diagnostic(node: whereClause, message: SwiduxDiagnostic.enclosingGenericContainer))
+        }
+    }
+    for attr in structDecl.attributes {
+        if case .attribute(let attrSyntax) = attr, isMainActorAttribute(attrSyntax) {
+            diagnostics.append(Diagnostic(node: attrSyntax, message: SwiduxDiagnostic.mainActorIsolatedStruct))
+        }
+    }
     if !lexicalContext.isEmpty,
-        let modifier = structDecl.modifiers.first(where: {
-            $0.name.tokenKind == .keyword(.private) || $0.name.tokenKind == .keyword(.fileprivate)
-        })
+        let modifier = structDecl.modifiers.first(where: { $0.name.tokenKind == .keyword(.private) })
     {
+        let replacement = DeclModifierSyntax(name: .keyword(.fileprivate))
+            .with(\.leadingTrivia, modifier.leadingTrivia)
+            .with(\.trailingTrivia, modifier.trailingTrivia)
         diagnostics.append(
-            Diagnostic(node: modifier, message: SwiduxDiagnostic.restrictedAccessStruct))
+            Diagnostic(
+                node: modifier,
+                message: SwiduxDiagnostic.restrictedAccessStruct,
+                fixIt: FixIt(
+                    message: SwiduxFixItMessage("Change 'private' to 'fileprivate'", id: "widenToFileprivate"),
+                    changes: [.replace(oldNode: Syntax(modifier), newNode: Syntax(replacement))]
+                )
+            ))
     }
     let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
     if containers.dropLast().contains(where: { AccessLevel($0.modifiers) == .private }) {
@@ -282,8 +336,7 @@ func unsupportedStructDiagnostics(
 }
 
 /// Whether `type` names a type directly — `UIState` or `Feature.UIState` — so
-/// appending `Observer` names its observer class. An optional, collection or
-/// generic spelling has no such name.
+/// `Type.Observer` names its observer class.
 func isDirectlyNamedType(_ type: TypeSyntax) -> Bool {
     if let identifier = type.as(IdentifierTypeSyntax.self) {
         return identifier.genericArgumentClause == nil

@@ -48,27 +48,92 @@ extension SwiduxMacro: PeerMacro {
             }
         }
 
-        for property in properties where property.isMarkedSlice {
-            if property.kind != .nested {
-                context.diagnose(
-                    Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
-            } else if unquotedIdentifier(property.name) == unquotedIdentifier(property.baseTypeName) {
+        let nestedSliceTypes = properties.filter { $0.kind == .nested }.map {
+            (
+                ownerName: unquotedIdentifier($0.name),
+                root: rootIdentifier(of: $0.baseTypeName),
+                full: $0.baseTypeName
+            )
+        }
+        var seenPropNames: Set<String> = []
+        for property in properties {
+            let propIdentifier = unquotedIdentifier(property.name)
+            seenPropNames.insert(propIdentifier)
+            if property.isMarkedSlice {
+                if property.kind != .nested {
+                    context.diagnose(
+                        Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
+                } else if propIdentifier == unquotedIdentifier(property.baseTypeName) {
+                    context.diagnose(
+                        Diagnostic(
+                            node: property.binding,
+                            message: SwiduxDiagnostic.slicePropertyShadowsType(name: propIdentifier)
+                        ))
+                } else if propIdentifier == rootIdentifier(of: property.baseTypeName) {
+                    context.diagnose(
+                        Diagnostic(
+                            node: property.binding,
+                            message: SwiduxDiagnostic.propertyShadowsSliceType(
+                                propertyName: propIdentifier,
+                                typeName: property.baseTypeName
+                            )
+                        ))
+                }
+            }
+            if propIdentifier == "_$observationRegistrar" || propIdentifier == "SwiduxRestore" {
                 context.diagnose(
                     Diagnostic(
                         node: property.binding,
-                        message: SwiduxDiagnostic.slicePropertyShadowsType(
-                            name: unquotedIdentifier(property.name))
+                        message: SwiduxDiagnostic.observationStorageCollision(name: propIdentifier)
+                    ))
+            }
+        }
+
+        for property in properties {
+            let propIdentifier = unquotedIdentifier(property.name)
+            if seenPropNames.contains("_\(propIdentifier)") {
+                context.diagnose(
+                    Diagnostic(
+                        node: property.binding,
+                        message: SwiduxDiagnostic.observationStorageCollision(name: "_\(propIdentifier)")
+                    ))
+            }
+            if let collided = nestedSliceTypes.first(where: {
+                $0.ownerName != propIdentifier && $0.root == propIdentifier
+            }) {
+                context.diagnose(
+                    Diagnostic(
+                        node: property.binding,
+                        message: SwiduxDiagnostic.propertyShadowsSliceType(
+                            propertyName: propIdentifier,
+                            typeName: collided.full
+                        )
                     ))
             }
         }
 
         let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
+        let extAccess =
+            context.lexicalContext.first?.as(ExtensionDeclSyntax.self).flatMap { AccessLevel($0.modifiers) }
+        let useExplicitClassAccess: Bool =
+            if let extAccess, let resolved = AccessLevel(keyword: accessLevel), extAccess == resolved {
+                false
+            } else {
+                true
+            }
+        let availability = availabilityAttributes(
+            of: structDecl,
+            lexicalContext: context.lexicalContext,
+            includeEnclosingContainers: false
+        )
 
         return [
             generateObserverClass(
                 structName: structDecl.name.text,
                 properties: properties,
-                accessLevel: accessLevel
+                accessLevel: accessLevel,
+                useExplicitClassAccess: useExplicitClassAccess,
+                availability: availability
             )
         ]
     }
@@ -95,13 +160,20 @@ extension SwiduxMacro: ExtensionMacro {
 
         let properties = classifyProperties(of: structDecl)
         let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
-        return [
-            generateConformanceExtension(
+        let availability = availabilityAttributes(
+            of: structDecl,
+            lexicalContext: context.lexicalContext,
+            includeEnclosingContainers: true
+        )
+        guard
+            let ext = generateConformanceExtension(
                 typeName: type.trimmedDescription,
                 properties: properties,
                 keptLets: undefaultedLetNames(of: structDecl),
-                accessLevel: accessLevel
+                accessLevel: accessLevel,
+                availability: availability
             )
-        ]
+        else { return [] }
+        return [ext]
     }
 }

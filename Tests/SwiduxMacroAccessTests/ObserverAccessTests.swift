@@ -60,4 +60,15 @@ struct ObserverAccessTests {
         #expect(counts.privateCapped == 5)
         #expect(counts.internalCapped == 6)
     }
+
+    @Test("Public extension inherits public access and preserves setter restrictions and optional defaults")
+    func publicExtensionAndSetterRestrictionsCompile() {
+        let observer = ExtendedFixture.InheritedState.Observer()
+        #expect(observer.token == 9)
+        #expect(observer.secret == "a")
+        #expect(observer.subtitle == nil)
+
+        let state = ExtendedFixture.InheritedState(observer: observer)
+        #expect(state == ExtendedFixture.InheritedState())
+    }
 }

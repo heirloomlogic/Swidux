@@ -100,3 +100,23 @@ public func makeContainerCappedObserverCounts() -> (privateCapped: Int, internal
     let internalObserver = InternalContainer.CappedState.makeObserver(from: .init())
     return (privateObserver.count, internalObserver.count)
 }
+
+/// Fixture verifying explicit `public extension` access inheritance and preserved setter restrictions.
+public enum ExtendedFixture {}
+
+// swift-format-ignore: NoAccessLevelOnExtensionDeclaration
+public extension ExtendedFixture {
+    /// A `@Swidux` struct declared inside a `public extension` without its own access keyword.
+    @Swidux
+    nonisolated struct InheritedState: Equatable, Sendable {
+        /// Exposed publicly with internal setter.
+        public internal(set) var token: Int = 9
+        /// Exposed with fileprivate setter (widened from private(set) only within this file).
+        public private(set) var secret: String = "a"
+        /// Implicitly `= nil` defaulted optional property.
+        public var subtitle: String?
+
+        /// Creates a default inherited state for cross-module fixture assertions.
+        public init() {}
+    }
+}

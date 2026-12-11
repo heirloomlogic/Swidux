@@ -64,4 +64,24 @@ public enum SwiduxRestore {
     public static func restored<State: SwiduxObservable>(_ current: [State], from snapshot: [State]) -> [State] {
         State.restoresOnUndo ? snapshot : current
     }
+
+    /// The restored dictionary of nested state — `current` unchanged when the
+    /// value type opts out of undo restoration, else the snapshot's entries.
+    @MainActor
+    public static func restored<Key: Hashable, State: SwiduxObservable>(
+        _ current: [Key: State],
+        from snapshot: [Key: State]
+    ) -> [Key: State] {
+        State.restoresOnUndo ? snapshot : current
+    }
+
+    /// The restored set of nested state — `current` unchanged when the element
+    /// type opts out of undo restoration, else the snapshot's elements.
+    @MainActor
+    public static func restored<State: SwiduxObservable & Hashable>(
+        _ current: Set<State>,
+        from snapshot: Set<State>
+    ) -> Set<State> {
+        State.restoresOnUndo ? snapshot : current
+    }
 }
