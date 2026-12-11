@@ -91,7 +91,6 @@
 			buildRules = (
 			);
 			dependencies = (
-				9C2357E52FB2820900643C74 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				9C8EB9852F61A350007BA15C /* Counter */,
@@ -116,7 +115,6 @@
 			buildRules = (
 			);
 			dependencies = (
-				9C2357E72FB2821200643C74 /* PBXTargetDependency */,
 				9C8EB9922F61A352007BA15C /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
@@ -159,7 +157,6 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				9C8EB9AD2F61A43C007BA15C /* XCLocalSwiftPackageReference "../.." */,
-				9C2357E32FB281F900643C74 /* XCRemoteSwiftPackageReference "Persnicket" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 9C8EB9842F61A350007BA15C /* Products */;
@@ -207,14 +204,6 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		9C2357E52FB2820900643C74 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9C2357E42FB2820900643C74 /* Persnoop */;
-		};
-		9C2357E72FB2821200643C74 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9C2357E62FB2821200643C74 /* Persnoop */;
-		};
 		9C8EB9922F61A352007BA15C /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 9C8EB9822F61A350007BA15C /* Counter */;
@@ -259,7 +248,6 @@
 				COPY_PHASE_STRIP = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = G6Z44R3N7J;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -323,7 +311,6 @@
 				COPY_PHASE_STRIP = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = G6Z44R3N7J;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -351,7 +338,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = G6Z44R3N7J;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -367,10 +353,10 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.heirloomlogic.Counter;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -396,7 +382,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = G6Z44R3N7J;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -412,10 +397,10 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.heirloomlogic.Counter;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -440,10 +425,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = G6Z44R3N7J;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
-				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.heirloomlogic.CounterTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -467,10 +451,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = G6Z44R3N7J;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
-				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.heirloomlogic.CounterTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -526,28 +509,7 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		9C2357E32FB281F900643C74 /* XCRemoteSwiftPackageReference "Persnicket" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/heirloomlogic/Persnicket";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.0.0;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
-
 /* Begin XCSwiftPackageProductDependency section */
-		9C2357E42FB2820900643C74 /* Persnoop */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9C2357E32FB281F900643C74 /* XCRemoteSwiftPackageReference "Persnicket" */;
-			productName = "plugin:Persnoop";
-		};
-		9C2357E62FB2821200643C74 /* Persnoop */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9C2357E32FB281F900643C74 /* XCRemoteSwiftPackageReference "Persnicket" */;
-			productName = "plugin:Persnoop";
-		};
 		9C8EB9AE2F61A43C007BA15C /* Swidux */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = Swidux;

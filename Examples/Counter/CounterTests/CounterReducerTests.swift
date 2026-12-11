@@ -1,3 +1,4 @@
+import Swidux
 import Testing
 
 @testable import Counter
@@ -138,5 +139,40 @@ struct CounterReducerTests {
         } else {
             Issue.record("Expected .counter(.increment), got \(String(describing: dispatched.first))")
         }
+    }
+
+    // MARK: - TestStore End-to-End Flow
+
+    @Test("TestStore verifies async increment end-to-end")
+    func incrementAsyncEndToEndWithTestStore() async throws {
+        let testEnv = env
+        let reducer = AppReducer()
+        var initialState = AppState()
+        initialState.ui.asyncDelay = 0.01
+
+        let testStore = TestStore(
+            initialState: initialState,
+            reducer: { state, action in
+                reducer.reduce(state: &state, action: action, environment: testEnv)
+            }
+        )
+
+        try testStore.send(.counter(.add)) {
+            $0.counters = testStore.state.counters
+        }
+        let id = try #require(testStore.state.counters.first?.id)
+
+        try testStore.send(.counter(.incrementAsync(id)))
+        try await testStore.receive(
+            matching: {
+                if case .counter(.increment(let receivedID)) = $0 {
+                    return receivedID == id
+                }
+                return false
+            }
+        ) {
+            $0.counters[0].count = 1
+        }
+        try await testStore.finish()
     }
 }

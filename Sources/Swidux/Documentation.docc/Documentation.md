@@ -57,6 +57,7 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 - <doc:PluginKillswitchReference>
 - <doc:PluginParentalGateReference>
 - <doc:PluginPaywallReference>
+- <doc:PluginStoreKitPaywallReference>
 - <doc:PluginAnalyticsReference>
 - <doc:PluginFeatureFlagsReference>
 - <doc:KeyValueStoreGuide>
@@ -75,6 +76,7 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 
 - ``Store``
 - ``Store/mutate(awaiting:merging:)``
+- ``Store/binding(_:sending:)``
 - ``SwiduxObservable``
 - ``SwiduxReducer``
 - ``SwiduxDispatcher``
@@ -83,9 +85,15 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 - ``cancellable(id:cancelInFlight:_:)``
 - ``cancel(id:)``
 
-### Undo
+### Built-in Plugins
 
 - ``UndoPlugin``
+- ``LoggingPlugin``
+
+### Testing
+
+- ``TestStore``
+- ``TestStoreError``
 
 ### Preferences
 

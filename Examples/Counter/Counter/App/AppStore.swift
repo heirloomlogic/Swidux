@@ -1,6 +1,6 @@
+import Swidux
 import SwiduxFeatureFlags
 import SwiftUI
-import os
 
 typealias AppStore = Store<AppState, AppAction>
 
@@ -8,13 +8,13 @@ extension Store where State == AppState, Action == AppAction {
     static func configured(environment: AppEnvironment = .live()) -> AppStore {
         let reducer = AppReducer()
         let subsystem = Bundle.main.bundleIdentifier ?? "counter"
-        let dispatchLogger = Logger(subsystem: subsystem, category: "dispatch")
 
         // Logs every dispatched action. Wired first so the log line precedes
         // undo snapshots for a given action.
-        let loggingPlugin = LoggingPlugin<AppState, AppAction>(log: { action in
-            dispatchLogger.info("dispatch: \(String(describing: action), privacy: .public)")
-        })
+        let loggingPlugin = LoggingPlugin<AppState, AppAction>(
+            subsystem: subsystem,
+            category: "dispatch"
+        )
 
         let isUndoable: @Sendable (AppAction) -> Bool = { action in
             switch action {
