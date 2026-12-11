@@ -34,6 +34,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
     private let refreshPolicy: RefreshPolicy
     private let configWriter: ConfigWriter
     private let onExposure: (@Sendable (String, FlagValue) -> Void)?
+    private let onExposureAction: (@Sendable (String, FlagValue) -> RootAction?)?
     private let fetchTimeout: Duration
     private var exposedByIdentity: Set<ExposureKey> = []
     /// Logs failed refreshes. Internal so a test can read what it logged.
@@ -55,6 +56,14 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
     /// service that never returns can't hold `isFetching` for the session.
     /// Keep it above the service's own timeout (``HTTPFeatureFlagsService``
     /// defaults to 10 seconds) so the service's error is the one reported.
+    ///
+    /// Pass `onExposureAction` to map each newly recorded exposure into an
+    /// optional `RootAction` dispatched back through the `Store` (for example
+    /// `.analytics(.track(...))`). Routing through the store eliminates the
+    /// initialization cycle between `FeatureFlagsPlugin` and `Store`, and
+    /// ensures exposures pass through `AnalyticsPlugin`'s opt-out consent gate,
+    /// auto-identify ordering, and screen enrichment instead of calling an
+    /// `AnalyticsService` directly.
     public init(
         state: WritableKeyPath<RootState, FeatureFlagsState>,
         action toRootAction: @escaping @Sendable (FeatureFlagsAction) -> RootAction,
@@ -65,7 +74,8 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         refreshPolicy: RefreshPolicy = .automatic,
         keyValueStore: any KeyValueStore,
         onExposure: (@Sendable (String, FlagValue) -> Void)? = nil,
-        fetchTimeout: Duration = .seconds(30)
+        fetchTimeout: Duration = .seconds(30),
+        onExposureAction: (@Sendable (String, FlagValue) -> RootAction?)? = nil
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -80,6 +90,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         )
         self.onExposure = onExposure
         self.fetchTimeout = fetchTimeout
+        self.onExposureAction = onExposureAction
     }
 
     /// Where the service fetches from, for the failure log. Known only for an
@@ -213,12 +224,12 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         await configWriter.flush()
     }
 
-    /// Fires `onExposure` unless `value` is `nil` (the read rendered its
-    /// default) or this `(bucketingID, key, value)` already reported this
-    /// session. Deduping per bucketing identity and rendered value ensures
-    /// sign-in or account switching records an exposure for the new identity
-    /// even when it lands in the same arm, while alternating between already-
-    /// exposed identities does not re-fire.
+    /// Fires `onExposure` and `onExposureAction` unless `value` is `nil` (the
+    /// read rendered its default) or this `(bucketingID, key, value)` already
+    /// reported this session. Deduping per bucketing identity and rendered
+    /// value ensures sign-in or account switching records an exposure for the new
+    /// identity even when it lands in the same arm, while alternating between
+    /// already-exposed identities does not re-fire.
     private func fireExposure(
         key: String,
         bucketingID: String,
@@ -234,8 +245,19 @@ public final class FeatureFlagsPlugin<RootState, RootAction>: SwiduxPlugin {
         }
         state.exposedValues[key, default: []].insert(value)
         let callback = self.onExposure
-        return Effect { _ in
+        let actionBuilder = self.onExposureAction
+        guard callback != nil || actionBuilder != nil else { return nil }
+        return Effect { send in
             callback?(key, value)
+            if let actionBuilder {
+                try Task.checkCancellation()
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    if let action = actionBuilder(key, value) {
+                        send(action)
+                    }
+                }
+            }
         }
     }
 

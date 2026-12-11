@@ -98,6 +98,8 @@ let store = Store(
 
 Plugins are registered on the `PluginHost` you pass to `Store.init`, as in the `Store.configured()` factory from <doc:GettingStarted> — `Store` itself has no registration method.
 
+> Tip: To forward feature-flag exposures into `SwiduxAnalytics` while respecting user opt-out consent, pass `onExposureAction:` to `FeatureFlagsPlugin.init` and return `.analytics(.track(...))` instead of calling an `AnalyticsService` directly from `onExposure`. See <doc:PluginFeatureFlagsReference#Exposure-tracking>.
+
 ## Step 4: Declare typed flag keys
 
 Declare each flag once on a namespace so reads are type-safe:

@@ -23,6 +23,13 @@ import Foundation
 ///
 /// > Important: Changing this function re-buckets every user and reshuffles
 /// > every running experiment, so it changes only in a major release.
+///
+/// > Note: Because `id` and `flagKey` are joined with an unescaped `":"`,
+/// > avoid `":"` in flag keys (prefer `snake_case`) when user or provider
+/// > identities can contain `":"` (for example OAuth IDs such as
+/// > `"auth0:123"`), since `("a:b", "c")` and `("a", "b:c")` produce the same
+/// > byte sequence. Changing the framing would re-bucket users and is reserved
+/// > for a major release.
 public enum Bucketing {
     private static let bucketCount = 10_000
     /// Buckets per percentage point of a rollout or variant weight.
