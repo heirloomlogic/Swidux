@@ -29,8 +29,8 @@ public enum FeatureFlagsAction: Sendable, Equatable {
 
     /// Record that the user was shown the value a typed read rendered.
     /// Build it with a `recordExposure(of:)` factory. The plugin fires the
-    /// optional `onExposure` callback once per session for each distinct
-    /// value a flag renders.
+    /// optional `onExposure` and `onExposureAction` callbacks once per session
+    /// for each distinct `(bucketingID, flag, value)`.
     case recordFlagExposure(FlagExposure)
 
     /// Sets a typed local override for a boolean flag.
