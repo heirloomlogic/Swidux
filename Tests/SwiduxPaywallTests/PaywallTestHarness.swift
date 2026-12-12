@@ -22,7 +22,7 @@ enum TestAction: Sendable {
 @MainActor
 func makePlugin(
     service: any PaywallService = MockPaywallService(),
-    openURL: @escaping @Sendable (URL) async -> Void = { _ in }
+    openURL: @escaping @MainActor (URL) async -> Void = { _ in }
 ) -> PaywallPlugin<TestState, TestAction> {
     PaywallPlugin(
         state: \.paywall,
