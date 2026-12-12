@@ -1,6 +1,6 @@
 import SwiftDiagnostics
-import SwiftSyntax
-import SwiftSyntaxMacros
+public import SwiftSyntax
+public import SwiftSyntaxMacros
 
 /// Marker macro for properties whose type is itself a `@Swidux` struct.
 public struct SliceMacro: PeerMacro {

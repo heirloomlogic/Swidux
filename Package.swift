@@ -39,7 +39,8 @@ let package = Package(
                 .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-            ]
+            ],
+            swiftSettings: librarySwiftSettings
         ),
         .target(name: "Swidux", dependencies: ["SwiduxMacros"], swiftSettings: librarySwiftSettings),
         .target(

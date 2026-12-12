@@ -484,7 +484,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed",
+                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would not be observed or restored on undo",
                     line: 4,
                     column: 9
                 )
@@ -548,7 +548,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed",
+                        "Declare each stored property separately (var a: Int; var b: Int); combined declarations are skipped by the macro, so their values would not be observed or restored on undo",
                     line: 4,
                     column: 5
                 )
@@ -604,7 +604,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed",
+                        "Declare each stored property separately (var a: Int; var b: Int); combined declarations are skipped by the macro, so their values would not be observed or restored on undo",
                     line: 3,
                     column: 5
                 )
@@ -815,7 +815,7 @@ final class SwiduxMacroTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed",
+                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would not be observed or restored on undo",
                     line: 4,
                     column: 9
                 )
@@ -2212,6 +2212,64 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     package static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testPrivateExtensionInheritsFileprivateWithoutRedundantModifier() throws {
+        assertMacroExpansion(
+            """
+            private extension Feature {
+                @Swidux
+                struct State: Equatable, Sendable {
+                    var count: Int = 0
+                }
+            }
+            """,
+            expandedSource: """
+                private extension Feature {
+                    struct State: Equatable, Sendable {
+                        var count: Int = 0
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class StateObserver: Sendable {
+                        fileprivate var count: Int
+
+                        fileprivate init(count: Int) {
+                            self.count = count
+                        }
+                    }
+                }
+
+                extension Feature.State: SwiduxObservable {
+                    fileprivate typealias Observer = Feature.StateObserver
+
+                    @MainActor
+                    fileprivate static func makeObserver(from state: Self) -> Feature.StateObserver {
+                        Feature.StateObserver(
+                            count: state.count
+                        )
+                    }
+
+                    @MainActor
+                    fileprivate static func apply(_ snapshot: Self, to observer: Feature.StateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard Self.restoresOnUndo else {
                             return
                         }

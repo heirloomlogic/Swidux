@@ -314,9 +314,10 @@ final class UnsupportedShapeTests: XCTestCase {
         )
     }
 
-    // `init(observer:)` has nothing to give a `let` without a default, so it is
-    // diagnosed. The restoring initializer still initializes it, from `current`,
-    // and never assigns a `let` that has a default.
+    // Leaf `let` properties emit `fileprivate(set) var` on the observer so
+    // replacing the parent slice or root struct updates observation. The
+    // restoring initializer restores undefaulted `let`s via `_SwiduxRestore`,
+    // while skipping `let`s that have an inline default value.
     func testSwiduxTypedLetsExpandWithoutDiagnosticsAndUntypedLetIsDiagnosed() throws {
         assertMacroExpansion(
             """
@@ -337,8 +338,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class KeyedStateObserver: Sendable {
-                    let id: UUID
-                    let kind: String
+                    fileprivate(set) var id: UUID
+                    fileprivate(set) var kind: String
                     fileprivate(set) var count: Int
 
                     fileprivate init(id: UUID, kind: String, count: Int) {
@@ -362,6 +363,8 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: KeyedStateObserver) {
+                        observer.id = snapshot.id
+                        observer.kind = snapshot.kind
                         observer.count = snapshot.count
                     }
 
@@ -373,7 +376,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-                        self.id = current.id
+                        self.id = _SwiduxRestore.restored(current.id, from: snapshot.id)
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -429,7 +432,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed",
+                        "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would not be observed or restored on undo",
                     line: 3,
                     column: 9
                 )
@@ -1050,6 +1053,142 @@ final class UnsupportedShapeTests: XCTestCase {
             ],
             macros: swidux
         )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct SelfQualifiedPrivateState: Equatable, Sendable {
+                private enum Phase: Equatable, Sendable {
+                    case idle
+                }
+                var phase: Self.Phase = .idle
+            }
+            """,
+            expandedSource: """
+                struct SelfQualifiedPrivateState: Equatable, Sendable {
+                    private enum Phase: Equatable, Sendable {
+                        case idle
+                    }
+                    var phase: Self.Phase = .idle
+                }
+
+                @Observable
+                @MainActor
+                final class SelfQualifiedPrivateStateObserver: Sendable {
+                    fileprivate(set) var phase: SelfQualifiedPrivateState.Phase
+
+                    fileprivate init(phase: SelfQualifiedPrivateState.Phase) {
+                        self.phase = phase
+                    }
+                }
+
+                extension SelfQualifiedPrivateState: SwiduxObservable {
+                    typealias Observer = SelfQualifiedPrivateStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> SelfQualifiedPrivateStateObserver {
+                        SelfQualifiedPrivateStateObserver(
+                            phase: state.phase
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: SelfQualifiedPrivateStateObserver) {
+                        observer.phase = snapshot.phase
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message:
+                        "Nested type 'Phase' is private and inaccessible from the generated 'SelfQualifiedPrivateStateObserver' peer in the same file; widen 'Phase' to fileprivate or internal",
+                    line: 6,
+                    column: 16
+                )
+            ],
+            macros: swidux
+        )
+
+        assertMacroExpansion(
+            """
+            enum Outer {
+                @Swidux
+                struct InnerState: Equatable, Sendable {
+                    private enum Phase: Equatable, Sendable {
+                        case idle
+                    }
+                    var phase: Outer.InnerState.Phase = .idle
+                }
+            }
+            """,
+            expandedSource: """
+                enum Outer {
+                    struct InnerState: Equatable, Sendable {
+                        private enum Phase: Equatable, Sendable {
+                            case idle
+                        }
+                        var phase: Outer.InnerState.Phase = .idle
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class InnerStateObserver: Sendable {
+                        fileprivate(set) var phase: Outer.InnerState.Phase
+
+                        fileprivate init(phase: Outer.InnerState.Phase) {
+                            self.phase = phase
+                        }
+                    }
+                }
+
+                extension Outer.InnerState: SwiduxObservable {
+                    typealias Observer = Outer.InnerStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> Outer.InnerStateObserver {
+                        Outer.InnerStateObserver(
+                            phase: state.phase
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: Outer.InnerStateObserver) {
+                        observer.phase = snapshot.phase
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message:
+                        "Nested type 'Phase' is private and inaccessible from the generated 'InnerStateObserver' peer in the same file; widen 'Phase' to fileprivate or internal",
+                    line: 7,
+                    column: 20
+                )
+            ],
+            macros: swidux
+        )
     }
 
     func testNestedTypeInsideIfConfigIsAutoQualified() throws {
@@ -1136,6 +1275,61 @@ final class UnsupportedShapeTests: XCTestCase {
                 DiagnosticSpec(message: Message.sliceMisused, line: 2, column: 5),
                 DiagnosticSpec(message: Message.sliceMisused, line: 3, column: 5),
                 DiagnosticSpec(message: Message.sliceMisused, line: 4, column: 5),
+            ],
+            macros: swidux
+        )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct SwiduxLetSliceState: Equatable, Sendable {
+                @Slice let fixed: ChildState = .init()
+            }
+            """,
+            expandedSource: """
+                struct SwiduxLetSliceState: Equatable, Sendable {
+                    let fixed: ChildState = .init()
+                }
+
+                @Observable
+                @MainActor
+                final class SwiduxLetSliceStateObserver: Sendable {
+                    fileprivate(set) var fixed: ChildState
+
+                    fileprivate init(fixed: ChildState) {
+                        self.fixed = fixed
+                    }
+                }
+
+                extension SwiduxLetSliceState: SwiduxObservable {
+                    typealias Observer = SwiduxLetSliceStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> SwiduxLetSliceStateObserver {
+                        SwiduxLetSliceStateObserver(
+                            fixed: state.fixed
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: SwiduxLetSliceStateObserver) {
+                        observer.fixed = snapshot.fixed
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.sliceMisused, line: 3, column: 5)
             ],
             macros: swidux
         )
@@ -1466,9 +1660,9 @@ final class UnsupportedShapeTests: XCTestCase {
 /// The diagnostic texts, spelled once so each test reads as its shape.
 private enum Message {
     static let ifConfig =
-        "Stored properties inside #if are not supported; they are invisible to the macro, so their values would silently reset instead of being observed. Declare the property unconditionally and move the #if into its type or value"
+        "Stored properties inside #if are not supported; they are invisible to the macro, so their values would not be observed or restored on undo. Declare the property unconditionally and move the #if into its type or value"
     static let tuple =
-        "Declare each stored property with a plain name (var a: Int); a tuple-pattern property is invisible to the macro, so its values would silently reset instead of being observed"
+        "Declare each stored property with a plain name (var a: Int); a tuple-pattern property is invisible to the macro, so its values would not be observed or restored on undo"
     static let lazy =
         "lazy stored properties are not supported; the generated code reads every stored property from an immutable value, which can't run a lazy initializer. Store the value eagerly or make it computed"
     static let genericSwidux =

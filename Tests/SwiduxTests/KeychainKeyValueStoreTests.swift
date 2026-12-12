@@ -449,7 +449,7 @@ struct KeychainUnentitledHostTests {
 // MARK: - Session identity memoization
 
 /// Direct, Keychain-free coverage of the session-identity cache
-/// `keychainDeviceIdentity` falls back to on `.unreadable`. Bypasses
+/// `DeviceIdentitySessionCache` falls back to on `.unreadable`. Bypasses
 /// `lookup(_:)` entirely — this only exercises the in-process memoization,
 /// so it runs everywhere, including where `.unreadable` itself can't be
 /// produced (this repo's unsigned `swift test`, where reads report

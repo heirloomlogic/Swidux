@@ -1,6 +1,6 @@
 import SwiftDiagnostics
-import SwiftSyntax
-import SwiftSyntaxMacros
+public import SwiftSyntax
+public import SwiftSyntaxMacros
 
 /// Generates an `@Observable` companion class and `SwiduxObservable` conformance for state structs.
 public struct SwiduxMacro {}
@@ -47,7 +47,7 @@ extension SwiduxMacro: PeerMacro {
         for property in properties {
             let propIdentifier = unquotedIdentifier(property.name)
             seenPropNames.insert(propIdentifier)
-            if property.isMarkedSlice {
+            if property.isMarkedSlice && !property.isConstant {
                 if property.kind != .nested {
                     context.diagnose(
                         Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
@@ -79,7 +79,7 @@ extension SwiduxMacro: PeerMacro {
 
         for property in properties {
             let propIdentifier = unquotedIdentifier(property.name)
-            if seenPropNames.contains("_\(propIdentifier)") {
+            if property.kind == .leaf, seenPropNames.contains("_\(propIdentifier)") {
                 context.diagnose(
                     Diagnostic(
                         node: property.binding,
@@ -103,8 +103,13 @@ extension SwiduxMacro: PeerMacro {
         let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
         let extAccess =
             context.lexicalContext.first?.as(ExtensionDeclSyntax.self).flatMap { AccessLevel($0.modifiers) }
+        let containerCount = context.lexicalContext.count { $0.isProtocol((any DeclGroupSyntax).self) }
+        let effectiveExtAccess = extAccess.map { containerCount == 1 && $0 == .private ? .fileprivate : $0 }
         let useExplicitClassAccess: Bool =
-            if let extAccess, let resolved = AccessLevel(keyword: accessLevel), extAccess == resolved {
+            if let effectiveExtAccess,
+                let resolved = AccessLevel(keyword: accessLevel),
+                effectiveExtAccess == resolved
+            {
                 false
             } else {
                 true

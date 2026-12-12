@@ -63,6 +63,7 @@ public enum KeyValueLookupResult<Value> {
 
 extension KeyValueLookupResult: Sendable where Value: Sendable {}
 extension KeyValueLookupResult: Equatable where Value: Equatable {}
+extension KeyValueLookupResult: Hashable where Value: Hashable {}
 
 /// A typed, Codable-only key/value store for scalar preferences.
 ///

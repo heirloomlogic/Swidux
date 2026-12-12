@@ -28,11 +28,11 @@ import os
 @MainActor
 public final class LoggingPlugin<State, Action: Sendable>: SwiduxPlugin {
     private enum Sink {
-        case action(@Sendable (Action) -> Void)
-        case diff(@Sendable (Action, State, State) -> Void)
+        case action(@MainActor (Action) -> Void)
+        case diff(@MainActor (Action, State, State) -> Void)
     }
 
-    private let filter: (@Sendable (Action) -> Bool)?
+    private let filter: (@MainActor (Action) -> Bool)?
     private let sink: Sink
 
     /// Creates a logging plugin that forwards matching actions to a custom sink.
@@ -42,8 +42,8 @@ public final class LoggingPlugin<State, Action: Sendable>: SwiduxPlugin {
     ///     to logging every action.
     ///   - log: Sink invoked in `willReduce` for each matching action.
     public init(
-        filter: (@Sendable (Action) -> Bool)? = nil,
-        log: @escaping @Sendable (Action) -> Void
+        filter: (@MainActor (Action) -> Bool)? = nil,
+        log: @escaping @MainActor (Action) -> Void
     ) {
         self.filter = filter
         self.sink = .action(log)
@@ -60,7 +60,7 @@ public final class LoggingPlugin<State, Action: Sendable>: SwiduxPlugin {
     public convenience init(
         subsystem: String = Bundle.main.bundleIdentifier ?? "swidux",
         category: String = "dispatch",
-        filter: (@Sendable (Action) -> Bool)? = nil
+        filter: (@MainActor (Action) -> Bool)? = nil
     ) {
         let logger = Logger(subsystem: subsystem, category: category)
         self.init(filter: filter) { action in
@@ -75,8 +75,8 @@ public final class LoggingPlugin<State, Action: Sendable>: SwiduxPlugin {
     ///   - filter: Optional predicate selecting which actions to log.
     ///   - logDiff: Sink invoked in `didReduce` with `(action, before, after)`.
     public init(
-        filter: (@Sendable (Action) -> Bool)? = nil,
-        logDiff: @escaping @Sendable (Action, State, State) -> Void
+        filter: (@MainActor (Action) -> Bool)? = nil,
+        logDiff: @escaping @MainActor (Action, State, State) -> Void
     ) {
         self.filter = filter
         self.sink = .diff(logDiff)

@@ -122,7 +122,7 @@ public import os
 public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
     /// Controls when stored items are readable. See Apple's
     /// `kSecAttrAccessible` documentation for the full semantics.
-    public enum Accessibility: Sendable {
+    public enum Accessibility: Sendable, Equatable, Hashable, CaseIterable {
         /// Accessible after first unlock. Migrates via an encrypted device
         /// backup. This store never sets `kSecAttrSynchronizable`, so items
         /// never sync through iCloud Keychain regardless of accessibility.
@@ -233,7 +233,7 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
     /// `KeychainKeyValueStore` is a value type, so a caller may construct a
     /// fresh instance per call while still meaning "the same store." Process-
     /// wide state that must agree across such instances (see the session
-    /// identity cache in `keychainDeviceIdentity`) keys on this instead of
+    /// identity cache in `DeviceIdentitySessionCache`) keys on this instead of
     /// `self`.
     struct StoreIdentity: Hashable, Sendable {
         let service: String

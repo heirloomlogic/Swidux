@@ -290,4 +290,170 @@ struct EffectCombinatorTests {
         try await poll(until: { log.value.contains("composite-cancelled") })
         #expect(log.value == ["part1", "composite-cancelled"])
     }
+
+    @Test("Cancelling one child inside a nested Effect.merge leaves siblings and outer scope intact")
+    @MainActor
+    func nestedMergeIsolatesSingleChildCancellation() async throws {
+        let log = SendableBox<[String]>([])
+        let startedA = AsyncStream<Void>.makeStream()
+        let startedB = AsyncStream<Void>.makeStream()
+        let releaseB = AsyncStream<Void>.makeStream()
+        defer {
+            startedA.continuation.finish()
+            startedB.continuation.finish()
+            releaseB.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    let childA = Effect<TestAction>.cancellable(
+                        id: "nestedA",
+                        onCancel: .effectAction("cancelled-A")
+                    ) { _ in
+                        startedA.continuation.yield()
+                        try await Task.sleep(for: .seconds(60))
+                    }
+                    let childB = Effect<TestAction>.cancellable(
+                        id: "nestedB",
+                        onCancel: .effectAction("cancelled-B")
+                    ) { send in
+                        startedB.continuation.yield()
+                        for await _ in releaseB.stream { break }
+                        try Task.checkCancellation()
+                        await send(.effectAction("finished-B"))
+                    }
+                    return Effect.merge(childA, childB)?.cancellable(
+                        id: "outer",
+                        onCancel: .effectAction("cancelled-outer")
+                    )
+                case .delete:
+                    return .cancel(id: "nestedA")
+                case .insert:
+                    return .cancel(id: "outer")
+                case .effectAction(let msg):
+                    log.value.append(msg)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.noOp)
+        for await _ in startedA.stream { break }
+        for await _ in startedB.stream { break }
+
+        // Cancelling only nestedA must not cancel nestedB or outer.
+        store.send(.delete(UUID()))
+        try await poll(until: { log.value.contains("cancelled-A") })
+        #expect(log.value == ["cancelled-A"])
+
+        releaseB.continuation.yield()
+        try await poll(until: { log.value.contains("finished-B") })
+        #expect(log.value == ["cancelled-A", "finished-B"])
+    }
+
+    @Test("Cancelling outer cancellable wrapper over Effect.merge cancels all children and fires every onCancel")
+    @MainActor
+    func nestedMergeOuterCancelFiresAllOnCancels() async throws {
+        let log = SendableBox<[String]>([])
+        let startedA = AsyncStream<Void>.makeStream()
+        let startedB = AsyncStream<Void>.makeStream()
+        defer {
+            startedA.continuation.finish()
+            startedB.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    let childA = Effect<TestAction>.cancellable(
+                        id: "nestedA",
+                        onCancel: .effectAction("cancelled-A")
+                    ) { _ in
+                        startedA.continuation.yield()
+                        try await Task.sleep(for: .seconds(60))
+                    }
+                    let childB = Effect<TestAction>.cancellable(
+                        id: "nestedB",
+                        onCancel: .effectAction("cancelled-B")
+                    ) { _ in
+                        startedB.continuation.yield()
+                        try await Task.sleep(for: .seconds(60))
+                    }
+                    return Effect.merge(childA, childB)?.cancellable(
+                        id: "outer",
+                        onCancel: .effectAction("cancelled-outer")
+                    )
+                case .delete:
+                    return .cancel(id: "outer")
+                case .effectAction(let msg):
+                    log.value.append(msg)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.noOp)
+        for await _ in startedA.stream { break }
+        for await _ in startedB.stream { break }
+
+        store.send(.delete(UUID()))
+        try await poll(until: { log.value.count == 3 })
+        #expect(Set(log.value) == ["cancelled-outer", "cancelled-A", "cancelled-B"])
+    }
+
+    @Test("A non-cancellation error inside nested Effect.merge does not abort sibling effects")
+    @MainActor
+    func nestedMergeErrorDoesNotAbortSibling() async throws {
+        struct Boom: Error {}
+        let log = SendableBox<[String]>([])
+        let releaseB = AsyncStream<Void>.makeStream()
+        let failedA = AsyncStream<Void>.makeStream()
+        defer {
+            releaseB.continuation.finish()
+            failedA.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    let throwingA = Effect<TestAction> { _ in
+                        failedA.continuation.yield()
+                        throw Boom()
+                    }
+                    let siblingB = Effect<TestAction>.cancellable(
+                        id: "siblingB",
+                        onCancel: .effectAction("cancelled-B")
+                    ) { send in
+                        for await _ in releaseB.stream { break }
+                        try Task.checkCancellation()
+                        await send(.effectAction("finished-B"))
+                    }
+                    return Effect.merge(throwingA, siblingB)?.cancellable(id: "outer")
+                case .effectAction(let msg):
+                    log.value.append(msg)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.noOp)
+        for await _ in failedA.stream { break }
+        try await Task.sleep(for: .milliseconds(20))
+        releaseB.continuation.yield()
+        try await poll(until: { log.value.contains("finished-B") })
+        #expect(log.value == ["finished-B"])
+    }
 }

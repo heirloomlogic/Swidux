@@ -88,7 +88,7 @@ func leafSetterPrefix(structAccess: String?, member: AccessLevel?) -> String {
 /// in `lexicalContext` (innermost first), or `nil` when no container restricts
 /// visibility below `public`.
 func enclosingContainerAccessCap(in lexicalContext: [Syntax]) -> AccessLevel? {
-    let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
+    let containers = lexicalContext.compactMap { $0.asProtocol((any DeclGroupSyntax).self) }
     guard !containers.isEmpty else { return nil }
     var cap: AccessLevel = .public
     for (index, container) in containers.enumerated() {
@@ -121,7 +121,7 @@ func peerAccessLevel(of structDecl: StructDeclSyntax, in lexicalContext: [Syntax
             let ext = lexicalContext.first?.as(ExtensionDeclSyntax.self),
             let extAccess = AccessLevel(ext.modifiers)
         else { return nil }
-        let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
+        let containers = lexicalContext.compactMap { $0.asProtocol((any DeclGroupSyntax).self) }
         let isOutermost = containers.count == 1
         return (isOutermost && extAccess == .private) ? .fileprivate : extAccess
     }()
@@ -143,12 +143,4 @@ func peerAccessLevel(of structDecl: StructDeclSyntax, in lexicalContext: [Syntax
     case .public:
         return "public"
     }
-}
-
-/// The generated memberwise initializer cannot be wider than its narrowest parameter property.
-func initializerAccessPrefix(structAccess: String?, members: [AccessLevel?]) -> String {
-    guard let narrowest = members.map({ $0 ?? .internal }).min() else {
-        return structAccess.map { "\($0) " } ?? ""
-    }
-    return memberAccessPrefix(structAccess: structAccess, member: narrowest)
 }

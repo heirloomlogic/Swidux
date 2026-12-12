@@ -3,7 +3,7 @@ import SwiftSyntaxMacros
 
 @main
 struct SwiduxMacrosPlugin: CompilerPlugin {
-    let providingMacros: [Macro.Type] = [
+    let providingMacros: [any Macro.Type] = [
         SwiduxMacro.self,
         SliceMacro.self,
     ]
