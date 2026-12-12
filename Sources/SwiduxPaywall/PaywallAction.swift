@@ -15,7 +15,7 @@ public enum PaywallAction: Sendable, Equatable, Hashable {
     case observeCustomerInfo
     /// The entitlement stream finished; clears the guard so observation can be
     /// started again. Dispatched by ``PaywallPlugin``, not by app code.
-    case customerInfoStreamEnded
+    case customerInfoStreamEnded(streamID: UUID)
     /// Fetch the current entitlement snapshot once; sets `isLoading`.
     case refreshCustomerInfo
     /// A new entitlement snapshot arrived; updates `isPro`, `hasPermanentLicense`,

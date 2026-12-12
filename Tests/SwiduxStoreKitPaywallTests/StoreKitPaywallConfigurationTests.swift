@@ -17,14 +17,15 @@ struct StoreKitPaywallConfigurationTests {
         let config = StoreKitPaywallConfiguration.lifetime(
             productID: "com.heirloomlogic.gibbous.lifetime",
             trial: .days(14, anchor: .appTransaction(fallbackStore: store)),
-            grandfather: Grandfather(originalAppVersionBefore: "2.0")
+            grandfather: Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
         )
 
         #expect(config.lifetimeProductIDs == ["com.heirloomlogic.gibbous.lifetime"])
         #expect(config.subscriptionProductIDs.isEmpty)
         #expect(config.allProductIDs == ["com.heirloomlogic.gibbous.lifetime"])
         #expect(config.trial?.duration == .seconds(14 * 86_400))
-        #expect(config.grandfather?.originalAppVersionBefore == "2.0")
+        #expect(config.grandfather?.iOSBuildBefore == "100")
+        #expect(config.grandfather?.macOSVersionBefore == "2.0")
     }
 
     @Test("subscriptions preset supports hybrid subscriptions + lifetime + trial")
@@ -68,7 +69,7 @@ struct StoreKitPaywallConfigurationTests {
             }
             Trial.weeks(2, anchor: .appTransaction(fallbackStore: store))
                 .clockSkewTolerance(.seconds(120))
-            Grandfather(originalAppVersionBefore: "2.0")
+            Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
         }
 
         #expect(config.subscriptionProductIDs == ["com.example.monthly", "com.example.annual"])
@@ -79,7 +80,8 @@ struct StoreKitPaywallConfigurationTests {
         )
         #expect(config.trial?.duration == .seconds(14 * 86_400))
         #expect(config.trial?.clockSkewTolerance == .seconds(120))
-        #expect(config.grandfather?.originalAppVersionBefore == "2.0")
+        #expect(config.grandfather?.iOSBuildBefore == "100")
+        #expect(config.grandfather?.macOSVersionBefore == "2.0")
     }
 
     @Test("negative Trial durations and clock-skew tolerances clamp to zero")
@@ -137,13 +139,6 @@ struct StoreKitPaywallConfigurationTests {
         #expect(rule.macOSVersionBefore == "2.0")
         #expect(rule.tvOSBuildBefore == nil)
         #expect(rule.visionOSBuildBefore == nil)
-        #if os(macOS) || targetEnvironment(macCatalyst)
-        #expect(rule.originalAppVersionBefore == "2.0")
-        #elseif os(tvOS) || os(visionOS)
-        #expect(rule.originalAppVersionBefore == nil)
-        #else
-        #expect(rule.originalAppVersionBefore == "100")
-        #endif
         #expect(rule.cutoff(for: .macOS) == "2.0")
         #expect(rule.cutoff(for: .iOS) == "100")
         #expect(rule.cutoff(for: .tvOS) == nil)
@@ -155,9 +150,6 @@ struct StoreKitPaywallConfigurationTests {
         #expect(macOnly.iOSBuildBefore == nil)
         #expect(macOnly.cutoff(for: .macOS) == "2.0")
         #expect(macOnly.cutoff(for: .visionOS) == "50")
-        #if !os(macOS) && !targetEnvironment(macCatalyst) && !os(visionOS)
-        #expect(macOnly.originalAppVersionBefore == nil)
-        #endif
 
         let tvOnly = Grandfather(tvOSBuildBefore: "200")
         #expect(tvOnly.cutoff(for: .tvOS) == "200")
@@ -194,5 +186,20 @@ struct StoreKitPaywallConfigurationTests {
 
         #expect(config.lifetimeProductIDs == ["com.example.lifetime"])
         #expect(config.subscriptionProductIDs == ["com.example.monthly"])
+    }
+
+    @Test("StoreKitAppVersion.isValid accepts numeric dot versions and rejects malformed strings")
+    func appVersionValidation() {
+        #expect(StoreKitAppVersion.isValid("1") == true)
+        #expect(StoreKitAppVersion.isValid("2.0") == true)
+        #expect(StoreKitAppVersion.isValid("1.2.30") == true)
+        #expect(StoreKitAppVersion.isValid("202604121430") == true)
+        #expect(StoreKitAppVersion.isValid("") == false)
+        #expect(StoreKitAppVersion.isValid("   ") == false)
+        #expect(StoreKitAppVersion.isValid("1.") == false)
+        #expect(StoreKitAppVersion.isValid(".1") == false)
+        #expect(StoreKitAppVersion.isValid("1..2") == false)
+        #expect(StoreKitAppVersion.isValid("v2.0") == false)
+        #expect(StoreKitAppVersion.isValid("2.0-beta") == false)
     }
 }

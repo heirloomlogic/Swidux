@@ -414,14 +414,15 @@ struct StoreKitPaywallServiceTests {
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: installDate,
-                originalAppVersion: "1.9"
+                originalAppVersion: "1.9",
+                originalPlatform: .macOS
             )
         )
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
                 trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore)),
-                grandfather: Grandfather(originalAppVersionBefore: "1.10")
+                grandfather: Grandfather(macOSVersionBefore: "1.10")
             ),
             backend: backend,
             now: { installDate }
@@ -439,13 +440,14 @@ struct StoreKitPaywallServiceTests {
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: installDate,
-                originalAppVersion: "2.0"
+                originalAppVersion: "2.0",
+                originalPlatform: .macOS
             )
         )
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                grandfather: Grandfather(originalAppVersionBefore: "2.0")
+                grandfather: Grandfather(macOSVersionBefore: "2.0")
             ),
             backend: backend,
             now: { installDate }
@@ -750,13 +752,14 @@ struct StoreKitPaywallServiceTests {
                 appTransaction: StoreKitAppTransactionInfo(
                     originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
                     originalAppVersion: "1.0",
-                    environment: environment
+                    environment: environment,
+                    originalPlatform: .macOS
                 )
             )
             let service = StoreKitPaywallService(
                 configuration: .lifetime(
                     productID: "com.example.life",
-                    grandfather: Grandfather(originalAppVersionBefore: "2.0")
+                    grandfather: Grandfather(macOSVersionBefore: "2.0")
                 ),
                 backend: backend
             )
@@ -769,13 +772,14 @@ struct StoreKitPaywallServiceTests {
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
                 originalAppVersion: "1.0",
-                environment: .production
+                environment: .production,
+                originalPlatform: .macOS
             )
         )
         let prodService = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                grandfather: Grandfather(originalAppVersionBefore: "2.0")
+                grandfather: Grandfather(macOSVersionBefore: "2.0")
             ),
             backend: prodBackend
         )
@@ -2238,6 +2242,311 @@ struct StoreKitPaywallServiceTests {
         let initial = try #require(await iterator.next())
         #expect(initial.hasPermanentLicense == true)
     }
+
+    @Test("revoked AppTransaction blocks Grandfather and extractAppRevocationDate parses unix-ms JSON")
+    func revokedAppTransactionBlocksGrandfatherAndParsesJson() async throws {
+        let installDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let revokedAt = installDate.addingTimeInterval(3_600)
+        let backend = FakeStoreKitBackend(
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: installDate,
+                originalAppVersion: "1.0",
+                environment: .production,
+                originalPlatform: .iOS,
+                revocationDate: revokedAt
+            )
+        )
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                grandfather: Grandfather(iOSBuildBefore: "2.0")
+            ),
+            backend: backend,
+            now: { revokedAt.addingTimeInterval(60) }
+        )
+
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.hasPermanentLicense == false)
+        #expect(snapshot.isPaid == false)
+
+        let validJSON = Data(#"{"appRevocationDate":1700003600000}"#.utf8)
+        #expect(
+            LiveStoreKitBackend.extractAppRevocationDate(from: validJSON)
+                == Date(timeIntervalSince1970: 1_700_003_600)
+        )
+        #expect(LiveStoreKitBackend.extractAppRevocationDate(from: Data(#"{}"#.utf8)) == nil)
+        #expect(LiveStoreKitBackend.extractAppRevocationDate(from: Data("not-json".utf8)) == nil)
+    }
+
+    @Test("undecodable trial anchors fail closed and lastSeenDate writes throttle")
+    func undecodableAndUnwritableAnchorsFailClosedAndLastSeenThrottles() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Undecodable trial start date fails closed to .none.
+        let badStartStore = FaultyTrialStore()
+        badStartStore.undecodableKeys.insert(KVKey<Date>.storeKitTrialStartDate.name)
+        let badStartService = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .keyValueStore(badStartStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { start }
+        )
+        #expect(try await badStartService.customerInfo().trial == .none)
+
+        // Undecodable lastSeenDate fails closed to .none.
+        let badLastSeenStore = FaultyTrialStore()
+        badLastSeenStore.undecodableKeys.insert(KVKey<Date>.storeKitTrialLastSeenDate.name)
+        let badLastSeenService = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .keyValueStore(badLastSeenStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { start }
+        )
+        #expect(try await badLastSeenService.customerInfo().trial == .none)
+
+        // Unwritable missing lastSeenDate fails closed to .none.
+        let readOnlyLastSeenStore = FaultyTrialStore()
+        readOnlyLastSeenStore.failWriteKeys.insert(KVKey<Date>.storeKitTrialLastSeenDate.name)
+        let readOnlyLastSeenService = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .keyValueStore(readOnlyLastSeenStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { start }
+        )
+        #expect(try await readOnlyLastSeenService.customerInfo().trial == .none)
+
+        // Found lastSeenDate writes throttle within half skew tolerance (30s for 60s skew).
+        let clock = Mutex(start)
+        let throttledStore = FaultyTrialStore()
+        let throttledService = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .keyValueStore(throttledStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } }
+        )
+        _ = try await throttledService.customerInfo()
+        let lastSeenKey = KVKey<Date>.storeKitTrialLastSeenDate.name
+        #expect(throttledStore.writeCount(for: lastSeenKey) == 1)
+
+        clock.withLock { $0 = start.addingTimeInterval(20) }
+        _ = try await throttledService.customerInfo()
+        #expect(throttledStore.writeCount(for: lastSeenKey) == 1)
+
+        clock.withLock { $0 = start.addingTimeInterval(40) }
+        _ = try await throttledService.customerInfo()
+        #expect(throttledStore.writeCount(for: lastSeenKey) == 2)
+    }
+
+    @Test("postFetchTime honors clock advance and concurrent purchases during currentEntitlements")
+    func postFetchTimeAndGroupSupersession() async throws {
+        let baseTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(baseTime)
+        let expiredSub = StoreKitTransactionRecord(
+            id: 10,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "grp",
+            purchaseDate: baseTime.addingTimeInterval(-86_400),
+            expirationDate: baseTime.addingTimeInterval(2)
+        )
+        let fetchGate = SleepGate()
+        let backend = FakeStoreKitBackend(
+            entitlements: [expiredSub],
+            onCurrentEntitlements: {
+                try? await fetchGate.wait()
+            }
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { clock.withLock { $0 } }
+        )
+
+        let task = Task { try await service.customerInfo() }
+        await fetchGate.waitUntilSleeping()
+        // Advance clock past expiredSub's expiration while backend.currentEntitlements() awaits;
+        // postFetchTime sees the advanced clock and expires the stale subscription immediately.
+        clock.withLock { $0 = baseTime.addingTimeInterval(5) }
+        await fetchGate.release()
+
+        let snapshot = try await task.value
+        #expect(snapshot.isPro == false)
+        #expect(snapshot.trial == .none)
+
+        // Concurrent purchase recorded after clock jumped forward +120s during currentEntitlements()
+        // is retained by postFetchTime (and negative clock skew >= -60s stays valid).
+        let clock2 = Mutex(baseTime)
+        let gate2 = SleepGate()
+        let calls2 = Mutex(0)
+        let backend2 = FakeStoreKitBackend(
+            entitlements: [],
+            onCurrentEntitlements: {
+                let count = calls2.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count == 1 {
+                    try? await gate2.wait()
+                }
+            }
+        )
+        let service2 = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend2,
+            now: { clock2.withLock { $0 } }
+        )
+        let readTask = Task { try await service2.customerInfo() }
+        await gate2.waitUntilSleeping()
+
+        clock2.withLock { $0 = baseTime.addingTimeInterval(120) }
+        await backend2.setNextPurchaseOutcome(
+            .success(
+                StoreKitTransactionRecord(
+                    id: 55,
+                    productID: "com.example.life",
+                    purchaseDate: baseTime.addingTimeInterval(120)
+                )
+            )
+        )
+        _ = try await service2.purchase("com.example.life")
+        await gate2.release()
+
+        let readSnapshot = try await readTask.value
+        #expect(readSnapshot.hasPermanentLicense == true)
+
+        // Small backward clock jitter (-30s) still keeps the valid in-flight purchase alive.
+        clock2.withLock { $0 = baseTime.addingTimeInterval(90) }
+        let skewedSnapshot = try await service2.customerInfo()
+        #expect(skewedSnapshot.hasPermanentLicense == true)
+    }
+
+    @Test("unconfigured verified transaction in same subscriptionGroupID supersedes in-flight purchase")
+    func unconfiguredGroupTransactionSupersedesInFlight() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let monthlyInFlight = StoreKitTransactionRecord(
+            id: 1,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "grp",
+            purchaseDate: now,
+            expirationDate: now.addingTimeInterval(86_400)
+        )
+        let unconfiguredAnnual = StoreKitTransactionRecord(
+            id: 2,
+            productID: "com.example.hidden.tier",
+            subscriptionGroupID: "grp",
+            purchaseDate: now.addingTimeInterval(10),
+            expirationDate: now.addingTimeInterval(365 * 86_400)
+        )
+        let backend = FakeStoreKitBackend(entitlements: [])
+        await backend.setNextPurchaseOutcome(.success(monthlyInFlight))
+
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { now }
+        )
+        _ = try await service.purchase("com.example.monthly")
+
+        // Server now returns a newer verified transaction in the same group whose productID
+        // isn't in configuration.allProductIDs; the stale in-flight monthly must be superseded.
+        await backend.setEntitlements([unconfiguredAnnual])
+        let refreshed = try await service.customerInfo()
+        #expect(refreshed.isPro == false)
+    }
+
+    @Test("completePurchase returns verified purchase snapshot when concurrent restore advances generation")
+    func completePurchaseRaceReturnsVerifiedSnapshot() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let purchaseRecord = StoreKitTransactionRecord(
+            id: 77,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "grp",
+            purchaseDate: now,
+            expirationDate: now.addingTimeInterval(86_400)
+        )
+        let callCounter = Mutex(0)
+        let purchaseGate = SleepGate()
+        let backend = FakeStoreKitBackend(
+            entitlements: [],
+            onCurrentEntitlements: {
+                let count = callCounter.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count == 1 {
+                    try? await purchaseGate.wait()
+                }
+            }
+        )
+        await backend.setNextPurchaseOutcome(.success(purchaseRecord))
+
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { now }
+        )
+
+        let purchaseTask = Task { try await service.purchase("com.example.monthly") }
+        await purchaseGate.waitUntilSleeping()
+
+        // Concurrent restorePurchases evicts pre-sync in-flight purchases and commits a newer free generation.
+        let concurrent = try await service.restorePurchases()
+        #expect(concurrent.isPro == false)
+
+        await purchaseGate.release()
+        let result = try await purchaseTask.value
+        guard case .purchased(let purchasedSnapshot) = result else {
+            Issue.record("Expected .purchased result")
+            return
+        }
+        #expect(purchasedSnapshot.isPro == true)
+    }
+
+    @Test("Transaction.updates listener stays active across subscriber disconnects without explicit startListening")
+    func listenerSurvivesDisconnectWithoutStartListening() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let backend = FakeStoreKitBackend(entitlements: [])
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend,
+            now: { now }
+        )
+
+        // First subscriber attaches (starts listener lazily), receives initial free snapshot, and disconnects.
+        let subscriber1 = Task {
+            var iterator = service.customerInfoStream().makeAsyncIterator()
+            return await iterator.next()
+        }
+        let first = await subscriber1.value
+        #expect(first?.hasPermanentLicense == false)
+
+        // Background purchase lands while zero stream subscribers are attached.
+        let life = StoreKitTransactionRecord(
+            id: 900,
+            productID: "com.example.life",
+            purchaseDate: now
+        )
+        await backend.setEntitlements([life])
+        await backend.emitTransactionUpdate(life)
+
+        // New subscriber immediately sees the updated entitlement cached by the persistent listener.
+        var iterator2 = service.customerInfoStream().makeAsyncIterator()
+        var receivedLifetime = false
+        for _ in 0..<2 {
+            if let snapshot = await iterator2.next(), snapshot.hasPermanentLicense {
+                receivedLifetime = true
+                break
+            }
+        }
+        #expect(receivedLifetime == true)
+    }
 }
 
 @Swidux
@@ -2514,4 +2823,46 @@ private func runEffect(_ effect: Effect<IntegrationAction>?) async throws -> [In
         collected.append(action)
     }
     return collected
+}
+
+private final class FaultyTrialStore: SecureKeyValueStore, @unchecked Sendable {
+    private let backing = InMemoryKeyValueStore()
+    private let lock = NSLock()
+    var undecodableKeys: Set<String> = []
+    var failWriteKeys: Set<String> = []
+    private var writeCounts: [String: Int] = [:]
+
+    func writeCount(for keyName: String) -> Int {
+        lock.withLock { writeCounts[keyName, default: 0] }
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        let isUndecodable = lock.withLock { undecodableKeys.contains(key.name) }
+        if isUndecodable {
+            return .undecodable(Data([0xFF]))
+        }
+        return backing.lookup(key)
+    }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        let shouldFail = lock.withLock {
+            if failWriteKeys.contains(key.name) {
+                return true
+            }
+            writeCounts[key.name, default: 0] += 1
+            return false
+        }
+        if shouldFail { return false }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool {
+        backing.removeValue(for: key)
+    }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool {
+        backing.contains(key)
+    }
 }

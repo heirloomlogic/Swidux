@@ -106,7 +106,7 @@ let hybridStoreKit = StoreKitPaywallService {
     Subscription("com.example.pro.monthly", "com.example.pro.annual")
     Lifetime("com.example.pro.lifetime")
     Trial.weeks(2, anchor: .appTransaction(fallbackStore: keychain))
-    Grandfather(originalAppVersionBefore: "2.0")
+    Grandfather(iOSBuildBefore: "42", macOSVersionBefore: "2.0")
 }
 ```
 

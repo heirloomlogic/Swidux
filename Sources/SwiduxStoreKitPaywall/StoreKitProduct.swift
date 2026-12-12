@@ -52,7 +52,7 @@ public struct StoreKitProduct: Sendable, Equatable, Hashable, Identifiable {
     /// Introductory offer metadata on a StoreKit subscription product.
     public struct IntroductoryOffer: Sendable, Equatable, Hashable {
         /// Billing mode applied during the introductory offer period.
-        public enum PaymentMode: String, Sendable, Equatable, Hashable {
+        public enum PaymentMode: Sendable, Equatable, Hashable {
             /// Free trial with zero upfront charge until the trial period ends.
             case freeTrial
             /// Discounted recurring price per period for `periodCount` periods.

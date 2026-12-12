@@ -3,6 +3,7 @@
 //  SwiduxPaywall
 //
 
+public import Foundation
 public import Swidux
 
 /// Current paywall state — entitlement status, sheet presentation, and async progress.
@@ -41,7 +42,7 @@ public nonisolated struct PaywallState: Sendable, Equatable {
         error: String? = nil,
         isCustomerCenterPresented: Bool = false
     ) {
-        self.isPro = isPro
+        self.isPro = isPro || isInBillingGracePeriod
         self.hasPermanentLicense = hasPermanentLicense
         self.isInBillingGracePeriod = isInBillingGracePeriod
         self.trial = trial
@@ -61,6 +62,51 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     /// `true` when the user is entitled via subscription, permanent license, or
     /// an active free trial.
     public var isGateSatisfied: Bool { isPaid || trial.isActive }
+
+    /// Hydrates initial ``PaywallState`` from a persisted ``/Swidux/SecureKeyValueStore``
+    /// snapshot while enforcing staleness, offline trial expiry, and clock-rollback
+    /// protections matching ``ResilientPaywallService``.
+    ///
+    /// - Parameters:
+    ///   - store: Secure storage holding `.lastKnownEntitlement`.
+    ///   - maxCacheAge: Maximum cache age honoring `isPro` (defaults to 72 hours).
+    ///   - now: Clock source for staleness checks.
+    /// - Returns: A hydrated ``PaywallState`` when a usable cache entry is present,
+    ///   otherwise a default free ``PaywallState``.
+    public static func hydrated(
+        from store: any SecureKeyValueStore,
+        maxCacheAge: Duration = .seconds(72 * 3600),
+        now: @Sendable () -> Date = { Date() }
+    ) -> PaywallState {
+        let cached: CachedEntitlement? =
+            switch store.lookup(.lastKnownEntitlement) {
+            case .found(let entry):
+                entry
+            case .undecodable:
+                {
+                    _ = store.removeValue(for: .lastKnownEntitlement)
+                    return nil
+                }()
+            case .missing, .unreadable:
+                nil
+            }
+        guard let cached,
+            let snapshot = cached.usableSnapshot(
+                maxCacheAgeInterval: max(0, maxCacheAge.timeInterval),
+                currentTime: now(),
+                highestObservedTime: nil,
+                source: .cache
+            )
+        else {
+            return PaywallState()
+        }
+        return PaywallState(
+            isPro: snapshot.isPro,
+            hasPermanentLicense: snapshot.hasPermanentLicense,
+            isInBillingGracePeriod: snapshot.isInBillingGracePeriod,
+            trial: snapshot.trial
+        )
+    }
 }
 
 extension PaywallStateObserver {

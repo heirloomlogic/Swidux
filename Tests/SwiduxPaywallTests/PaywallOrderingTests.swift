@@ -773,6 +773,49 @@ struct PaywallOrderingTests {
         stream2.finish()
         try await pollUntil { !plugin.isObservingCustomerInfo }
     }
+
+    @Test("pre-clear customerInfoStream cannot overwrite post-clear Keychain cache even after unfencing")
+    func preClearStreamNeverWritesCacheAfterUnfencing() async throws {
+        let kvStore = InMemoryKeyValueStore()
+        let base = StreamFenceBaseService()
+        let service = ResilientPaywallService(base: base, store: kvStore, seedsFromCache: false)
+
+        // Open pre-clear stream 1 (openedEpoch == 0) and consume one initial item so it is running.
+        let task1 = Task {
+            for await _ in service.customerInfoStream() {}
+        }
+        let stream1 = await base.nextStream()
+        stream1.yield(EntitlementSnapshot(isPro: false))
+
+        // Clear cache and then unfence the stream gate with a post-clear customerInfo() read.
+        #expect(service.clearCache() == true)
+        await base.setNextRead(EntitlementSnapshot(isPro: false))
+        let postClearRead = try await service.customerInfo()
+        #expect(postClearRead == EntitlementSnapshot(isPro: false))
+
+        // Pre-clear stream 1 now emits Account A's stale isPro = true after unfencing.
+        // Because stream 1 opened in epoch 0, it must never overwrite Keychain cache.
+        stream1.yield(EntitlementSnapshot(isPro: true))
+        try await Task.sleep(for: .milliseconds(30))
+        let persistedAfterOldStream = kvStore.value(.lastKnownEntitlement)
+        #expect(persistedAfterOldStream?.isPro == false)
+
+        // A fresh post-clear stream opened after clearCache() persists normally after unfencing.
+        let task2 = Task {
+            for await _ in service.customerInfoStream() {}
+        }
+        let stream2 = await base.nextStream()
+        stream2.yield(EntitlementSnapshot(isPro: true, hasPermanentLicense: true))
+        try await pollUntilMain {
+            kvStore.value(.lastKnownEntitlement)?.hasPermanentLicense == true
+        }
+        #expect(kvStore.value(.lastKnownEntitlement)?.isPro == true)
+
+        stream1.finish()
+        stream2.finish()
+        await task1.value
+        await task2.value
+    }
 }
 
 private actor CancellableSleepingReadPaywallService: PaywallService {
@@ -991,4 +1034,53 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     private enum ReadError: Error { case failed }
+}
+
+@MainActor
+private func pollUntilMain(_ condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
+    var waited = Duration.zero
+    while !condition(), waited < timeout {
+        try await Task.sleep(for: .milliseconds(5))
+        waited += .milliseconds(5)
+    }
+    #expect(condition())
+}
+
+private actor StreamFenceBaseService: PaywallService {
+    private var nextReadSnapshot = EntitlementSnapshot()
+    private var continuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
+    private var waiters: [CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, Never>] = []
+
+    func setNextRead(_ snapshot: EntitlementSnapshot) {
+        nextReadSnapshot = snapshot
+    }
+
+    func customerInfo() async throws -> EntitlementSnapshot {
+        nextReadSnapshot
+    }
+
+    nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        AsyncStream { continuation in
+            Task { await self.enqueueStream(continuation) }
+        }
+    }
+
+    private func enqueueStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
+        if !waiters.isEmpty {
+            waiters.removeFirst().resume(returning: continuation)
+        } else {
+            continuations.append(continuation)
+        }
+    }
+
+    func nextStream() async -> AsyncStream<EntitlementSnapshot>.Continuation {
+        if !continuations.isEmpty {
+            return continuations.removeFirst()
+        }
+        return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot {
+        nextReadSnapshot
+    }
 }

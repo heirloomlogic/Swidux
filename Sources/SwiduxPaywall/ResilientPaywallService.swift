@@ -21,6 +21,9 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
     /// When this snapshot was captured from a live read. Drives the staleness
     /// policy in ``ResilientPaywallService``.
     package var cachedAt: Date
+    /// Highest clock timestamp observed while holding this cached snapshot.
+    /// Defends against rolling the device clock backward across offline launches.
+    package var lastSeenAt: Date?
 
     private enum CodingKeys: String, CodingKey {
         case isPro
@@ -28,6 +31,7 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
         case isInBillingGracePeriod
         case trial
         case cachedAt
+        case lastSeenAt
     }
 
     /// Creates a cached entitlement with the given status.
@@ -38,18 +42,21 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
     ///   - isInBillingGracePeriod: Whether the active subscription was in a billing grace period.
     ///   - trial: Free-trial status at the time of caching.
     ///   - cachedAt: When the snapshot was captured from a live read.
+    ///   - lastSeenAt: Optional high-water timestamp observed for this cache entry.
     package init(
         isPro: Bool,
         hasPermanentLicense: Bool,
         isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
-        cachedAt: Date = Date()
+        cachedAt: Date = Date(),
+        lastSeenAt: Date? = nil
     ) {
-        self.isPro = isPro
+        self.isPro = isPro || isInBillingGracePeriod
         self.hasPermanentLicense = hasPermanentLicense
         self.isInBillingGracePeriod = isInBillingGracePeriod
         self.trial = trial
         self.cachedAt = cachedAt
+        self.lastSeenAt = lastSeenAt
     }
 
     /// Captures the entitlement status of `snapshot`.
@@ -57,12 +64,18 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
     /// - Parameters:
     ///   - snapshot: The live entitlement snapshot to cache.
     ///   - cachedAt: When the snapshot was captured from a live read.
-    package init(_ snapshot: EntitlementSnapshot, cachedAt: Date = Date()) {
-        self.isPro = snapshot.isPro
+    ///   - lastSeenAt: Optional high-water timestamp observed for this cache entry.
+    package init(
+        _ snapshot: EntitlementSnapshot,
+        cachedAt: Date = Date(),
+        lastSeenAt: Date? = nil
+    ) {
+        self.isPro = snapshot.isPro || snapshot.isInBillingGracePeriod
         self.hasPermanentLicense = snapshot.hasPermanentLicense
         self.isInBillingGracePeriod = snapshot.isInBillingGracePeriod
         self.trial = snapshot.trial
         self.cachedAt = cachedAt
+        self.lastSeenAt = lastSeenAt
     }
 
     /// Decodes a cached entitlement.
@@ -71,12 +84,14 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
     /// - Throws: `DecodingError` if required fields are missing or malformed.
     package init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.isPro = try container.decode(Bool.self, forKey: .isPro)
+        let decodedIsPro = try container.decode(Bool.self, forKey: .isPro)
         self.hasPermanentLicense = try container.decode(Bool.self, forKey: .hasPermanentLicense)
         self.isInBillingGracePeriod =
             try container.decodeIfPresent(Bool.self, forKey: .isInBillingGracePeriod) ?? false
+        self.isPro = decodedIsPro || self.isInBillingGracePeriod
         self.trial = try container.decodeIfPresent(TrialStatus.self, forKey: .trial) ?? .none
         self.cachedAt = try container.decode(Date.self, forKey: .cachedAt)
+        self.lastSeenAt = try container.decodeIfPresent(Date.self, forKey: .lastSeenAt)
     }
 
     /// The equivalent ``EntitlementSnapshot``, identified as a cached read.
@@ -90,12 +105,69 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
         )
     }
 
-    /// Compares entitlement fields only, ignoring `cachedAt` bookkeeping.
+    /// Compares entitlement fields only, ignoring `cachedAt` and `lastSeenAt` bookkeeping.
     package func hasSameEntitlement(as other: CachedEntitlement) -> Bool {
         isPro == other.isPro
             && hasPermanentLicense == other.hasPermanentLicense
             && isInBillingGracePeriod == other.isInBillingGracePeriod
             && trial == other.trial
+    }
+
+    package func usableSnapshot(
+        maxCacheAgeInterval: TimeInterval,
+        currentTime: Date,
+        highestObservedTime: Date?,
+        source: EntitlementSnapshot.Source
+    ) -> EntitlementSnapshot? {
+        let skewTolerance = min(60, maxCacheAgeInterval)
+        let highWater = [cachedAt, lastSeenAt, highestObservedTime].compactMap { $0 }.max() ?? cachedAt
+        let age = currentTime.timeIntervalSince(cachedAt)
+        let clockRolledBack =
+            currentTime.timeIntervalSince(highWater) < -skewTolerance
+            || age < -skewTolerance
+        if !clockRolledBack, age <= maxCacheAgeInterval {
+            let resolvedIsPro: Bool
+            let resolvedGrace: Bool
+            let resolvedTrial: TrialStatus
+            switch trial {
+            case .active(let startedAt, let expiresAt):
+                if currentTime >= expiresAt
+                    || currentTime < startedAt.addingTimeInterval(-skewTolerance)
+                {
+                    resolvedTrial = .expired(endedAt: expiresAt)
+                    // A native introductory free trial carries `isPro = true` while
+                    // active; once expired offline, it must not stay `isPro == true`.
+                    resolvedIsPro = false
+                    resolvedGrace = false
+                } else {
+                    resolvedTrial = .active(startedAt: startedAt, expiresAt: expiresAt)
+                    resolvedIsPro = isPro
+                    resolvedGrace = isInBillingGracePeriod
+                }
+            case .none, .expired:
+                resolvedTrial = trial
+                resolvedIsPro = isPro
+                resolvedGrace = isInBillingGracePeriod
+            }
+            return EntitlementSnapshot(
+                isPro: resolvedIsPro,
+                hasPermanentLicense: hasPermanentLicense,
+                isInBillingGracePeriod: resolvedGrace,
+                trial: resolvedTrial,
+                source: source
+            )
+        }
+        if clockRolledBack, case .active(_, let expiresAt) = trial {
+            return EntitlementSnapshot(
+                isPro: false,
+                hasPermanentLicense: hasPermanentLicense,
+                isInBillingGracePeriod: false,
+                trial: .expired(endedAt: expiresAt),
+                source: source
+            )
+        }
+        guard hasPermanentLicense else { return nil }
+        return EntitlementSnapshot(isPro: false, hasPermanentLicense: true, source: source)
     }
 }
 
@@ -243,7 +315,12 @@ public struct ResilientPaywallService: PaywallService {
         // Every attempt failed — fall back to the last-known-good so a
         // previously-seen paid user is never dropped to free. With nothing
         // usable cached the user is genuinely unknown: surface the failure.
-        if let cached = readCache(), let usable = usableSnapshot(from: cached) {
+        if let cached = readCache(),
+            let usable = usableSnapshot(
+                from: cached.entry,
+                highestObservedTime: cached.highestObservedTime
+            )
+        {
             return usable
         }
         if Task.isCancelled { throw CancellationError() }
@@ -259,17 +336,37 @@ public struct ResilientPaywallService: PaywallService {
         let base = self.base
         let seedsFromCache = self.seedsFromCache
         let service = self
+        let openedEpoch = ordering.state.withLock { $0.epoch }
         return AsyncStream { continuation in
             // Seed with the last-known-good so a flaky launch never leaves a paid
             // user gated as free before the live snapshot arrives.
             if seedsFromCache, let cached = service.readCache(),
-                let usable = service.usableSnapshot(from: cached, source: .cacheSeed)
+                let usable = service.usableSnapshot(
+                    from: cached.entry,
+                    highestObservedTime: cached.highestObservedTime,
+                    source: .cacheSeed
+                )
             {
                 continuation.yield(usable)
             }
             let task = Task {
-                for await snapshot in base.customerInfoStream() {
-                    guard service.persist(snapshot, by: .stream) else { break }
+                var verifiedEpoch = openedEpoch
+                var iterator = base.customerInfoStream().makeAsyncIterator()
+                while !Task.isCancelled {
+                    let (awaitedInEpoch, awaitedSequence) = service.ordering.state.withLock {
+                        ($0.epoch, $0.accepted)
+                    }
+                    guard let snapshot = await iterator.next() else { break }
+                    let outcome = service.persistStream(
+                        snapshot,
+                        openedEpoch: verifiedEpoch,
+                        awaitedInEpoch: awaitedInEpoch,
+                        awaitedSequence: awaitedSequence
+                    )
+                    guard outcome.keepObserving else { break }
+                    if outcome.verifiedPostClearAwait {
+                        verifiedEpoch = max(verifiedEpoch, awaitedInEpoch)
+                    }
                     continuation.yield(snapshot)
                 }
                 continuation.finish()
@@ -302,7 +399,12 @@ public struct ResilientPaywallService: PaywallService {
         try Task.checkCancellation()
         guard persist(snapshot, by: .restore(epoch: epoch, started: started)) else {
             try Task.checkCancellation()
-            if let cached = readCache(), let usable = usableSnapshot(from: cached) {
+            if let cached = readCache(),
+                let usable = usableSnapshot(
+                    from: cached.entry,
+                    highestObservedTime: cached.highestObservedTime
+                )
+            {
                 return usable
             }
             throw EntitlementReadError.superseded
@@ -340,6 +442,7 @@ public struct ResilientPaywallService: PaywallService {
             state.accepted = state.sequence
             state.epoch += 1
             state.streamFenced = true
+            state.highestObservedTime = nil
             let removed = store.removeValue(for: .lastKnownEntitlement)
             state.pendingSync = removed ? nil : .clear
             return removed
@@ -368,8 +471,38 @@ public struct ResilientPaywallService: PaywallService {
         /// A restore, ordered by completion. Carries the cache epoch and the
         /// sequence it began at, so a clear or a later stream write outranks it.
         case restore(epoch: UInt64, started: UInt64)
-        /// A base-stream event, ordered by arrival.
-        case stream
+    }
+
+    private func persistStream(
+        _ snapshot: EntitlementSnapshot,
+        openedEpoch: UInt64,
+        awaitedInEpoch: UInt64,
+        awaitedSequence: UInt64
+    ) -> (keepObserving: Bool, verifiedPostClearAwait: Bool) {
+        ordering.state.withLock { state in
+            guard !Task.isCancelled else { return (false, false) }
+            guard !state.streamFenced, awaitedInEpoch == state.epoch else {
+                return (true, false)
+            }
+            var verifiedPostClear = false
+            if openedEpoch < state.epoch {
+                if state.unfenceEpoch == state.epoch, awaitedSequence >= state.unfenceSequence {
+                    return (true, false)
+                }
+                verifiedPostClear = true
+            }
+            guard snapshot.source == .live else { return (true, verifiedPostClear) }
+            state.sequence += 1
+            state.accepted = state.sequence
+            state.lastStreamWrite = state.sequence
+            let currentTime = now()
+            let highWater = state.highestObservedTime.map { max($0, currentTime) } ?? currentTime
+            state.highestObservedTime = highWater
+            let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: highWater)
+            let stored = store.setValue(cached, for: .lastKnownEntitlement)
+            state.pendingSync = stored ? nil : .write(cached)
+            return (true, verifiedPostClear)
+        }
     }
 
     /// Reads carry their start sequence; only accepted live results advance
@@ -385,28 +518,27 @@ public struct ResilientPaywallService: PaywallService {
                 guard generation >= state.accepted else { return false }
             case .restore(let epoch, let started):
                 guard epoch == state.epoch, state.lastStreamWrite < started else { return false }
-            case .stream:
-                break
             }
             // Forward cached values without granting them new authority or
             // renewing their original freshness window in nested decorators.
             guard snapshot.source == .live else { return true }
+            let wasFenced = state.streamFenced
             switch writer {
             case .read(let generation):
                 state.accepted = generation
             case .restore:
                 state.sequence += 1
                 state.accepted = state.sequence
-            case .stream:
-                // Forward, but don't write or supersede: after a clear this
-                // event may still be the previous account's.
-                guard !state.streamFenced else { return true }
-                state.sequence += 1
-                state.accepted = state.sequence
-                state.lastStreamWrite = state.sequence
             }
-            state.streamFenced = false
-            let cached = CachedEntitlement(snapshot, cachedAt: now())
+            if wasFenced {
+                state.streamFenced = false
+                state.unfenceEpoch = state.epoch
+                state.unfenceSequence = state.accepted
+            }
+            let currentTime = now()
+            let highWater = state.highestObservedTime.map { max($0, currentTime) } ?? currentTime
+            state.highestObservedTime = highWater
+            let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: highWater)
             let stored = store.setValue(cached, for: .lastKnownEntitlement)
             state.pendingSync = stored ? nil : .write(cached)
             return true
@@ -416,8 +548,9 @@ public struct ResilientPaywallService: PaywallService {
     /// Reads the persisted last-known-good, or `nil` when nothing is cached,
     /// reconciling any deferred Keychain clear or write from a prior locked
     /// attempt first so stale data never leaks across lock boundaries.
-    private func readCache() -> CachedEntitlement? {
+    private func readCache() -> (entry: CachedEntitlement, highestObservedTime: Date?)? {
         ordering.state.withLock { state in
+            let currentTime = now()
             switch state.pendingSync {
             case .clear:
                 if store.removeValue(for: .lastKnownEntitlement) {
@@ -425,14 +558,36 @@ public struct ResilientPaywallService: PaywallService {
                 }
                 return nil
             case .write(let pending):
+                state.highestObservedTime =
+                    [state.highestObservedTime, pending.lastSeenAt, pending.cachedAt]
+                    .compactMap { $0 }
+                    .max()
                 if store.setValue(pending, for: .lastKnownEntitlement) {
                     state.pendingSync = nil
                 }
-                return pending
+                return (pending, state.highestObservedTime)
             case nil:
                 switch store.lookup(.lastKnownEntitlement) {
                 case .found(let cached):
-                    return cached
+                    let persistedHighWater = max(cached.cachedAt, cached.lastSeenAt ?? cached.cachedAt)
+                    state.highestObservedTime =
+                        [state.highestObservedTime, persistedHighWater]
+                        .compactMap { $0 }
+                        .max()
+                    let skewTolerance = min(60, maxCacheAgeInterval)
+                    let writeThrottle = min(30, max(1, skewTolerance / 2))
+                    if currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle {
+                        var updated = cached
+                        updated.lastSeenAt = currentTime
+                        if store.setValue(updated, for: .lastKnownEntitlement) {
+                            state.highestObservedTime = max(
+                                state.highestObservedTime ?? currentTime,
+                                currentTime
+                            )
+                            return (updated, state.highestObservedTime)
+                        }
+                    }
+                    return (cached, state.highestObservedTime)
                 case .undecodable:
                     _ = store.removeValue(for: .lastKnownEntitlement)
                     return nil
@@ -443,57 +598,17 @@ public struct ResilientPaywallService: PaywallService {
         }
     }
 
-    /// Applies the staleness policy. Fresh cache: full snapshot, with any
-    /// cached `.active` trial transitioned to `.expired` once `now()` passes
-    /// its deadline (or rolls back past its start beyond the skew tolerance).
-    /// Stale cache with a permanent license: license kept, `isPro` and `trial`
-    /// dropped. Stale non-permanent cache: `nil` (treated as a cache miss). A
-    /// small backward clock-skew tolerance (`min(60, maxCacheAge)`)
-    /// accommodates minor NTP adjustments without letting a rolled-back clock
-    /// keep a subscription or trial cache fresh indefinitely.
     private func usableSnapshot(
         from cached: CachedEntitlement,
+        highestObservedTime: Date?,
         source: EntitlementSnapshot.Source = .cache
     ) -> EntitlementSnapshot? {
-        let currentTime = now()
-        let age = currentTime.timeIntervalSince(cached.cachedAt)
-        let skewTolerance = min(60, maxCacheAgeInterval)
-        if age >= -skewTolerance, age <= maxCacheAgeInterval {
-            let isPro: Bool
-            let isInBillingGracePeriod: Bool
-            let resolvedTrial: TrialStatus
-            switch cached.trial {
-            case .active(let startedAt, let expiresAt):
-                if currentTime >= expiresAt
-                    || currentTime < startedAt.addingTimeInterval(-skewTolerance)
-                {
-                    resolvedTrial = .expired(endedAt: expiresAt)
-                    // A native introductory free trial carries `isPro = true` while
-                    // active; once expired offline without a permanent license, it
-                    // must not stay `isPro == true`.
-                    isPro = cached.hasPermanentLicense ? cached.isPro : false
-                    isInBillingGracePeriod =
-                        cached.hasPermanentLicense ? cached.isInBillingGracePeriod : false
-                } else {
-                    resolvedTrial = .active(startedAt: startedAt, expiresAt: expiresAt)
-                    isPro = cached.isPro
-                    isInBillingGracePeriod = cached.isInBillingGracePeriod
-                }
-            case .none, .expired:
-                resolvedTrial = cached.trial
-                isPro = cached.isPro
-                isInBillingGracePeriod = cached.isInBillingGracePeriod
-            }
-            return EntitlementSnapshot(
-                isPro: isPro,
-                hasPermanentLicense: cached.hasPermanentLicense,
-                isInBillingGracePeriod: isInBillingGracePeriod,
-                trial: resolvedTrial,
-                source: source
-            )
-        }
-        guard cached.hasPermanentLicense else { return nil }
-        return EntitlementSnapshot(isPro: false, hasPermanentLicense: true, source: source)
+        cached.usableSnapshot(
+            maxCacheAgeInterval: maxCacheAgeInterval,
+            currentTime: now(),
+            highestObservedTime: highestObservedTime,
+            source: source
+        )
     }
 
     // MARK: - Retry
@@ -528,9 +643,14 @@ private final class EntitlementCacheOrdering: Sendable {
         /// Set by `clearCache()`; stream events don't write until a read or
         /// restore begun after the clear has.
         var streamFenced = false
+        /// Epoch and sequence at which the cache stream gate was last unfenced.
+        var unfenceEpoch: UInt64 = 0
+        var unfenceSequence: UInt64 = 0
         /// Sequence of the last stream event written; a restore begun before
         /// it no longer writes its own snapshot.
         var lastStreamWrite: UInt64 = 0
+        /// Highest timestamp observed for the current cached entry in memory.
+        var highestObservedTime: Date?
         /// Keychain mutation deferred when the store returned `false` (e.g.
         /// while locked before first unlock), reconciled on the next read.
         var pendingSync: PendingCacheSync?

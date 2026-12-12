@@ -46,7 +46,7 @@ public struct EntitlementSnapshot: Sendable, Equatable, Hashable {
         trial: TrialStatus = .none,
         source: Source = .live
     ) {
-        self.isPro = isPro
+        self.isPro = isPro || isInBillingGracePeriod
         self.hasPermanentLicense = hasPermanentLicense
         self.isInBillingGracePeriod = isInBillingGracePeriod
         self.trial = trial
