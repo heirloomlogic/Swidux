@@ -13,7 +13,7 @@ private let logger = Logger(subsystem: "swidux", category: "killswitch")
 
 /// The result of evaluating the current app version against a killswitch
 /// configuration. Fail-open: unparseable data yields `.allowed`.
-public enum KillswitchVerdict: Sendable, Equatable {
+public enum KillswitchVerdict: Sendable, Equatable, Hashable {
     case unknown
     case allowed
     case blocked(title: String?, message: String?, updateURL: URL?)

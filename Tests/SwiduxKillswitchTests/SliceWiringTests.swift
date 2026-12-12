@@ -32,8 +32,8 @@ struct KillswitchSliceWiringTests {
                     message: "This version is no longer supported.",
                     updateURL: URL(string: "https://example.com")
                 ),
-                lastFetch: Date(timeIntervalSince1970: 1_000),
-                fetchError: "timeout",
+                lastFetchedAt: Date(timeIntervalSince1970: 1_000),
+                lastFetchError: "timeout",
                 isFetching: true
             ),
             unrelated: 7
@@ -48,8 +48,8 @@ struct KillswitchSliceWiringTests {
 
         #expect(observer.unrelated == 7)
         #expect(observer.killswitch.verdict == original.killswitch.verdict)
-        #expect(observer.killswitch.lastFetch == original.killswitch.lastFetch)
-        #expect(observer.killswitch.fetchError == "timeout")
+        #expect(observer.killswitch.lastFetchedAt == original.killswitch.lastFetchedAt)
+        #expect(observer.killswitch.lastFetchError == "timeout")
         #expect(observer.killswitch.isFetching == true)
         #expect(observer.killswitch.isBlocked == true)
     }
@@ -75,11 +75,11 @@ struct KillswitchSliceWiringTests {
 
         var next = original
         next.killswitch.verdict = .allowed
-        next.killswitch.fetchError = nil
+        next.killswitch.lastFetchError = nil
         KillswitchSliceRoot.apply(next, to: observer)
 
         #expect(observer.killswitch.verdict == .allowed)
-        #expect(observer.killswitch.fetchError == nil)
+        #expect(observer.killswitch.lastFetchError == nil)
         #expect(observer.killswitch.isBlocked == false)
     }
 }

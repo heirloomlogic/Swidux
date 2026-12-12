@@ -17,6 +17,7 @@ struct FeatureFlagsActionTests {
     func allCases() {
         let cases: [FeatureFlagsAction] = [
             .refresh,
+            .forceRefresh,
             .refreshSucceeded(.empty, fetchedAt: Date(timeIntervalSince1970: 0)),
             .refreshFailed("oops"),
             .setLocalOverride(key: "k", value: .bool(true)),
@@ -25,7 +26,8 @@ struct FeatureFlagsActionTests {
             .recordExposure(of: BoolFlag("k")),
         ]
         #expect(FeatureFlagsAction.refresh == FeatureFlagsAction.refresh)
-        #expect(cases.count == 7)
+        #expect(FeatureFlagsAction.refresh != .forceRefresh)
+        #expect(cases.count == 8)
     }
 
     @Test("exposures are equal exactly when they name the same key, flag type, and bucketing ID")

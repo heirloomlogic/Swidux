@@ -8,7 +8,7 @@
 import Foundation
 
 /// A parsed semantic version conforming to the SemVer 2.0.0 spec.
-public struct SemanticVersion: Sendable, Hashable, Comparable {
+public struct SemanticVersion: Sendable, Hashable, Comparable, CustomStringConvertible {
     /// Major version number.
     public let major: Int
     /// Minor version number.
@@ -18,13 +18,37 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
     /// Prerelease identifiers; empty for stable releases.
     public let prerelease: [PrereleaseIdentifier]
 
+    /// Canonical SemVer string representation (for example `"1.2.3"` or
+    /// `"1.2.3-beta.1"`).
+    public var description: String {
+        let core = "\(major).\(minor).\(patch)"
+        guard !prerelease.isEmpty else { return core }
+        return "\(core)-\(prerelease.map(\.description).joined(separator: "."))"
+    }
+
     /// Creates a version from its components.
+    ///
+    /// - Parameters:
+    ///   - major: Non-negative major version component.
+    ///   - minor: Non-negative minor version component.
+    ///   - patch: Non-negative patch version component.
+    ///   - prerelease: Optional prerelease identifiers; numeric identifiers must
+    ///     be non-negative.
     public init(
         major: Int,
         minor: Int,
         patch: Int,
         prerelease: [PrereleaseIdentifier] = []
     ) {
+        precondition(
+            major >= 0 && minor >= 0 && patch >= 0,
+            "SemanticVersion components must be non-negative"
+        )
+        for identifier in prerelease {
+            if case .numeric(let value) = identifier {
+                precondition(value >= 0, "SemanticVersion numeric prerelease identifier must be non-negative")
+            }
+        }
         self.major = major
         self.minor = minor
         self.patch = patch
@@ -39,10 +63,11 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
     }
 
     /// Leniently parses a locally-sourced version such as
-    /// `CFBundleShortVersionString`, which Apple permits to have one to three
-    /// components: missing components are padded with zero, so `"2"` parses
-    /// as `2.0.0` and `"2.1"` as `2.1.0`. Prerelease and build metadata are
-    /// handled as in the strict parser.
+    /// `CFBundleShortVersionString`, which Apple permits to have one to four
+    /// numeric components: missing components are padded with zero (`"2"` as
+    /// `2.0.0`, `"2.1"` as `2.1.0`), and a valid 4-component version truncates
+    /// its fourth build component (`"2.1.0.4"` as `2.1.0`). Prerelease and build
+    /// metadata are handled as in the strict parser.
     ///
     /// Use the strict ``init(_:)`` for server-authored config versions, which
     /// should be exact.
@@ -72,8 +97,14 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
         // Parse major.minor.patch — omitting trailing dots is not tolerated,
         // so "1." stays malformed even in tolerant mode.
         var parts = coreString.split(separator: ".", omittingEmptySubsequences: false)
-        if padPartialCore, (1...2).contains(parts.count) {
-            parts.append(contentsOf: repeatElement("0", count: 3 - parts.count))
+        if padPartialCore {
+            if (1...2).contains(parts.count) {
+                parts.append(contentsOf: repeatElement("0", count: 3 - parts.count))
+            } else if parts.count == 4,
+                Self.parseCoreComponent(parts[3], allowLeadingZeros: true) != nil
+            {
+                parts = Array(parts.prefix(3))
+            }
         }
         guard parts.count == 3,
             let major = Self.parseCoreComponent(parts[0], allowLeadingZeros: padPartialCore),
@@ -172,9 +203,17 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
     }
 
     /// A single prerelease identifier, either numeric or alphanumeric.
-    public enum PrereleaseIdentifier: Sendable, Hashable, Comparable {
+    public enum PrereleaseIdentifier: Sendable, Hashable, Comparable, CustomStringConvertible {
         case numeric(Int)
         case alphanumeric(String)
+
+        /// String form of this prerelease identifier.
+        public var description: String {
+            switch self {
+            case .numeric(let value): String(value)
+            case .alphanumeric(let value): value
+            }
+        }
 
         /// Numeric identifiers sort before alphanumeric; within a kind, natural ordering.
         public static func < (lhs: PrereleaseIdentifier, rhs: PrereleaseIdentifier) -> Bool {

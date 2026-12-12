@@ -8,11 +8,14 @@
 import Foundation
 
 /// A half-open range `[lowerBound, upperBound)` of semantic versions.
-public struct VersionRange: Sendable, Hashable {
+public struct VersionRange: Sendable, Hashable, CustomStringConvertible {
     /// Inclusive lower bound.
     public let lowerBound: SemanticVersion
     /// Exclusive upper bound.
     public let upperBound: SemanticVersion
+
+    /// Half-open notation `"a.b.c..<x.y.z"`.
+    public var description: String { "\(lowerBound)..<\(upperBound)" }
 
     /// Creates a range. Fails if `lowerBound >= upperBound`.
     public init?(lowerBound: SemanticVersion, upperBound: SemanticVersion) {

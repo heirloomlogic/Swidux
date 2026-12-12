@@ -11,10 +11,12 @@ import Testing
 struct FlagKeyTests {
     enum Variant: String { case control, treatment }
 
-    @Test("BoolFlag exposes its key")
+    @Test("BoolFlag exposes its key and defaultValue")
     func boolFlagKey() {
         let flag = BoolFlag("new_onboarding")
         #expect(flag.key == "new_onboarding")
+        #expect(flag.defaultValue == false)
+        #expect(BoolFlag("opt_out_beta", default: true).defaultValue == true)
     }
 
     @Test("VariantFlag exposes its key and default")

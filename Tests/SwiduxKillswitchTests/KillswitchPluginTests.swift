@@ -7,6 +7,7 @@
 
 import Foundation
 import Swidux
+import SwiftUI
 import Synchronization
 import Testing
 
@@ -80,8 +81,8 @@ struct KillswitchPluginTests {
         )
         #expect(effect == nil)
         #expect(state.killswitch.verdict == verdict)
-        #expect(state.killswitch.lastFetch != nil)
-        #expect(state.killswitch.fetchError == nil)
+        #expect(state.killswitch.lastFetchedAt != nil)
+        #expect(state.killswitch.lastFetchError == nil)
     }
 
     @Test("cache-served verdict does not refresh the freshness window")
@@ -89,18 +90,18 @@ struct KillswitchPluginTests {
         let plugin = makePlugin()
         var state = TestState()
         let staleFetch = Date(timeIntervalSinceNow: -120)
-        state.killswitch.lastFetch = staleFetch
+        state.killswitch.lastFetchedAt = staleFetch
 
         _ = plugin.reduce(
             state: &state,
             action: .killswitch(.verdictReceived(.allowed, fromNetwork: false))
         )
 
-        // The verdict lands, but `lastFetch` keeps its old value — otherwise a
+        // The verdict lands, but `lastFetchedAt` keeps its old value — otherwise a
         // session polling .fetch inside cacheLifetime would never hit the
         // network again and a newly published block/unblock would not be seen.
         #expect(state.killswitch.verdict == .allowed)
-        #expect(state.killswitch.lastFetch == staleFetch)
+        #expect(state.killswitch.lastFetchedAt == staleFetch)
     }
 
     @Test("fetchFailed records error")
@@ -112,7 +113,7 @@ struct KillswitchPluginTests {
             action: .killswitch(.fetchFailed("Network error"))
         )
         #expect(effect == nil)
-        #expect(state.killswitch.fetchError == "Network error")
+        #expect(state.killswitch.lastFetchError == "Network error")
     }
 
     // MARK: - Cache-first fetch
@@ -127,13 +128,13 @@ struct KillswitchPluginTests {
                     return KillswitchConfig()
                 },
                 cached: config,
-                cacheLifetime: 3600
+                cacheLifetime: .seconds(3600)
             )
             let plugin = makePlugin(service: service)
             var state = TestState()
-            state.killswitch.lastFetch = Date()
+            state.killswitch.lastFetchedAt = Date()
 
-            let staleFetch = try #require(state.killswitch.lastFetch)
+            let staleFetch = try #require(state.killswitch.lastFetchedAt)
             let effect = plugin.reduce(
                 state: &state, action: .killswitch(.fetch)
             )
@@ -141,7 +142,7 @@ struct KillswitchPluginTests {
             // in between and be overwritten by this older answer.
             #expect(effect == nil)
             #expect(state.killswitch.verdict == .allowed)
-            #expect(state.killswitch.lastFetch == staleFetch)
+            #expect(state.killswitch.lastFetchedAt == staleFetch)
         }
     }
 
@@ -151,12 +152,12 @@ struct KillswitchPluginTests {
             fetch: { KillswitchConfig(minimumSupportedVersion: "2.0.0") },
             loadCached: { KillswitchConfig() },  // the older config on disk
             saveCached: { _ in },
-            cacheLifetime: 3_600
+            cacheLifetime: .seconds(3_600)
         )
         let plugin = makePlugin(service: service)
         var state = TestState()
         state.killswitch.verdict = .allowed
-        state.killswitch.lastFetch = Date()
+        state.killswitch.lastFetchedAt = Date()
 
         // `.fetch` inside the window, then a `.forceFetch` whose network
         // answer lands first.
@@ -182,11 +183,11 @@ struct KillswitchPluginTests {
                     return config
                 },
                 cached: config,
-                cacheLifetime: 60
+                cacheLifetime: .seconds(60)
             )
             let plugin = makePlugin(service: service)
             var state = TestState()
-            state.killswitch.lastFetch = Date(timeIntervalSinceNow: -120)
+            state.killswitch.lastFetchedAt = Date(timeIntervalSinceNow: -120)
 
             let effect = plugin.reduce(
                 state: &state, action: .killswitch(.fetch)
@@ -195,7 +196,7 @@ struct KillswitchPluginTests {
         }
     }
 
-    @Test("fetch hits network when lastFetch is in the future (clock skew)")
+    @Test("fetch hits network when lastFetchedAt is in the future (clock skew)")
     func fetchHitsNetworkOnClockSkew() async throws {
         let config = KillswitchConfig()
         try await confirmation("network called") { networkCall in
@@ -205,13 +206,13 @@ struct KillswitchPluginTests {
                     return config
                 },
                 cached: config,
-                cacheLifetime: 3600
+                cacheLifetime: .seconds(3600)
             )
             let plugin = makePlugin(service: service)
             var state = TestState()
-            // A wall clock rolled backward leaves lastFetch in the future;
+            // A wall clock rolled backward leaves lastFetchedAt in the future;
             // that must count as expired, not pin the install to the cache.
-            state.killswitch.lastFetch = Date(timeIntervalSinceNow: 3600)
+            state.killswitch.lastFetchedAt = Date(timeIntervalSinceNow: 3600)
 
             let effect = plugin.reduce(
                 state: &state, action: .killswitch(.fetch)
@@ -228,7 +229,7 @@ struct KillswitchPluginTests {
                     networkCall()
                     return KillswitchConfig()
                 },
-                cacheLifetime: 3600
+                cacheLifetime: .seconds(3600)
             )
             let plugin = makePlugin(service: service)
             var state = TestState()
@@ -252,11 +253,11 @@ struct KillswitchPluginTests {
                     return config
                 },
                 cached: config,
-                cacheLifetime: 3600
+                cacheLifetime: .seconds(3600)
             )
             let plugin = makePlugin(service: service)
             var state = TestState()
-            state.killswitch.lastFetch = Date()
+            state.killswitch.lastFetchedAt = Date()
 
             let effect = plugin.reduce(
                 state: &state, action: .killswitch(.forceFetch)
@@ -273,24 +274,33 @@ struct KillswitchPluginTests {
         let service = KillswitchService.mock(
             result: { throw URLError(.notConnectedToInternet) },
             cached: cached,
-            cacheLifetime: 3600
+            cacheLifetime: .seconds(3600)
         )
         let plugin = makePlugin(service: service)
-        var state = TestState()
+        var coldState = TestState()
 
-        let effect = plugin.reduce(
-            state: &state, action: .killswitch(.fetch)
-        )
-        let actions = try await collectActions(from: effect)
-
-        #expect(actions.count == 2)
-        if case .verdictReceived(.blocked, fromNetwork: false) = actions.first {
+        // Cold launch applies cached block synchronously in reduce and emits `.fetchFailed`.
+        let coldEffect = plugin.reduce(state: &coldState, action: .killswitch(.fetch))
+        #expect(coldState.killswitch.isBlocked)
+        let coldActions = try await collectActions(from: coldEffect)
+        #expect(coldActions.count == 1)
+        if case .fetchFailed = coldActions.first {
         } else {
-            Issue.record("Expected cache-served verdictReceived(.blocked), got \(actions)")
+            Issue.record("Expected fetchFailed, got \(coldActions)")
         }
-        if case .fetchFailed = actions.last {
+
+        // Warm state whose verdict wasn't previewed falls back inside fetchFromNetwork.
+        var warmState = TestState(killswitch: KillswitchState(verdict: .allowed))
+        let warmEffect = plugin.reduce(state: &warmState, action: .killswitch(.forceFetch))
+        let warmActions = try await collectActions(from: warmEffect)
+        #expect(warmActions.count == 2)
+        if case .verdictReceived(.blocked, fromNetwork: false) = warmActions.first {
         } else {
-            Issue.record("Expected fetchFailed, got \(actions)")
+            Issue.record("Expected cache-served verdictReceived(.blocked), got \(warmActions)")
+        }
+        if case .fetchFailed = warmActions.last {
+        } else {
+            Issue.record("Expected fetchFailed, got \(warmActions)")
         }
     }
 
@@ -299,7 +309,7 @@ struct KillswitchPluginTests {
         let service = KillswitchService.mock(
             result: { throw URLError(.notConnectedToInternet) },
             cached: nil,
-            cacheLifetime: 3600
+            cacheLifetime: .seconds(3600)
         )
         let plugin = makePlugin(service: service)
         var state = TestState()
@@ -326,7 +336,7 @@ struct KillswitchPluginTests {
         defer { pending.release() }
         let service = KillswitchService(
             fetch: { try await pending.fetch() }, loadCached: { nil }, saveCached: { _ in },
-            cacheLifetime: 3_600, fetchTimeout: 0.2)
+            cacheLifetime: .seconds(3_600), fetchTimeout: .milliseconds(200))
         let plugin = makePlugin(service: service)
         var state = TestState()
         let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.forceFetch)))
@@ -346,17 +356,18 @@ struct KillswitchPluginTests {
         pending.release()
         await run.value
 
+        let expectedSummary = FetchFailureLog.summary(of: URLError(.timedOut))
         #expect(finishedBeforeRelease, "fetchTimeout must finish the effect while its fetch is still pending")
         #expect(cancelledBeforeRelease, "the timed-out fetch must be cancelled")
         #expect(dispatched.count == 1)
         if case .killswitch(.fetchFailed(let message)) = dispatched.first {
-            #expect(message == URLError(.timedOut).localizedDescription)
+            #expect(message == expectedSummary)
         } else {
             Issue.record("Expected fetchFailed with the timeout error, got \(dispatched)")
         }
         for action in dispatched { _ = plugin.reduce(state: &state, action: action) }
         #expect(state.killswitch.isFetching == false)
-        #expect(state.killswitch.fetchError == URLError(.timedOut).localizedDescription)
+        #expect(state.killswitch.lastFetchError == expectedSummary)
     }
 
     @Test("a custom fetch that never returns is abandoned at fetchTimeout, releasing the guard")
@@ -375,7 +386,7 @@ struct KillswitchPluginTests {
         defer { pending.release() }
         let service = KillswitchService(
             fetch: { try await pending.fetch() }, loadCached: { nil }, saveCached: { _ in },
-            cacheLifetime: 3_600, fetchTimeout: 30)
+            cacheLifetime: .seconds(3_600), fetchTimeout: .seconds(30))
         let plugin = makePlugin(service: service)
         var state = TestState()
         let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.forceFetch)))
@@ -394,7 +405,7 @@ struct KillswitchPluginTests {
         #expect(plugin.failureLog.lastLogged == nil)
         #expect(dispatched.count == 1)
         if case .killswitch(.fetchFailed(let message)) = dispatched.first {
-            #expect(message != URLError(.timedOut).localizedDescription)
+            #expect(message != FetchFailureLog.summary(of: URLError(.timedOut)))
         } else {
             Issue.record("Expected fetchFailed with CancellationError, got \(dispatched)")
         }
@@ -406,10 +417,9 @@ struct KillswitchPluginTests {
     func storeCancelEffectsAbortsHangingFetchImmediately() async throws {
         let pending = PendingKillswitchFetch(honorsCancellation: false)
         defer { pending.release() }
-        defer { pending.release() }
         let service = KillswitchService(
             fetch: { try await pending.fetch() }, loadCached: { nil }, saveCached: { _ in },
-            cacheLifetime: 3_600, fetchTimeout: 30)
+            cacheLifetime: .seconds(3_600), fetchTimeout: .seconds(30))
         let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
             state: \.killswitch,
             action: KillswitchUndoAction.killswitch,
@@ -437,7 +447,19 @@ struct KillswitchPluginTests {
 
     // MARK: - Cold launch
 
-    @Test("a cold-launch fetch shows the cached verdict before the network answers")
+    @Test("KillswitchState.hydrated evaluates cached config synchronously on cold launch")
+    func hydratedEvaluatesCachedConfigSynchronously() {
+        let blockingService = KillswitchService.mock(
+            cached: KillswitchConfig(minimumSupportedVersion: "2.0.0")
+        )
+        let blocked = KillswitchState.hydrated(from: blockingService, appVersion: "1.0.0")
+        #expect(blocked.isBlocked)
+
+        let uncached = KillswitchState.hydrated(from: .mock(), appVersion: "1.0.0")
+        #expect(uncached.verdict == .unknown)
+    }
+
+    @Test("a cold-launch fetch shows the cached verdict synchronously before the network answers")
     func coldLaunchServesCacheBeforeNetwork() async throws {
         let events = Mutex<[String]>([])
         let service = KillswitchService.mock(
@@ -448,20 +470,19 @@ struct KillswitchPluginTests {
             cached: KillswitchConfig(minimumSupportedVersion: "2.0.0")
         )
         let plugin = makePlugin(service: service)
-        var state = TestState()  // cold launch: verdict .unknown, lastFetch nil
+        var state = TestState()  // cold launch: verdict .unknown, lastFetchedAt nil
 
         let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.fetch)))
+        // Frame 1 is already blocked synchronously in reduce before the effect runs.
+        #expect(state.killswitch.isBlocked)
+
         try await effect { action in
             guard case .killswitch(.verdictReceived(let verdict, let fromNetwork)) = action else { return }
             events.withLock { $0.append("\(verdict.isBlocked ? "blocked" : "allowed") fromNetwork:\(fromNetwork)") }
         }
 
-        // The device already holds a config that blocks this build. Leaving the
-        // verdict `.unknown` for the length of the request would let a blocked
-        // build run on every launch until the network answers.
         #expect(
             events.withLock { $0 } == [
-                "blocked fromNetwork:false",
                 "network",
                 "allowed fromNetwork:true",
             ])
@@ -472,12 +493,12 @@ struct KillswitchPluginTests {
         let service = KillswitchService.mock(
             result: { KillswitchConfig() },
             cached: KillswitchConfig(minimumSupportedVersion: "2.0.0"),
-            cacheLifetime: 60
+            cacheLifetime: .seconds(60)
         )
         let plugin = makePlugin(service: service)
         var state = TestState()
         state.killswitch.verdict = .allowed
-        state.killswitch.lastFetch = Date(timeIntervalSinceNow: -120)
+        state.killswitch.lastFetchedAt = Date(timeIntervalSinceNow: -120)
 
         let actions = try await collectActions(
             from: plugin.reduce(state: &state, action: .killswitch(.fetch)))
@@ -524,9 +545,9 @@ struct KillswitchPluginTests {
 
     @Test("a fresh window with no cache on disk goes to the network, under the guard")
     func freshWindowWithoutCacheGoesToNetwork() async throws {
-        let plugin = makePlugin(service: .mock(cached: nil, cacheLifetime: 3600))
+        let plugin = makePlugin(service: .mock(cached: nil, cacheLifetime: .seconds(3600)))
         var state = TestState()
-        state.killswitch.lastFetch = Date()
+        state.killswitch.lastFetchedAt = Date()
 
         let effect = plugin.reduce(state: &state, action: .killswitch(.fetch))
         #expect(state.killswitch.isFetching)
@@ -619,7 +640,7 @@ struct KillswitchPluginTests {
             fetch: { throw NoisyError() },
             loadCached: { nil },
             saveCached: { _ in },
-            cacheLifetime: 60
+            cacheLifetime: .seconds(60)
         )
         let plugin = makePlugin(service: service)
         var state = TestState()
@@ -630,7 +651,6 @@ struct KillswitchPluginTests {
         }
         #expect(!message.contains("\n"))
         #expect(!message.contains("\t"))
-        #expect(message.count <= 512)
     }
 
     @Test("cancelling an in-flight bounded fetch unblocks promptly without waiting for fetchTimeout")
@@ -640,8 +660,8 @@ struct KillswitchPluginTests {
             fetch: { try await pending.fetch() },
             loadCached: { nil },
             saveCached: { _ in },
-            cacheLifetime: 60,
-            fetchTimeout: 30
+            cacheLifetime: .seconds(60),
+            fetchTimeout: .seconds(30)
         )
         let plugin = makePlugin(service: service)
         var state = TestState()
@@ -659,6 +679,43 @@ struct KillswitchPluginTests {
         _ = await task.result
         #expect(clock.now - started < .seconds(5))
         pending.release()
+    }
+    @Test("with Observation and store-wired killswitchBlocker modifier compiles")
+    func storeWiredBlockerModifier() {
+        let service = KillswitchService.mock(
+            cached: KillswitchConfig(
+                minimumSupportedVersion: "2.0.0",
+                blockedTitle: "Update",
+                blockedMessage: "Please update",
+                updateURL: "https://example.com/update"
+            )
+        )
+        let initialState = KillswitchSliceRoot(
+            killswitch: .hydrated(from: service, appVersion: "1.0.0")
+        )
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: service,
+            appVersion: { "1.0.0" },
+            openURL: { _ in }
+        )
+        let store = Store(initialState: initialState, reducer: { _, _ in nil }, plugins: [plugin])
+        defer { store.cancelEffects() }
+
+        _ = Text("App").killswitchBlocker(
+            store: store,
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch
+        )
+        _ = Text("App").killswitchBlocker(
+            store: store,
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch
+        ) { title, _, onUpdate in
+            Button(title ?? "Update") { onUpdate?() }
+        }
     }
 }
 

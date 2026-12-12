@@ -5,6 +5,17 @@
 
 import Foundation
 
+/// A scalar Swift type supported by ``ValueFlag`` and ``FlagValue``.
+///
+/// Conforming types shipped by `SwiduxFeatureFlags` are `Bool`, `Int`,
+/// `Double`, and `String`.
+public protocol FlagScalar: Sendable, Hashable {}
+
+extension Bool: FlagScalar {}
+extension Int: FlagScalar {}
+extension Double: FlagScalar {}
+extension String: FlagScalar {}
+
 /// A typed value for a feature flag — boolean, integer, double, or string.
 ///
 /// Closed enum so the wire format and evaluation paths can never produce a
@@ -73,5 +84,29 @@ public enum FlagValue: Sendable, Hashable, Codable {
     var isFinite: Bool {
         if case .double(let value) = self { return value.isFinite }
         return true
+    }
+
+    /// Wraps a supported scalar flag value into its wire enum representation.
+    package init?<Value: FlagScalar>(scalar value: Value) {
+        switch value {
+        case let v as Bool: self = .bool(v)
+        case let v as Int: self = .int(v)
+        case let v as Double: self = .double(v)
+        case let v as String: self = .string(v)
+        default: return nil
+        }
+    }
+
+    /// Extracts a supported scalar flag value, coercing whole-number `.int`
+    /// values to `Double` when reading as `Double`.
+    package func scalar<Value: FlagScalar>(as type: Value.Type = Value.self) -> Value? {
+        switch (type, self) {
+        case (is Bool.Type, .bool(let v)): return v as? Value
+        case (is Int.Type, .int(let v)): return v as? Value
+        case (is Double.Type, .double(let v)): return v as? Value
+        case (is Double.Type, .int(let v)): return Double(v) as? Value
+        case (is String.Type, .string(let v)): return v as? Value
+        default: return nil
+        }
     }
 }

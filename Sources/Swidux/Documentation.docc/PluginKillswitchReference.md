@@ -20,7 +20,7 @@ The domain plugin. Conforms to `SwiduxPlugin` and is generic over the host app's
 
 ```swift
 @MainActor
-public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
+public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     public typealias State = RootState
     public typealias Action = RootAction
 
@@ -29,34 +29,41 @@ public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
         action toRootAction: @escaping @Sendable (KillswitchAction) -> RootAction,
         extractAction: @escaping @Sendable (RootAction) -> KillswitchAction?,
         service: KillswitchService,
-        appVersion: @escaping @Sendable () -> String,
-        openURL: @escaping @Sendable (URL) async -> Void = { /* UIApplication / NSWorkspace */ }
+        appVersion: @escaping @Sendable () -> String = {
+            Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        },
+        openURL: @escaping @Sendable (URL) async -> Void = { /* app-extension-safe opener */ },
+        now: @escaping @Sendable () -> Date = { Date() }
     )
 }
 ```
 
-The default `openURL` calls `UIApplication.shared.open(_:)` on iOS and `NSWorkspace.shared.open(_:)` on macOS, both hopped to `MainActor`.
-
 ### KillswitchState
 
-The state slice the plugin owns. Default-constructed values match a fresh, never-fetched session.
+The state slice the plugin owns. Default-constructed values match a fresh, never-fetched session; use `KillswitchState.hydrated(from:appVersion:)` to evaluate any cached config synchronously at launch.
 
 ```swift
-public struct KillswitchState: Sendable, Equatable {
-    public var verdict: KillswitchVerdict   // defaults to .unknown
-    public var lastFetch: Date?             // nil until first successful fetch
-    public var fetchError: String?          // localized description of last failure
-    public var isFetching: Bool             // true while a network fetch is in flight
+@Swidux
+public nonisolated struct KillswitchState: Sendable, Equatable {
+    public internal(set) var verdict: KillswitchVerdict   // defaults to .unknown
+    public internal(set) var lastFetchedAt: Date?         // nil until first successful fetch
+    public internal(set) var lastFetchError: String?      // sanitized summary of last failure
+    public internal(set) var isFetching: Bool             // true while a network fetch is in flight
 
     public var isBlocked: Bool              // delegates to verdict.isBlocked
     public var canOpenUpdateURL: Bool       // .blocked AND updateURL is https, itms-apps, or macappstore
 
     public init(
         verdict: KillswitchVerdict = .unknown,
-        lastFetch: Date? = nil,
-        fetchError: String? = nil,
+        lastFetchedAt: Date? = nil,
+        lastFetchError: String? = nil,
         isFetching: Bool = false
     )
+
+    public static func hydrated(
+        from service: KillswitchService,
+        appVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    ) -> KillswitchState
 }
 ```
 
@@ -84,47 +91,49 @@ A closure-based service that fetches and caches the remote config. Substitute th
 
 ```swift
 public struct KillswitchService: Sendable {
-    public var fetch: @Sendable () async throws -> KillswitchConfig
-    public var loadCached: @Sendable () -> KillswitchConfig?
-    public var saveCached: @Sendable (KillswitchConfig) -> Void
-    public let cacheLifetime: TimeInterval
-    public let fetchTimeout: TimeInterval
+    public let fetch: @Sendable () async throws -> KillswitchConfig
+    public let loadCached: @Sendable () -> KillswitchConfig?
+    public let saveCached: @Sendable (KillswitchConfig) -> Void
+    public let cacheLifetime: Duration
+    public let fetchTimeout: Duration
 
     public init(
         fetch: @escaping @Sendable () async throws -> KillswitchConfig,
         loadCached: @escaping @Sendable () -> KillswitchConfig?,
         saveCached: @escaping @Sendable (KillswitchConfig) -> Void,
-        cacheLifetime: TimeInterval,
-        fetchTimeout: TimeInterval = 30
+        cacheLifetime: Duration,
+        fetchTimeout: Duration = .seconds(10)
     )
 
     public static func live(
         endpoint: URL,
-        fetchTimeout: TimeInterval = 10,
-        cacheLifetime: TimeInterval = 3600,
+        fetchTimeout: Duration = .seconds(10),
+        cacheLifetime: Duration = .seconds(3600),
         session: URLSession? = nil
     ) -> KillswitchService
 
     public static func mock(
         result: @escaping @Sendable () async throws -> KillswitchConfig = { KillswitchConfig() },
         cached: KillswitchConfig? = nil,
-        cacheLifetime: TimeInterval = 3600
+        cacheLifetime: Duration = .seconds(3600),
+        fetchTimeout: Duration = .seconds(10)
     ) -> KillswitchService
 }
 ```
 
 When `session` is `nil`, `live(endpoint:)` uses a shared ephemeral `URLSession` configured with persistent cookie/URL-cache/credential storage disabled (never leaving remote-config artifacts in app HTTP caches). It decodes JSON from `endpoint` with `reloadIgnoringLocalCacheData` and persists the result to `swidux-killswitch.json` in a **bundle-scoped subdirectory** of the user's caches directory (kept warm via an in-memory freshness cache alongside the disk store). The stored payload records the endpoint it came from, and a cache written for a different endpoint reads as absent — the cached config produces a verdict with the same authority a fetched one does, so it is scoped and checked rather than trusted. See <doc:SecurityPosture> §5a. `mock(result:cached:)` keeps an in-memory cache and lets a test inject a closure that returns or throws.
 
-`fetchTimeout` is the plugin's own bound on `fetch`, whatever the service does inside it. Only one network fetch runs at a time, so a custom `fetch` that never returned would otherwise hold `isFetching`, and every later `.fetch` and `.forceFetch`, for the session. Past the bound the plugin abandons the call, even one that ignores cancellation, and handles it as a failure (`URLError.timedOut`): cache fallback plus `.fetchFailed`. It defaults to 30 seconds for a custom service; `live` uses its own `fetchTimeout`. A value that isn't finite and positive means no bound.
+`fetchTimeout` is the plugin's own bound on `fetch`, whatever the service does inside it. Only one network fetch runs at a time, so a custom `fetch` that never returned would otherwise hold `isFetching`, and every later `.fetch` and `.forceFetch`, for the session. Past the bound the plugin abandons the call, even one that ignores cancellation, and handles it as a failure (`URLError.timedOut`): cache fallback plus `.fetchFailed`. A non-positive `Duration` sets no bound.
 
 The endpoint must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure) — the killswitch is a remote control channel and must not be tamperable in transit. Non-2xx responses, payloads over 1 MB, and fetches that run past `fetchTimeout` are treated as fetch failures, which fall back to the cache (and ultimately fail open). `fetchTimeout` bounds the whole fetch, headers and body together; it is not just an idle timeout, so a response trickled in a byte at a time still fails on schedule.
 
 ### KillswitchConfig
 
-The decoded shape of the remote JSON. All fields are optional — a config with every field `nil` evaluates to `.allowed`.
+The decoded shape of the remote JSON. `version` defaults to `1` when omitted (and any value other than `1` throws `DecodingError.dataCorrupted`); every rule and copy field is optional — a config with every rule field `nil` evaluates to `.allowed`.
 
 ```swift
-public struct KillswitchConfig: Codable, Sendable, Equatable {
+public struct KillswitchConfig: Codable, Sendable, Equatable, Hashable {
+    public var version: Int
     public var minimumSupportedVersion: String?
     public var blockedVersions: [String]?
     public var blockedRanges: [String]?
@@ -133,6 +142,7 @@ public struct KillswitchConfig: Codable, Sendable, Equatable {
     public var updateURL: String?
 
     public init(
+        version: Int = 1,
         minimumSupportedVersion: String? = nil,
         blockedVersions: [String]? = nil,
         blockedRanges: [String]? = nil,
@@ -169,7 +179,7 @@ public enum KillswitchVerdict: Sendable, Equatable {
 A SemVer 2.0.0 parser used internally to compare versions. Public so you can construct or compare versions directly in tests.
 
 ```swift
-public struct SemanticVersion: Sendable, Hashable, Comparable {
+public struct SemanticVersion: Sendable, Hashable, Comparable, CustomStringConvertible {
     public let major: Int
     public let minor: Int
     public let patch: Int
@@ -183,15 +193,16 @@ public struct SemanticVersion: Sendable, Hashable, Comparable {
     )
 
     public init?(_ string: String)
+    public init?(tolerant string: String)
 
-    public enum PrereleaseIdentifier: Sendable, Hashable, Comparable {
+    public enum PrereleaseIdentifier: Sendable, Hashable, Comparable, CustomStringConvertible {
         case numeric(Int)
         case alphanumeric(String)
     }
 }
 ```
 
-The string initializer accepts `"1.2.3"`, `"1.2.3-beta.1"`, and `"1.2.3-beta.1+build42"`. Build metadata after `+` is parsed and discarded. Malformed input returns `nil`.
+The strict string initializer accepts `"1.2.3"`, `"1.2.3-beta.1"`, and `"1.2.3-beta.1+build42"`. `init?(tolerant:)` additionally pads 1- and 2-component marketing strings (`"2"` -> `2.0.0`, `"2.1"` -> `2.1.0`) and truncates valid 4-component Apple build numbers (`"2.1.0.4"` -> `2.1.0`). Build metadata after `+` is parsed and discarded. Malformed input returns `nil`.
 
 Comparison follows the SemVer 2.0.0 precedence rules: numeric major/minor/patch first, then prerelease (a version with a prerelease tag has lower precedence than the same version without), then prerelease identifiers compared left-to-right with numeric identifiers ordering before alphanumeric.
 
@@ -200,7 +211,7 @@ Comparison follows the SemVer 2.0.0 precedence rules: numeric major/minor/patch 
 A half-open range `[lowerBound, upperBound)` of semantic versions, used to express `blockedRanges` entries.
 
 ```swift
-public struct VersionRange: Sendable, Hashable {
+public struct VersionRange: Sendable, Hashable, CustomStringConvertible {
     public let lowerBound: SemanticVersion
     public let upperBound: SemanticVersion
 
@@ -217,17 +228,17 @@ Both initializers fail and return `nil` if the lower bound is not strictly less 
 
 | Action | Effect on state | Returned effect |
 |---|---|---|
-| `.fetch` | ignored while `isFetching`. If the window is fresh (`0 <= Date() - lastFetch < cacheLifetime`) and `loadCached()` returns a config, sets `verdict` from it and clears `fetchError` right there in the reducer, leaving `lastFetch` alone; otherwise sets `isFetching` | none for a fresh-window cache hit — the verdict is already applied, so no later action can land after, and overwrite, a newer network verdict. Otherwise behaves like `.forceFetch`. `lastFetch` is session state, so every cold launch goes to the network |
-| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` | if `verdict` is still `.unknown` (a cold launch) and a cached config exists, first dispatches its verdict with `fromNetwork: false`, so a build the device already knows is blocked is blocked before the network answers. Then calls `service.fetch()`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On thrown error, falls back to `service.loadCached()` if it wasn't already shown — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` so the UI can surface the error while keeping a usable verdict |
-| `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `fetchError`; sets `lastFetch = Date()` and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window, or a session polling `.fetch` inside `cacheLifetime` would never consult the network again, and the cold-launch preview arrives while the request is still in flight | none |
-| `.fetchFailed(message)` | sets `fetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetch`) | none |
-| `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` whose scheme is `https`, `itms-apps`, or `macappstore`, calls the plugin's `openURL` closure; otherwise no effect (the URL comes from remote config, so arbitrary schemes are never opened) |
+| `.fetch` | ignored while `isFetching`. If the window is fresh (`0 <= now() - lastFetchedAt < cacheLifetime`) and `loadCached()` returns a config, sets `verdict` from it and clears `lastFetchError` right there in the reducer, leaving `lastFetchedAt` alone; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | none for a fresh-window cache hit — the verdict is already applied, so no later action can land after, and overwrite, a newer network verdict. Otherwise behaves like `.forceFetch`. `lastFetchedAt` is session state, so every cold launch goes to the network |
+| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On thrown error, falls back to `service.loadCached()` if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
+| `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `lastFetchError`; sets `lastFetchedAt = now()` and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window | none |
+| `.fetchFailed(message)` | sets `lastFetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetchedAt`) | none |
+| `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` whose scheme is `https`, `itms-apps`, or `macappstore`, calls the plugin's `openURL` closure; otherwise no effect |
 
 The plugin only handles its own actions. Any action that `extractAction` returns `nil` for is ignored — the plugin's `reduce(...)` returns `nil` immediately.
 
-The combination of `.forceFetch`'s cached-fallback behavior and `.fetch`'s cache-freshness gate is the basis for the plugin's offline tolerance: a launch on a flaky network still yields a verdict (cached) and an error indicator (`fetchError`), without leaving the UI stuck on `.unknown`.
+The combination of `.forceFetch`'s cached-fallback behavior and `.fetch`'s cache-freshness gate is the basis for the plugin's offline tolerance: a launch on a flaky network still yields a verdict (cached) and an error indicator (`lastFetchError`), without leaving the UI stuck on `.unknown`.
 
-> Note: `.verdictReceived` is dispatched on every network fetch (and its cold-launch preview or cache fallback), usually with an unchanged verdict; a fresh-window `.fetch` applies its cached verdict without one. Consume verdict transitions by observing `KillswitchState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
+> Note: `.verdictReceived` is dispatched on every network fetch (and its cache fallback), usually with an unchanged verdict; a fresh-window `.fetch` applies its cached verdict without one. Consume verdict transitions by observing `KillswitchState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
 
 ## Verdict evaluation rules
 
@@ -247,7 +258,7 @@ Config-side versions parse strictly: `"2.0"`, `"v2.0.0"`, and `" 2.0.0"` (stray 
 
 The killswitch fails open, so a broken config channel leaves the app usable and shows nothing on screen. These log lines, all under the `swidux` subsystem, are where it shows up instead. None of them changes the verdict.
 
-- **A failed network fetch** logs at error level, `killswitch` category, with a summary of the error. With `KillswitchService.live` the line also names the endpoint, without its query, fragment, or credentials. A non-2xx response names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a fetch succeeds, so a device that stays offline logs the outage once per launch, as long as the error stays the same. A different error, or the same one after a successful fetch, is logged again. A cancelled fetch isn't logged. `fetchError` records every failure either way.
+- **A failed network fetch** logs at error level, `killswitch` category, with a summary of the error. With `KillswitchService.live` the line also names the endpoint, without its query, fragment, or credentials. A non-2xx response names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a fetch succeeds, so a device that stays offline logs the outage once per launch, as long as the error stays the same. A different error, or the same one after a successful fetch, is logged again. A cancelled fetch isn't logged. `lastFetchError` records every failure either way.
 - **A version rule that fails strict parsing** logs at error level on every evaluation. See <doc:PluginKillswitchReference#Verdict-evaluation-rules>.
 - **In debug builds, a top-level key `KillswitchConfig` doesn't declare** logs at warning level, `killswitch` category, on each fetch through `live`. A misspelled `minimumSupportedVerison` decodes as a config with no minimum, and this line is how you find it. Release builds don't log it, because a field added for newer builds is unknown to older ones by design.
 - **In debug builds, a 2xx response carrying `X-Config-Source: default`** logs at warning level, `remoteconfig` category. A config worker can send that header when nothing is stored under the requested key and it serves its fallback instead, which usually means the app ID in the URL is wrong. See <doc:HostingRemoteConfig>.
@@ -271,21 +282,40 @@ Every field is optional. An empty object `{}` is valid and evaluates to `.allowe
 
 ### Schema evolution
 
-`KillswitchConfig` has no `version` field and no `type` discriminator, and its decoding ignores keys it doesn't declare. Debug builds log them on a fetch through `live` (see <doc:PluginKillswitchReference#Diagnostics>); release builds don't. A field added for newer builds therefore never makes an older build reject the document, so feature flags' unknown-type problem (see <doc:PluginFeatureFlagsReference#Schema-evolution>) has no killswitch counterpart.
+`KillswitchConfig` accepts an optional integer `"version"` field (`1` when present or omitted; any other value fails decoding), and its decoding ignores keys it doesn't declare. Debug builds log them on a fetch through `live` (see <doc:PluginKillswitchReference#Diagnostics>); release builds don't. A field added for newer builds therefore never makes an older build reject the document, so feature flags' unknown-type problem (see <doc:PluginFeatureFlagsReference#Schema-evolution>) has no killswitch counterpart.
 
 The risk runs the other way: an older build ignores a field it predates without any error, and older builds are usually the ones an incident needs to block. **Never express a block for old builds with a field those builds don't decode.** Use `minimumSupportedVersion`, `blockedVersions`, or `blockedRanges`, which every release of `SwiduxKillswitch` has decoded.
 
 ## View modifier: `killswitchBlocker`
 
-`SwiduxKillswitch` ships a SwiftUI view modifier that overlays a non-dismissible blocker whenever the verdict is `.blocked` and disables the underlying content while it is. Two overloads:
+`SwiduxKillswitch` ships SwiftUI `killswitchBlocker` view modifiers that overlay a non-dismissible blocker whenever the verdict is `.blocked` and disable the underlying content while it is:
 
 ```swift
 extension View {
-    /// Default blocker — full-screen ultraThinMaterial with title, message,
-    /// and an optional Update button.
+    /// Store-wired default blocker — reads `KillswitchStateObserver.verdict`
+    /// and wires Update taps to `KillswitchAction.openUpdateURL`.
+    public func killswitchBlocker<RootState, RootAction: Sendable>(
+        store: Store<RootState, RootAction>,
+        state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
+        action: @escaping (KillswitchAction) -> RootAction
+    ) -> some View
+
+    /// Store-wired custom blocker.
+    public func killswitchBlocker<RootState, RootAction: Sendable, Blocker: View>(
+        store: Store<RootState, RootAction>,
+        state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
+        action: @escaping (KillswitchAction) -> RootAction,
+        @ViewBuilder blocker: @escaping (
+            _ title: String?,
+            _ message: String?,
+            _ onUpdate: (() -> Void)?
+        ) -> Blocker
+    ) -> some View
+
+    /// Default blocker from an explicit verdict and update handler.
     public func killswitchBlocker(
         verdict: KillswitchVerdict,
-        onUpdate: (() -> Void)? = nil
+        onUpdate: (() -> Void)?
     ) -> some View
 
     /// Custom blocker — receives the title, message, and `hasUpdateURL`

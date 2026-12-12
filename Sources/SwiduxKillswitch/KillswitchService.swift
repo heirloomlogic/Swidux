@@ -18,22 +18,22 @@ private let logger = Logger(subsystem: "swidux", category: "killswitch")
 /// killswitch configuration.
 public struct KillswitchService: Sendable {
     /// Fetches the latest config from the remote endpoint.
-    public var fetch: @Sendable () async throws -> KillswitchConfig
+    public let fetch: @Sendable () async throws -> KillswitchConfig
     /// Loads the last persisted config from local cache, or `nil`.
-    public var loadCached: @Sendable () -> KillswitchConfig?
+    public let loadCached: @Sendable () -> KillswitchConfig?
     /// Persists a config to local cache.
-    public var saveCached: @Sendable (KillswitchConfig) -> Void
-    /// How long a cached config is considered fresh, in seconds.
-    public let cacheLifetime: TimeInterval
-    /// The longest the plugin waits on ``fetch``, in seconds.
+    public let saveCached: @Sendable (KillswitchConfig) -> Void
+    /// How long a cached config is considered fresh.
+    public let cacheLifetime: Duration
+    /// The longest the plugin waits on ``fetch``.
     ///
     /// The plugin runs one network fetch at a time, so a fetch that never
     /// returns would hold every later `.fetch` and `.forceFetch` for the rest
     /// of the session, the incident-response refresh included. Past this
     /// bound the plugin abandons it, even if it ignores cancellation, and
     /// treats it as failed (`URLError.timedOut`), falling back to the cache.
-    /// A value that isn't finite and positive means no bound.
-    public let fetchTimeout: TimeInterval
+    /// A non-positive duration means no bound.
+    public let fetchTimeout: Duration
     /// Where ``fetch`` goes, for the plugin's failure log. Set by ``live(endpoint:fetchTimeout:cacheLifetime:session:)``;
     /// `nil` for a service built from closures, whose destination the plugin can't know.
     var endpoint: URL?
@@ -43,18 +43,17 @@ public struct KillswitchService: Sendable {
     /// - Parameters:
     ///   - fetch: Fetches the latest config.
     ///   - loadCached: Loads the last persisted config, or `nil`. Called
-    ///     synchronously on the main actor for a `.fetch` inside the
-    ///     freshness window, so keep it to a small local read.
+    ///     synchronously on the main actor on hydration and `.fetch`, so keep
+    ///     it to a small local read.
     ///   - saveCached: Persists a config.
-    ///   - cacheLifetime: How long a cached config is considered fresh, in
-    ///     seconds.
-    ///   - fetchTimeout: The longest the plugin waits on `fetch`, in seconds.
+    ///   - cacheLifetime: How long a cached config is considered fresh.
+    ///   - fetchTimeout: The longest the plugin waits on `fetch`.
     public init(
         fetch: @escaping @Sendable () async throws -> KillswitchConfig,
         loadCached: @escaping @Sendable () -> KillswitchConfig?,
         saveCached: @escaping @Sendable (KillswitchConfig) -> Void,
-        cacheLifetime: TimeInterval,
-        fetchTimeout: TimeInterval = 30
+        cacheLifetime: Duration,
+        fetchTimeout: Duration = .seconds(10)
     ) {
         self.fetch = fetch
         self.loadCached = loadCached
@@ -84,8 +83,8 @@ public struct KillswitchService: Sendable {
     /// just the gap between packets. A response trickled in a byte at a time
     /// still fails at `fetchTimeout`, so the plugin reaches its cached verdict
     /// on schedule instead of waiting on a transfer that never ends. A
-    /// `fetchTimeout` that isn't finite and positive (`.infinity`, say) sets
-    /// no deadline, leaving only the session's own timeouts.
+    /// non-positive `fetchTimeout` sets no deadline, leaving only the session's
+    /// own timeouts.
     ///
     /// ## The cache is the other input path
     ///
@@ -107,8 +106,8 @@ public struct KillswitchService: Sendable {
     /// sandboxed — see <doc:/Swidux/SecurityPosture>.
     public static func live(
         endpoint: URL,
-        fetchTimeout: TimeInterval = 10,
-        cacheLifetime: TimeInterval = 3600,
+        fetchTimeout: Duration = .seconds(10),
+        cacheLifetime: Duration = .seconds(3600),
         session: URLSession? = nil
     ) -> KillswitchService {
         precondition(
@@ -123,12 +122,15 @@ public struct KillswitchService: Sendable {
 
         var service = KillswitchService(
             fetch: {
+                let deadline = BoundedResponse.deadline(forTimeout: fetchTimeout.timeInterval)
                 var request = URLRequest(url: endpoint)
-                request.timeoutInterval = fetchTimeout
+                if let deadline {
+                    request.timeoutInterval = deadline.timeInterval
+                }
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 let data = try await BoundedResponse.data(
                     for: request, session: resolvedSession, limit: Self.maxResponseBytes,
-                    deadline: BoundedResponse.deadline(forTimeout: fetchTimeout)
+                    deadline: deadline
                 )
                 let config = try JSONDecoder().decode(KillswitchConfig.self, from: data)
                 #if DEBUG
@@ -257,7 +259,8 @@ public struct KillswitchService: Sendable {
             KillswitchConfig()
         },
         cached: KillswitchConfig? = nil,
-        cacheLifetime: TimeInterval = 3600
+        cacheLifetime: Duration = .seconds(3600),
+        fetchTimeout: Duration = .seconds(10)
     ) -> KillswitchService {
         let cache = MockCache(initial: cached)
 
@@ -265,31 +268,27 @@ public struct KillswitchService: Sendable {
             fetch: result,
             loadCached: { cache.load() },
             saveCached: { config in cache.save(config) },
-            cacheLifetime: cacheLifetime
+            cacheLifetime: cacheLifetime,
+            fetchTimeout: fetchTimeout
         )
     }
 
     // MARK: - MockCache
 
     /// Thread-safe in-memory cache for testing.
-    private final class MockCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: KillswitchConfig?
+    private final class MockCache: Sendable {
+        private let stored: Mutex<KillswitchConfig?>
 
         init(initial: KillswitchConfig?) {
-            self.stored = initial
+            self.stored = Mutex(initial)
         }
 
         func load() -> KillswitchConfig? {
-            lock.lock()
-            defer { lock.unlock() }
-            return stored
+            stored.withLock { $0 }
         }
 
         func save(_ config: KillswitchConfig) {
-            lock.lock()
-            defer { lock.unlock() }
-            stored = config
+            stored.withLock { $0 = config }
         }
     }
 }

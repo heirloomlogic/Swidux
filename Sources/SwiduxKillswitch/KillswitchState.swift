@@ -17,11 +17,11 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
     public static var restoresOnUndo: Bool { false }
 
     /// Latest evaluated verdict; defaults to `.unknown`.
-    public var verdict: KillswitchVerdict = .unknown
+    public internal(set) var verdict: KillswitchVerdict = .unknown
     /// Timestamp of the last successful fetch, or `nil`.
-    public var lastFetch: Date? = nil
+    public internal(set) var lastFetchedAt: Date? = nil
     /// Human-readable description of the last fetch failure, or `nil`.
-    public var fetchError: String? = nil
+    public internal(set) var lastFetchError: String? = nil
     /// `true` while a network fetch is in flight.
     ///
     /// A `.fetch` or `.forceFetch` dispatched meanwhile is dropped, so two
@@ -29,7 +29,7 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
     /// order, with a slow, stale answer overwriting a newer verdict and its
     /// cache. Cleared by the fetch's own outcome:
     /// `.verdictReceived(_, fromNetwork: true)` or `.fetchFailed`.
-    public var isFetching: Bool = false
+    public internal(set) var isFetching: Bool = false
 
     /// `true` when the verdict is `.blocked`.
     public var isBlocked: Bool { verdict.isBlocked }
@@ -43,14 +43,38 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
     /// Creates a killswitch state with default values.
     public init(
         verdict: KillswitchVerdict = .unknown,
-        lastFetch: Date? = nil,
-        fetchError: String? = nil,
+        lastFetchedAt: Date? = nil,
+        lastFetchError: String? = nil,
         isFetching: Bool = false
     ) {
         self.verdict = verdict
-        self.lastFetch = lastFetch
-        self.fetchError = fetchError
+        self.lastFetchedAt = lastFetchedAt
+        self.lastFetchError = lastFetchError
         self.isFetching = isFetching
+    }
+
+    /// Hydrates an initial killswitch state by synchronously evaluating any
+    /// cached configuration held by `service` against `appVersion`.
+    ///
+    /// Because cached blocks take effect immediately on launch (before the first
+    /// network fetch finishes), blocked builds never flash unblocked UI on Frame 1.
+    ///
+    /// - Parameters:
+    ///   - service: Killswitch service holding any cached configuration.
+    ///   - appVersion: Current app version string; defaults to the host
+    ///     bundle's `CFBundleShortVersionString`.
+    /// - Returns: Hydrated ``KillswitchState``.
+    public static func hydrated(
+        from service: KillswitchService,
+        appVersion: String =
+            Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    ) -> KillswitchState {
+        guard let cached = service.loadCached() else {
+            return KillswitchState()
+        }
+        return KillswitchState(
+            verdict: KillswitchVerdict.evaluate(cached, against: appVersion)
+        )
     }
 }
 

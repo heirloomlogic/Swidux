@@ -45,6 +45,7 @@ extension Store where State == AppState, Action == AppAction {
         let deviceID = UserDefaultsKeyValueStore().deviceIdentity()
 
         let keyValueStore = InMemoryKeyValueStore()
+        let flagsService = BundledFeatureFlagsService()
         let featureFlagsPlugin = FeatureFlagsPlugin<AppState, AppAction>(
             state: \.featureFlags,
             action: AppAction.featureFlags,
@@ -52,15 +53,19 @@ extension Store where State == AppState, Action == AppAction {
                 if case .featureFlags(let a) = $0 { return a }
                 return nil
             },
-            service: BundledFeatureFlagsService(),
+            service: flagsService,
             deviceIDKeyPath: \.deviceID,
-            refreshPolicy: .manual,
-            keyValueStore: keyValueStore
+            keyValueStore: keyValueStore,
+            refreshPolicy: .manual
         )
 
         return Store(
             initialState: AppState(
-                featureFlags: .hydrated(from: keyValueStore, deviceID: deviceID),
+                featureFlags: .hydrated(
+                    from: keyValueStore,
+                    deviceID: deviceID,
+                    service: flagsService
+                ),
                 deviceID: deviceID
             ),
             reducer: reducer,

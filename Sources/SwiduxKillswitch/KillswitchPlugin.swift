@@ -8,7 +8,9 @@
 import Foundation
 import Swidux
 
-#if canImport(UIKit)
+#if os(watchOS)
+import WatchKit
+#elseif canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
 import AppKit
@@ -17,7 +19,7 @@ import AppKit
 /// A Swidux plugin that evaluates a remote killswitch configuration
 /// against the current app version and blocks usage when required.
 @MainActor
-public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
+public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.
@@ -29,6 +31,7 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     private let service: KillswitchService
     private let appVersion: @Sendable () -> String
     private let openURL: @Sendable (URL) async -> Void
+    private let now: @Sendable () -> Date
     /// Logs failed network fetches. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Killswitch", category: "killswitch")
 
@@ -42,29 +45,42 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     ///   - extractAction: Unwraps a ``KillswitchAction`` from the host's root
     ///     action when present, returning `nil` for unrelated actions.
     ///   - service: Fetches and caches the remote killswitch config.
-    ///   - appVersion: Must return a SemVer string (`"1.2.3"`,
-    ///     prerelease/build suffixes allowed) — typically
+    ///   - appVersion: Returns a version string (`"1.2.3"`, marketing versions
+    ///     such as `"2.0"`, or 4-part Apple versions tolerated) — defaults to
     ///     `Bundle.main.infoDictionary?["CFBundleShortVersionString"]`.
     ///     **Fail-open policy:** if the returned string is unparseable, or the
     ///     config can't be fetched and no cache exists, the verdict is
     ///     `.allowed` — a broken config channel never locks users out.
-    ///   - openURL: Opens the blocked verdict's update URL. Defaults to the
-    ///     platform opener (`UIApplication` / `NSWorkspace`).
+    ///   - openURL: Opens the blocked verdict's update URL. Defaults to an
+    ///     app-extension-safe platform opener (`UIApplication` via dynamic
+    ///     lookup, `NSWorkspace`, or `WKExtension`).
+    ///   - now: Wall-clock source used for cache freshness checks and
+    ///     ``KillswitchState/lastFetchedAt`` timestamps.
     public init(
         state: WritableKeyPath<RootState, KillswitchState>,
         action toRootAction: @escaping @Sendable (KillswitchAction) -> RootAction,
         extractAction: @escaping @Sendable (RootAction) -> KillswitchAction?,
         service: KillswitchService,
-        appVersion: @escaping @Sendable () -> String,
+        appVersion: @escaping @Sendable () -> String = {
+            Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        },
         openURL: @escaping @Sendable (URL) async -> Void = { url in
-            #if canImport(UIKit)
+            #if os(watchOS)
+            await MainActor.run { WKExtension.shared().openSystemURL(url) }
+            #elseif canImport(UIKit)
             await Task { @MainActor in
-                _ = await UIApplication.shared.open(url)
+                let selector = NSSelectorFromString("sharedApplication")
+                guard UIApplication.responds(to: selector),
+                    let application = UIApplication.perform(selector)?
+                        .takeUnretainedValue() as? UIApplication
+                else { return }
+                _ = await application.open(url)
             }.value
             #elseif canImport(AppKit)
             await MainActor.run { _ = NSWorkspace.shared.open(url) }
             #endif
-        }
+        },
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -72,6 +88,7 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
         self.service = service
         self.appVersion = appVersion
         self.openURL = openURL
+        self.now = now
     }
 
     /// Routes killswitch actions and returns effects for async work.
@@ -98,10 +115,10 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
             // A negative age means the wall clock moved backward past the
             // last fetch; treat the cache as expired rather than letting a
             // clock change pin this install to a stale verdict.
-            let cacheAge = state.lastFetch.map { Date().timeIntervalSince($0) }
+            let cacheAge = state.lastFetchedAt.map { now().timeIntervalSince($0) }
             // Expired, or fresh with nothing on disk (the write failed): go to
             // the network.
-            guard let cacheAge, cacheAge >= 0, cacheAge < service.cacheLifetime,
+            guard let cacheAge, cacheAge >= 0, cacheAge < service.cacheLifetime.timeInterval,
                 let cached = service.loadCached()
             else {
                 return startNetworkFetch(state: &state)
@@ -111,10 +128,10 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
             // `.forceFetch` dispatched just after could land its newer network
             // verdict first and then be overwritten by this older one. The
             // read is one small local file. A cache-served verdict leaves
-            // `lastFetch` alone, as `.verdictReceived(_, fromNetwork: false)`
+            // `lastFetchedAt` alone, as `.verdictReceived(_, fromNetwork: false)`
             // does.
             state.verdict = KillswitchVerdict.evaluate(cached, against: appVersion())
-            state.fetchError = nil
+            state.lastFetchError = nil
 
         case .forceFetch:
             guard !state.isFetching else { return nil }
@@ -122,19 +139,19 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
 
         case .verdictReceived(let verdict, let fromNetwork):
             state.verdict = verdict
-            state.fetchError = nil
+            state.lastFetchError = nil
             // Only a live fetch refreshes the freshness window. A cache-served
-            // verdict re-stamping `lastFetch` would slide the window forever
+            // verdict re-stamping `lastFetchedAt` would slide the window forever
             // and starve the network path for the rest of the session. Nor
             // does it end a fetch: the cold-launch preview lands while the
             // request is still in flight.
             if fromNetwork {
-                state.lastFetch = Date()
+                state.lastFetchedAt = now()
                 state.isFetching = false
             }
 
         case .fetchFailed(let message):
-            state.fetchError = message
+            state.lastFetchError = message
             state.isFetching = false
 
         case .openUpdateURL:
@@ -155,22 +172,21 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
         let service = self.service
         let failureLog = self.failureLog
         let appVersion = self.appVersion()
-        // Nothing has decided the verdict yet: a cold launch. The device may
-        // already hold a config that blocks this build, so show it while the
-        // network answers rather than leave the build usable for the length
-        // of the request.
-        let previewsCache = state.verdict == .unknown
+        // Nothing has decided the verdict yet: a cold launch. If a cached
+        // config exists, evaluate it synchronously right here so blocked builds
+        // cannot stay usable while awaiting the network response.
+        let previewedCache: Bool
+        if state.verdict == .unknown, let preview = service.loadCached() {
+            state.verdict = KillswitchVerdict.evaluate(preview, against: appVersion)
+            state.lastFetchError = nil
+            previewedCache = true
+        } else {
+            previewedCache = false
+        }
         return Effect { send in
-            let preview = previewsCache ? service.loadCached() : nil
-            if let preview {
-                let verdict = KillswitchVerdict.evaluate(
-                    preview, against: appVersion
-                )
-                await send(.verdictReceived(verdict, fromNetwork: false))
-            }
             await Self.fetchFromNetwork(
                 service: service, appVersion: appVersion,
-                fallsBackToCache: preview == nil, failureLog: failureLog, send: send
+                fallsBackToCache: !previewedCache, failureLog: failureLog, send: send
             )
         }
     }
@@ -200,18 +216,8 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
                 )
                 await send(.verdictReceived(verdict, fromNetwork: false))
             }
-            await send(.fetchFailed(Self.sanitizeErrorMessage(error.localizedDescription)))
+            await send(.fetchFailed(FetchFailureLog.summary(of: error)))
         }
-    }
-
-    nonisolated private static func sanitizeErrorMessage(_ message: String) -> String {
-        let scalars = message.unicodeScalars.map { scalar -> UnicodeScalar in
-            (scalar.value < 0x20 || scalar.value == 0x7F) ? UnicodeScalar(0x20) : scalar
-        }
-        let cleaned = String(String.UnicodeScalarView(scalars))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cleaned.count > 512 else { return cleaned }
-        return String(cleaned.prefix(511)) + "\u{2026}"
     }
 
     /// Runs `service.fetch()` for at most `service.fetchTimeout`.
@@ -224,7 +230,8 @@ public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
         from service: KillswitchService
     ) async throws -> KillswitchConfig {
         try Task.checkCancellation()
-        guard let rawLimit = BoundedResponse.deadline(forTimeout: service.fetchTimeout) else {
+        guard let rawLimit = BoundedResponse.deadline(forTimeout: service.fetchTimeout.timeInterval)
+        else {
             return try await service.fetch()
         }
         let limit = min(rawLimit, .seconds(31_536_000))

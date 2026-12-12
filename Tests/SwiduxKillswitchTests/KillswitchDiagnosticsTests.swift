@@ -62,7 +62,7 @@ struct KillswitchDiagnosticsTests {
         let line = try #require(plugin.failureLog.lastLogged)
         #expect(line.contains(endpoint.absoluteString))
         #expect(line.contains("URLError \(URLError.Code.cannotFindHost.rawValue)"))
-        #expect(state.killswitch.fetchError != nil)
+        #expect(state.killswitch.lastFetchError != nil)
     }
 
     @Test("a failure that falls back to the cache is still logged, and the cached config decides the verdict")
@@ -109,7 +109,7 @@ struct KillswitchDiagnosticsTests {
         try await forceFetch(plugin, state: &state)
 
         #expect(plugin.failureLog.lastLogged == nil)
-        #expect(state.killswitch.fetchError != nil, "state still records the failure")
+        #expect(state.killswitch.lastFetchError != nil, "state still records the failure")
     }
 
     @Test("the live service knows its endpoint; a hand-built one doesn't")
@@ -137,8 +137,16 @@ struct KillswitchDiagnosticsTests {
         let data = try JSONEncoder().encode(full)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
 
-        #expect(object.count == 6)
+        #expect(object.count == 7)
         #expect(KillswitchConfig.unknownKeys(in: data).isEmpty)
+    }
+
+    @Test("unsupported killswitch config schema version is rejected")
+    func rejectsUnsupportedVersion() {
+        let json = #"{"version": 2, "minimumSupportedVersion": "1.0.0"}"#
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(KillswitchConfig.self, from: Data(json.utf8))
+        }
     }
 
     @Test("a body that isn't a JSON object reports nothing")

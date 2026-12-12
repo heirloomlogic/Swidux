@@ -53,22 +53,21 @@ Two rules keep builds already in the field working as the format grows:
 
 ## Bucketing and identity
 
-`bucket = fmix32(FNV1a(bucketingID + ":" + flagKey)) % 10_000`
+`bucket = fmix64(FNV1a64(lengthPrefixed(bucketingID, flagKey))) % 10_000`
 
 A boolean flag is on when `bucket < rollout * 100`. Variant weights scale the same way: with weights `[50, 25, 25]`, buckets `0..<5_000` get the first variant, `5_000..<7_500` the second, and `7_500..<10_000` the third.
 
-- **Stable per `(bucketingID, flagKey)` pair.** Same input always produces the same bucket. Changing the function re-buckets every user, so it changes only in a major release. 2.0.0 replaced the 1.x hash (FNV-1a modulo 100, no finalizer), so upgrading from 1.x re-buckets every user once.
+- **Stable per `(bucketingID, flagKey)` pair.** Same input always produces the same bucket. Changing the function re-buckets every user, so it changes only in a major release. 3.0.0 upgraded from 32-bit `fmix32(FNV1a(id + ":" + flagKey))` to 64-bit `fmix64` over 64-bit little-endian byte-length-prefixed UTF-8 framing (`[len(id)][id][len(flagKey)][flagKey]`), eliminating `":"` and NUL-byte boundary collisions across any identity format (such as OAuth IDs `"auth0:123"`).
 - **Per-flag.** A user isn't always in the "early" group across different flags. Two flags' cohorts are independent at any rollout size: of the users in one flag's 1% canary, about 1% are also in another flag's 1% canary.
 - **Identity resolution.** When a `userIDKeyPath` is configured *and* the current user ID is non-nil, that is used. Otherwise the **device ID** is used (the plugin's required `deviceIDKeyPath`). Anonymous users get a stable per-install identity; logged-in users get stable cross-device assignment. A user's variant *can* shift once at login — acceptable for nearly all real use cases.
-- **Avoid `:` in flag keys when IDs contain `:`.** Because the hash input joins `bucketingID + ":" + flagKey` without escaping, `("a:b", "c")` and `("a", "b:c")` produce the same byte sequence. Prefer `snake_case` flag keys whenever user or OAuth provider IDs (for example `"auth0:123"`) can include colons; changing the hash framing re-buckets every user and is reserved for a major release.
 
-FNV-1a with murmur3's `fmix32` finalizer was chosen because it's simple and dependency-free. It is not GrowthBook-compatible: GrowthBook hashes the ID and a seed with no separator, over UTF-16, into 1,000 (v1) or 10,000 (v2) buckets, so an app migrating from GrowthBook re-buckets about half of every 50/50 experiment.
+64-bit FNV-1a with MurmurHash3's `fmix64` finalizer was chosen because it's simple, dependency-free, and collision-resistant across millions of users. It is not GrowthBook-compatible, so an app migrating from GrowthBook re-buckets about half of every 50/50 experiment.
 
 ### The device ID must be stable across reinstall
 
 Bucketing is only stable if the fallback identity is. The plugin takes a non-optional `deviceIDKeyPath: KeyPath<State, String>` into your `AppState`, so the *app* owns the identity and the *same* value can drive analytics (`AnalyticsIdentity(userID: \.deviceID, …)`) — one identity, so A/B exposure correlates with the user analytics reports against.
 
-Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via one of the `hydrated` factories (pass `endpoint:` to scope the config cache to a specific remote-config URL, and optionally `userID:` if an authenticated user is already known at launch):
+Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)`:
 
 ```swift
 // In Store.configured()
@@ -78,12 +77,12 @@ let plugin = FeatureFlagsPlugin<AppState, AppAction>(
     state: \.featureFlags, action: AppAction.featureFlags, extractAction: { … },
     service: service,
     deviceIDKeyPath: \.deviceID,          // app-owned, Keychain-backed
-    userIDKeyPath: \.auth.currentUserID,  // optional; authed identity wins when set
-    keyValueStore: kv
+    keyValueStore: kv,
+    userIDKeyPath: \.auth.currentUserID   // optional; authed identity wins when set
 )
 
 let initial = AppState(
-    featureFlags: .hydrated(from: kv, deviceID: deviceID, endpoint: configURL),
+    featureFlags: .hydrated(from: kv, deviceID: deviceID, service: service),
     deviceID: deviceID
 )
 ```
@@ -100,10 +99,10 @@ For each read, in priority:
 
 ## Persistence
 
-- **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
-- **Last-known config** persisted after every successful refresh using an endpoint-scoped envelope (`KVKey.featureFlagsConfigV2`) when backed by `HTTPFeatureFlagsService` (or legacy `.featureFlagsConfig` otherwise), with `defaultConfig:` support during hydration before first network success.
+- **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
+- **Last-known config** persisted after every successful refresh in an envelope keyed to `service.cacheScope` (for `HTTPFeatureFlagsService`, a SHA-256 digest of the endpoint URL; `nil` for unscoped services such as `StaticFeatureFlagsService`), with `defaultConfig:` support during hydration before first network success.
 - **Local overrides** *not* persisted by default. Restart = clean state. Use typed convenience factories `.setLocalOverride(.newOnboarding, to: true)` and `.clearLocalOverride(.newOnboarding)` when dispatching overrides.
-- **`exposedValues`** *not* persisted. New session = fresh exposure events.
+- **Exposure deduplication** is session-scoped inside `FeatureFlagsPlugin` and *not* persisted. New session = fresh exposure events.
 
 ## Governance: no forever flags
 
@@ -146,7 +145,7 @@ WizardView()
     .recordsExposure(of: .checkoutLayout, store: store, state: \.featureFlags, action: AppAction.featureFlags)
 ```
 
-Passing `state: \.featureFlags` avoids `Mirror` reflection on `RootState.Observer` and is preferred in new code; omitting `state:` remains supported for backward compatibility. Note also that `FlagExposure` conforms to `CustomStringConvertible` and redacts `bucketingID` from logs and `String(describing:)` output.
+Passing `state: \.featureFlags` uses Swidux's typed observer key path with zero `Mirror` reflection. Note also that `FlagExposure` conforms to `CustomStringConvertible` and redacts `bucketingID` from logs and `String(describing:)` output.
 
 Pass the typed flag, not its key. The plugin evaluates the exposure through the same path as the read, so the recorded value is the one the user saw:
 
@@ -154,9 +153,9 @@ Pass the typed flag, not its key. The plugin evaluates the exposure through the 
 - A remote variant your enum can't parse makes the read return the Swift default, and records **no** exposure. The user was assigned an arm they weren't shown — typically an arm added server-side before the app version that knows it — so counting them in either arm would skew the experiment.
 - If the read passed an explicit `bucketingID:`, pass the same one to `recordExposure(of:bucketingID:)` or the modifier.
 
-The plugin records the first exposure of each `(bucketingID, flag, value)` tuple per session and fires `onExposureAction` and `onExposure` (passed at plugin init) for it. A reassignment — sign-in switching the bucketing identity, or a refresh changing the rollout — records an exposure for the new identity or rendered value, whereas alternating between already-exposed identities or toggling a local override off and back on does not re-fire.
+The plugin records the first exposure of each `(bucketingID, flag, value)` tuple per session and fires `onExposure` (passed at plugin init) for it. A reassignment — sign-in switching the bucketing identity, or a refresh changing the rollout — records an exposure for the new identity or rendered value, whereas alternating between already-exposed identities or toggling a local override off and back on does not re-fire.
 
-Prefer `onExposureAction:` to forward exposures to `SwiduxAnalytics`. Returning an `AppAction` from `onExposureAction` dispatches through the `Store` after plugin construction — avoiding a circular reference to `Store` while honoring `AnalyticsPlugin`'s opt-out consent gate, auto-identify ordering, and current-screen enrichment (rather than calling `AnalyticsService.track(_:)` directly from `onExposure`):
+Returning an `AppAction` from `onExposure` dispatches through the `Store` after plugin construction — avoiding a circular reference to `Store` while honoring `AnalyticsPlugin`'s opt-out consent gate, auto-identify ordering, and current-screen enrichment:
 
 ```swift
 let flags = FeatureFlagsPlugin<AppState, AppAction>(
@@ -166,7 +165,7 @@ let flags = FeatureFlagsPlugin<AppState, AppAction>(
     service: service,
     deviceIDKeyPath: \.deviceID,
     keyValueStore: kv,
-    onExposureAction: { key, value in
+    onExposure: { key, value in
         let analyticsValue: AnalyticsValue = switch value {
         case .bool(let v): .bool(v)
         case .int(let v): .int(v)
@@ -184,29 +183,30 @@ let flags = FeatureFlagsPlugin<AppState, AppAction>(
 ## Refresh policy
 
 ```swift
-public enum RefreshPolicy: Sendable {
+public enum RefreshPolicy: Sendable, Equatable, Hashable {
     case manual                                      // every .refresh fetches
-    case automatic(minInterval: TimeInterval)        // debounce; default 300s
+    case automatic(minInterval: Duration)            // debounce; default .seconds(300)
 }
 ```
 
-Apps dispatch `.refresh` from `App.scenePhase` transitions; the plugin's debouncing makes this safe to call frequently. The plugin does not subscribe to `UIApplication` notifications — wiring stays in the host app.
+Apps dispatch `.refresh` from `App.scenePhase` transitions (or `.forceRefresh` to bypass `RefreshPolicy.automatic`); the plugin's debouncing makes `.refresh` safe to call frequently. The plugin does not subscribe to `UIApplication` notifications — wiring stays in the host app.
 
 ## Service protocol
 
 ```swift
 public protocol FeatureFlagsService: Sendable {
     func fetch() async throws -> FeatureFlagsConfig
+    var cacheScope: String? { get }
 }
 ```
 
-One method. Caching, hydration, evaluation all live in the plugin.
+`cacheScope` defaults to `nil` in a protocol extension; caching, hydration, and evaluation all live in the plugin.
 
-The plugin bounds every fetch with its `fetchTimeout:` init parameter (default 30 seconds). A fetch still running at the deadline is cancelled and reported as `.refreshFailed`, and its result is dropped if it arrives later. That keeps a custom service that never returns from holding `isFetching`, which would otherwise block every later `.refresh` for the session. Keep the value above your service's own timeout so the service's error is the one reported.
+The plugin bounds every fetch with its `fetchTimeout:` init parameter (default `.seconds(30)`). A fetch still running at the deadline is cancelled and reported as `.refreshFailed`, and its result is dropped if it arrives later. That keeps a custom service that never returns from holding `isFetching`, which would otherwise block every later `.refresh` for the session. Keep the value above your service's own timeout (`HTTPFeatureFlagsService` defaults to `.seconds(10)`) so the service's error is the one reported.
 
 ### Built-in services: `HTTPFeatureFlagsService` and `StaticFeatureFlagsService`
 
-`HTTPFeatureFlagsService` decodes remote JSON over an ephemeral `URLSession` by default (persistent caches and cookies disabled when `session:` is `nil`). Apps host their JSON anywhere — static file on a CDN, Cloudflare Worker, their own server. Zero backend infrastructure required. See <doc:HostingRemoteConfig> for what the server must return in each case.
+`HTTPFeatureFlagsService` decodes remote JSON over an ephemeral `URLSession` by default (persistent caches and cookies disabled when `session:` is `nil`) and exposes a SHA-256 hex digest of its endpoint URL as `cacheScope`. Apps host their JSON anywhere — static file on a CDN, Cloudflare Worker, their own server. Zero backend infrastructure required. See <doc:HostingRemoteConfig> for what the server must return in each case.
 
 The URL must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure at init). Responses over 1 MB, non-2xx statuses, `version != 1`, and malformed variant definitions (empty array, > 256 variants, negative weights, weights not summing to 100) fail decoding — in every case the plugin keeps its last-known-good cached config.
 
@@ -225,7 +225,7 @@ In debug builds, an `HTTPFeatureFlagsService` response that is 2xx and carries `
 ```swift
 public struct BoolFlag: Sendable, Hashable
 public struct VariantFlag<Variant: RawRepresentable & Sendable> where Variant.RawValue == String
-public struct ValueFlag<Value: Sendable>
+public struct ValueFlag<Value: FlagScalar>: Sendable, Equatable, Hashable
 ```
 
 Read API on `FeatureFlagsState`:

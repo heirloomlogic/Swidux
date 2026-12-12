@@ -72,11 +72,11 @@ struct KillswitchServiceLiveTests {
         #expect(error?.code == .dataLengthExceedsMaximum)
     }
 
-    @Test("an infinite fetchTimeout fetches without a deadline instead of trapping")
-    func infiniteFetchTimeoutDoesNotTrap() async throws {
+    @Test("a non-positive fetchTimeout fetches without a deadline instead of trapping")
+    func nonPositiveFetchTimeoutDoesNotTrap() async throws {
         let url = URL(static: "https://example.test/killswitch.json")
         let session = StubURLSession.with(data: Data("{}".utf8), response: .ok(url: url))
-        let service = KillswitchService.live(endpoint: url, fetchTimeout: .infinity, session: session)
+        let service = KillswitchService.live(endpoint: url, fetchTimeout: .zero, session: session)
 
         #expect(try await service.fetch() == KillswitchConfig())
     }
@@ -88,7 +88,7 @@ struct KillswitchServiceLiveTests {
         config.protocolClasses = [TrickleProtocolStub.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let service = KillswitchService.live(endpoint: url, fetchTimeout: 0.5, session: session)
+        let service = KillswitchService.live(endpoint: url, fetchTimeout: .milliseconds(500), session: session)
 
         // `timeoutInterval` is an idle timeout: a byte every 50 ms resets it
         // forever. Only a wall-clock deadline ends this transfer, and it has to,

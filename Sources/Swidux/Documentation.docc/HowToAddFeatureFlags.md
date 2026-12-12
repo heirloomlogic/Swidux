@@ -59,46 +59,39 @@ At app launch, mint a stable per-install **device ID** (Keychain-backed so it su
 
 ```swift
 let kv = UserDefaultsKeyValueStore()                       // flags config cache
+let configURL = URL(static: "https://<host>/<appID>/flags")
+let flagsService = HTTPFeatureFlagsService(url: configURL)
 
 // Stable bucketing identity — Keychain so it survives reinstall, and shared
 // with analytics: AnalyticsIdentity(userID: \.deviceID, …).
 let deviceID = KeychainKeyValueStore(service: "com.example.app").deviceIdentity()
 
 let initial = AppState(
-    featureFlags: .hydrated(from: kv, deviceID: deviceID, endpoint: configURL),
+    featureFlags: .hydrated(from: kv, deviceID: deviceID, service: flagsService),
     deviceID: deviceID
 )
-
-// Any HTTPS URL returning FeatureFlagsConfig works; see HostingRemoteConfig.
-let configURL = URL(static: "https://<host>/<appID>/flags")
 
 let flags = FeatureFlagsPlugin<AppState, AppAction>(
     state: \.featureFlags,
     action: AppAction.featureFlags,
     extractAction: { if case .featureFlags(let a) = $0 { return a } else { return nil } },
-    service: HTTPFeatureFlagsService(url: configURL),
+    service: flagsService,
     deviceIDKeyPath: \.deviceID,
     keyValueStore: kv
 )
-
-let plugins = PluginHost<AppState, AppAction>()
-// … register undo and other plugins first
-plugins.register(flags)
 
 let reducer = AppReducer()
 let environment = AppEnvironment.live()
 let store = Store(
     initialState: initial,
-    reducer: { state, action in
-        reducer.reduce(state: &state, action: action, environment: environment)
-    },
-    plugins: plugins
+    reducer: reducer,
+    environment: environment,
+    undo: undoPlugin,
+    plugins: [flags]
 )
 ```
 
-Plugins are registered on the `PluginHost` you pass to `Store.init`, as in the `Store.configured()` factory from <doc:GettingStarted> — `Store` itself has no registration method.
-
-> Tip: To forward feature-flag exposures into `SwiduxAnalytics` while respecting user opt-out consent, pass `onExposureAction:` to `FeatureFlagsPlugin.init` and return `.analytics(.track(...))` instead of calling an `AnalyticsService` directly from `onExposure`. See <doc:PluginFeatureFlagsReference#Exposure-tracking>.
+> Tip: To forward feature-flag exposures into `SwiduxAnalytics` while respecting user opt-out consent, pass `onExposure:` to `FeatureFlagsPlugin.init` and return `.analytics(.track(...))` so exposures route through `Store` and pass `AnalyticsPlugin`'s consent gate. See <doc:PluginFeatureFlagsReference#Exposure-tracking>.
 
 ## Step 4: Declare typed flag keys
 
