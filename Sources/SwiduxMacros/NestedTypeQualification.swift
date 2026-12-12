@@ -50,14 +50,23 @@ func qualifyNestedTypes(
 /// Collects nested type names (including inside `#if` clauses) declared inside `structDecl`.
 func collectNestedTypeDeclarations(
     of structDecl: StructDeclSyntax
-) -> (nestedTypeNames: Set<String>, privateNestedTypeNames: Set<String>) {
+) -> (
+    nestedTypeNames: Set<String>,
+    privateNestedTypeNames: Set<String>,
+    nestedFunctionTypeAliases: Set<String>
+) {
     let collected = collectNestedDeclarations(of: structDecl)
-    return (collected.nestedTypeNames, collected.privateNestedTypeNames)
+    let functionAliases = resolveFunctionTypeAliases(
+        in: collected.typeAliases,
+        structName: unquotedIdentifier(structDecl.name.text)
+    )
+    return (collected.nestedTypeNames, collected.privateNestedTypeNames, functionAliases)
 }
 
 private struct CollectedNestedDeclarations {
     var nestedTypeNames: Set<String> = []
     var privateNestedTypeNames: Set<String> = []
+    var typeAliases: [String: [TypeSyntax]] = [:]
 }
 
 private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> CollectedNestedDeclarations {
@@ -94,6 +103,7 @@ private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> Colle
                 let name = unquotedIdentifier(decl.name.text)
                 result.nestedTypeNames.insert(name)
                 if AccessLevel(decl.modifiers) == .private { result.privateNestedTypeNames.insert(name) }
+                result.typeAliases[name, default: []].append(decl.initializer.value)
             default:
                 break
             }
@@ -102,6 +112,61 @@ private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> Colle
 
     collect(from: structDecl.memberBlock.members)
     return result
+}
+
+private func resolveFunctionTypeAliases(
+    in typeAliases: [String: [TypeSyntax]],
+    structName: String
+) -> Set<String> {
+    var cache: [String: Bool] = [:]
+
+    func isFunctionType(_ type: TypeSyntax, visiting: Set<String>) -> Bool {
+        if type.is(FunctionTypeSyntax.self) {
+            return true
+        }
+        if let tuple = type.as(TupleTypeSyntax.self),
+            tuple.elements.count == 1,
+            let only = tuple.elements.first,
+            only.firstName == nil,
+            only.secondName == nil
+        {
+            return isFunctionType(only.type, visiting: visiting)
+        }
+        if let attributed = type.as(AttributedTypeSyntax.self) {
+            return isFunctionType(attributed.baseType, visiting: visiting)
+        }
+        if let identifier = type.as(IdentifierTypeSyntax.self),
+            identifier.genericArgumentClause == nil
+        {
+            return isFunctionAlias(unquotedIdentifier(identifier.name.text), visiting: visiting)
+        }
+        if let member = type.as(MemberTypeSyntax.self),
+            member.genericArgumentClause == nil,
+            let base = member.baseType.as(IdentifierTypeSyntax.self),
+            base.genericArgumentClause == nil,
+            base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
+        {
+            return isFunctionAlias(unquotedIdentifier(member.name.text), visiting: visiting)
+        }
+        return false
+    }
+
+    func isFunctionAlias(_ name: String, visiting: Set<String>) -> Bool {
+        if let cached = cache[name] { return cached }
+        guard !visiting.contains(name), let defs = typeAliases[name], !defs.isEmpty else {
+            return false
+        }
+        let nextVisiting = visiting.union([name])
+        let result = defs.allSatisfy { isFunctionType($0, visiting: nextVisiting) }
+        cache[name] = result
+        return result
+    }
+
+    var resolved: Set<String> = []
+    for name in typeAliases.keys where isFunctionAlias(name, visiting: []) {
+        resolved.insert(name)
+    }
+    return resolved
 }
 
 private final class NestedTypeRewriter: SyntaxRewriter {

@@ -317,14 +317,14 @@ final class SwiduxMacroTests: XCTestCase {
                     static func makeObserver(from state: Self) -> ParentStateObserver {
                         ParentStateObserver(
                             count: state.count,
-                            child: ChildState.makeObserver(from: state.child)
+                            child: Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: ParentStateObserver) {
                         observer.count = snapshot.count
-                        ChildState.apply(snapshot.child, to: observer.child)
+                        Swift.type(of: snapshot.child).apply(snapshot.child, to: observer.child)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -380,14 +380,14 @@ final class SwiduxMacroTests: XCTestCase {
                     static func makeObserver(from state: Self) -> AppStateObserver {
                         AppStateObserver(
                             counters: state.counters,
-                            ui: UIState.makeObserver(from: state.ui)
+                            ui: Swift.type(of: state.ui).makeObserver(from: state.ui)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: AppStateObserver) {
                         observer.counters = snapshot.counters
-                        UIState.apply(snapshot.ui, to: observer.ui)
+                        Swift.type(of: snapshot.ui).apply(snapshot.ui, to: observer.ui)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1661,13 +1661,13 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceParentStateObserver {
                         SliceParentStateObserver(
-                            child: SliceParentState.ChildState.makeObserver(from: state.child)
+                            child: Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: SliceParentStateObserver) {
-                        SliceParentState.ChildState.apply(snapshot.child, to: observer.child)
+                        Swift.type(of: snapshot.child).apply(snapshot.child, to: observer.child)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1791,17 +1791,17 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> CustomSliceParentObserver {
                         CustomSliceParentObserver(
-                            customized: ChildState.makeObserver(from: state.customized),
-                            inferredInit: DetailState.makeObserver(from: state.inferredInit),
-                            required: RequiredState.makeObserver(from: state.required)
+                            customized: Swift.type(of: state.customized).makeObserver(from: state.customized),
+                            inferredInit: Swift.type(of: state.inferredInit).makeObserver(from: state.inferredInit),
+                            required: Swift.type(of: state.required).makeObserver(from: state.required)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: CustomSliceParentObserver) {
-                        ChildState.apply(snapshot.customized, to: observer.customized)
-                        DetailState.apply(snapshot.inferredInit, to: observer.inferredInit)
-                        RequiredState.apply(snapshot.required, to: observer.required)
+                        Swift.type(of: snapshot.customized).apply(snapshot.customized, to: observer.customized)
+                        Swift.type(of: snapshot.inferredInit).apply(snapshot.inferredInit, to: observer.inferredInit)
+                        Swift.type(of: snapshot.required).apply(snapshot.required, to: observer.required)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1851,13 +1851,13 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicRequiredSliceParentObserver {
                         PublicRequiredSliceParentObserver(
-                            required: ChildState.makeObserver(from: state.required)
+                            required: Swift.type(of: state.required).makeObserver(from: state.required)
                         )
                     }
 
                     @MainActor
                     public static func apply(_ snapshot: Self, to observer: PublicRequiredSliceParentObserver) {
-                        ChildState.apply(snapshot.required, to: observer.required)
+                        Swift.type(of: snapshot.required).apply(snapshot.required, to: observer.required)
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1905,13 +1905,13 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> QualifiedSliceParentObserver {
                         QualifiedSliceParentObserver(
-                            child: ChildState.makeObserver(from: state.child)
+                            child: Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: QualifiedSliceParentObserver) {
-                        ChildState.apply(snapshot.child, to: observer.child)
+                        Swift.type(of: snapshot.child).apply(snapshot.child, to: observer.child)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1968,14 +1968,14 @@ final class SwiduxMacroTests: XCTestCase {
                     static func makeObserver(from state: Self) -> `enum`.TypeObserver {
                         `enum`.TypeObserver(
                             default: state.`default`,
-                            switch: `Child`.makeObserver(from: state.`switch`)
+                            switch: Swift.type(of: state.`switch`).makeObserver(from: state.`switch`)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: `enum`.TypeObserver) {
                         observer.`default` = snapshot.`default`
-                        `Child`.apply(snapshot.`switch`, to: observer.`switch`)
+                        Swift.type(of: snapshot.`switch`).apply(snapshot.`switch`, to: observer.`switch`)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -2816,6 +2816,196 @@ final class SwiduxMacroTests: XCTestCase {
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testNamespacedSiblingAndInnerSlicesUseTypeOfInExtension() throws {
+        assertMacroExpansion(
+            """
+            enum Feature {
+                @Swidux
+                struct State: Equatable, Sendable {
+                    @Swidux
+                    struct Inner: Equatable, Sendable {
+                        var value: Int = 0
+                    }
+                    @Slice var sibling: ChildState = .init()
+                    @Slice var inner: Inner = .init()
+                }
+            }
+            """,
+            expandedSource: """
+                enum Feature {
+                    struct State: Equatable, Sendable {
+                        struct Inner: Equatable, Sendable {
+                            var value: Int = 0
+                        }
+
+                        @Observable
+                        @MainActor
+                        final class InnerObserver: Sendable {
+                            fileprivate(set) var value: Int
+
+                            fileprivate init(value: Int) {
+                                self.value = value
+                            }
+                        }
+                        var sibling: ChildState = .init()
+                        var inner: Inner = .init()
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class StateObserver: Sendable {
+                        let sibling: ChildState.Observer
+                        let inner: State.Inner.Observer
+
+                        fileprivate init(sibling: ChildState.Observer, inner: State.Inner.Observer) {
+                            self.sibling = sibling
+                            self.inner = inner
+                        }
+                    }
+                }
+
+                extension Feature.State.Inner: SwiduxObservable {
+                    typealias Observer = Feature.State.InnerObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> Feature.State.InnerObserver {
+                        Feature.State.InnerObserver(
+                            value: state.value
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: Feature.State.InnerObserver) {
+                        observer.value = snapshot.value
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.value = _SwiduxRestore.restored(current.value, from: snapshot.value)
+                    }
+                }
+
+                extension Feature.State: SwiduxObservable {
+                    typealias Observer = Feature.StateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> Feature.StateObserver {
+                        Feature.StateObserver(
+                            sibling: Swift.type(of: state.sibling).makeObserver(from: state.sibling),
+                            inner: Swift.type(of: state.inner).makeObserver(from: state.inner)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: Feature.StateObserver) {
+                        Swift.type(of: snapshot.sibling).apply(snapshot.sibling, to: observer.sibling)
+                        Swift.type(of: snapshot.inner).apply(snapshot.inner, to: observer.inner)
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.sibling = _SwiduxRestore.restored(current.sibling, from: snapshot.sibling)
+                        self.inner = _SwiduxRestore.restored(current.inner, from: snapshot.inner)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testNestedFunctionTypeAliasPropertiesEmitEscapingInObserverInit() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct AliasClosureState: Equatable, Sendable {
+                typealias Callback = @Sendable () -> Void
+                typealias WrappedCallback = (Callback)
+                var onDone: Callback = {}
+                var onSelfDone: Self.Callback = {}
+                var onWrapped: WrappedCallback = {}
+                var onOptional: Callback? = nil
+            }
+            """,
+            expandedSource: """
+                struct AliasClosureState: Equatable, Sendable {
+                    typealias Callback = @Sendable () -> Void
+                    typealias WrappedCallback = (Callback)
+                    var onDone: Callback = {}
+                    var onSelfDone: Self.Callback = {}
+                    var onWrapped: WrappedCallback = {}
+                    var onOptional: Callback? = nil
+                }
+
+                @Observable
+                @MainActor
+                final class AliasClosureStateObserver: Sendable {
+                    fileprivate(set) var onDone: AliasClosureState.Callback
+                    fileprivate(set) var onSelfDone: AliasClosureState.Callback
+                    fileprivate(set) var onWrapped: AliasClosureState.WrappedCallback
+                    fileprivate(set) var onOptional: AliasClosureState.Callback?
+
+                    fileprivate init(onDone: @escaping AliasClosureState.Callback, onSelfDone: \
+                @escaping AliasClosureState.Callback, onWrapped: @escaping AliasClosureState.WrappedCallback, \
+                onOptional: AliasClosureState.Callback?) {
+                        self.onDone = onDone
+                        self.onSelfDone = onSelfDone
+                        self.onWrapped = onWrapped
+                        self.onOptional = onOptional
+                    }
+                }
+
+                extension AliasClosureState: SwiduxObservable {
+                    typealias Observer = AliasClosureStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> AliasClosureStateObserver {
+                        AliasClosureStateObserver(
+                            onDone: state.onDone,
+                            onSelfDone: state.onSelfDone,
+                            onWrapped: state.onWrapped,
+                            onOptional: state.onOptional
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: AliasClosureStateObserver) {
+                        observer.onDone = snapshot.onDone
+                        observer.onSelfDone = snapshot.onSelfDone
+                        observer.onWrapped = snapshot.onWrapped
+                        observer.onOptional = snapshot.onOptional
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.onDone = _SwiduxRestore.restored(current.onDone, from: snapshot.onDone)
+                        self.onSelfDone = _SwiduxRestore.restored(current.onSelfDone, from: snapshot.onSelfDone)
+                        self.onWrapped = _SwiduxRestore.restored(current.onWrapped, from: snapshot.onWrapped)
+                        self.onOptional = _SwiduxRestore.restored(current.onOptional, from: snapshot.onOptional)
                     }
                 }
                 """,

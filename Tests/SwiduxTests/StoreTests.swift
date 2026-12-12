@@ -612,6 +612,57 @@ struct StoreUndoManagerTests {
         #expect(!undoManager.canUndo && !store.canUndo)
     }
 
+    @Test("on a shared UndoManager, store.undo() and redo() still step non-store edits when store history is empty")
+    func inAppUndoAndRedoOnSharedManagerWithOnlyExternalSteps() {
+        let a = TestEntity(name: "a")
+        let store = Self.makeStore(a)
+        let undoManager = UndoManager()
+        store.undoManager = undoManager
+        final class TextField {
+            var value = "before"
+        }
+        let textField = TextField()
+
+        event(undoManager) {
+            textField.value = "after"
+            undoManager.registerUndo(withTarget: textField) { target in
+                let current = target.value
+                target.value = "before"
+                undoManager.registerUndo(withTarget: target) { $0.value = current }
+            }
+        }
+        #expect(!store.canUndo && undoManager.canUndo)
+
+        event(undoManager) { store.undo() }
+        #expect(textField.value == "before")
+        #expect(!store.canRedo && undoManager.canRedo)
+
+        event(undoManager) { store.redo() }
+        #expect(textField.value == "after")
+        #expect(undoManager.canUndo && !undoManager.canRedo)
+    }
+
+    @Test("deallocating a store off the main thread still removes its steps from UndoManager")
+    func offMainThreadStoreDeinitRemovesSteps() async {
+        let undoManager = UndoManager()
+        do {
+            let a = TestEntity(name: "a")
+            let store = Self.makeStore(a)
+            store.undoManager = undoManager
+            event(undoManager) { store.send(.rename(a.id, "b")) }
+            #expect(undoManager.canUndo)
+
+            let boxed = UncheckedStoreBox(store: store)
+            await Task.detached {
+                _ = boxed.take()
+            }.value
+        }
+        for _ in 0..<100 where undoManager.canUndo {
+            await Task.yield()
+        }
+        #expect(!undoManager.canUndo)
+    }
+
     @Test("a deallocated store takes its steps off the UndoManager")
     func deallocatedStoreRemovesItsSteps() {
         let undoManager = UndoManager()
@@ -837,5 +888,18 @@ private struct VoidTestReducer: SwiduxReducer {
             state.items.append(entity)
         }
         return nil
+    }
+}
+
+private final class UncheckedStoreBox<State: SwiduxObservable, Action: Sendable>: @unchecked Sendable {
+    private var store: Store<State, Action>?
+
+    init(store: Store<State, Action>) {
+        self.store = store
+    }
+
+    func take() -> Store<State, Action>? {
+        defer { store = nil }
+        return store
     }
 }
