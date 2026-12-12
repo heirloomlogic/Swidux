@@ -49,16 +49,16 @@ public struct ConsoleAnalyticsService: AnalyticsService {
 
     /// Logs the event name and its properties.
     public func track(_ event: AnalyticsEvent) async {
-        warnIfNonFiniteDoubles(in: event.properties, context: "event '\(sanitizeConsoleText(event.name))'")
         let safeName = sanitizeConsoleText(event.name)
+        warnIfNonFiniteDoubles(in: event.properties, context: "event '\(safeName)'")
         let safeProps = consoleAnalyticsPropertiesDescription(event.properties)
         logger.info("track \(safeName, privacy: .public) \(safeProps, privacy: .public)")
     }
 
     /// Logs the identified user ID and people properties.
     public func identify(userID: String, properties: [String: AnalyticsValue]) async {
-        warnIfNonFiniteDoubles(in: properties, context: "identify '\(sanitizeConsoleText(userID))'")
         let safeUser = sanitizeConsoleText(userID)
+        warnIfNonFiniteDoubles(in: properties, context: "identify '\(safeUser)'")
         let safeProps = consoleAnalyticsPropertiesDescription(properties)
         logger.info("identify \(safeUser, privacy: .public) \(safeProps, privacy: .public)")
     }
@@ -93,40 +93,67 @@ public struct ConsoleAnalyticsService: AnalyticsService {
 private let maxConsoleStringLength = 512
 
 /// Escapes newlines/control characters and caps rendered length so console log
-/// lines cannot be forged or flooded by arbitrary event values.
+/// lines cannot be forged or flooded by arbitrary event values, without splitting
+/// multi-scalar grapheme clusters or multi-character escape sequences.
 func sanitizeConsoleText(_ text: String) -> String {
-    var result = ""
-    result.reserveCapacity(min(text.utf8.count, maxConsoleStringLength))
-    var length = 0
-    for scalar in text.unicodeScalars {
-        let replacement: String?
-        switch scalar.value {
-        case 0x0A:
-            replacement = "\\n"
-        case 0x0D:
-            replacement = "\\r"
-        case 0x09:
-            replacement = "\\t"
-        case 0x00..<0x20, 0x7F, 0x80...0x9F, 0x2028, 0x2029:
-            replacement = " "
-        default:
-            replacement = nil
-        }
-        let scalarLength = replacement?.count ?? 1
-        if length + scalarLength > maxConsoleStringLength {
-            if result.count >= maxConsoleStringLength {
-                return String(result.prefix(maxConsoleStringLength - 1)) + "\u{2026}"
+    var kept: [(text: String, width: Int)] = []
+    kept.reserveCapacity(min(text.utf8.count, maxConsoleStringLength))
+    var totalWidth = 0
+
+    func push(_ tokenText: String, width: Int) -> String? {
+        if totalWidth + width > maxConsoleStringLength {
+            while totalWidth + 1 > maxConsoleStringLength, let popped = kept.popLast() {
+                totalWidth -= popped.width
             }
-            return result + "\u{2026}"
+            return kept.map(\.text).joined() + "\u{2026}"
         }
-        if let replacement {
-            result.append(replacement)
-        } else {
-            result.unicodeScalars.append(scalar)
-        }
-        length += scalarLength
+        kept.append((tokenText, width))
+        totalWidth += width
+        return nil
     }
-    return result
+
+    for character in text {
+        if character.unicodeScalars.allSatisfy({ controlScalarReplacement($0) == nil }) {
+            if let truncated = push(String(character), width: 1) { return truncated }
+            continue
+        }
+        var nonControlScalars = String.UnicodeScalarView()
+        for scalar in character.unicodeScalars {
+            if let replacement = controlScalarReplacement(scalar) {
+                if !nonControlScalars.isEmpty {
+                    for ch in String(nonControlScalars) {
+                        if let truncated = push(String(ch), width: 1) { return truncated }
+                    }
+                    nonControlScalars.removeAll()
+                }
+                if let truncated = push(replacement, width: replacement.count) { return truncated }
+            } else {
+                nonControlScalars.append(scalar)
+            }
+        }
+        if !nonControlScalars.isEmpty {
+            for ch in String(nonControlScalars) {
+                if let truncated = push(String(ch), width: 1) { return truncated }
+            }
+        }
+    }
+
+    return kept.map(\.text).joined()
+}
+
+private func controlScalarReplacement(_ scalar: UnicodeScalar) -> String? {
+    switch scalar.value {
+    case 0x0A:
+        "\\n"
+    case 0x0D:
+        "\\r"
+    case 0x09:
+        "\\t"
+    case 0x00..<0x20, 0x7F, 0x80...0x9F, 0x2028, 0x2029:
+        " "
+    default:
+        nil
+    }
 }
 
 extension AnalyticsValue {

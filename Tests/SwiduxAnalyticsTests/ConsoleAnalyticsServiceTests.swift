@@ -50,4 +50,27 @@ struct ConsoleAnalyticsServiceTests {
         await service.reset()
         await service.flush()
     }
+
+    @Test("sanitizeConsoleText preserves grapheme clusters and never slices multi-character escapes")
+    func sanitizeConsoleTextPreservesGraphemesAndEscapes() {
+        let family74 = String(repeating: "👨‍👩‍👧‍👦", count: 74)
+        let sanitized74 = sanitizeConsoleText(family74)
+        #expect(sanitized74 == family74)
+        #expect(sanitized74.count == 74)
+
+        let family513 = String(repeating: "👨‍👩‍👧‍👦", count: 513)
+        let sanitized513 = sanitizeConsoleText(family513)
+        #expect(sanitized513 == String(repeating: "👨‍👩‍👧‍👦", count: 511) + "\u{2026}")
+        #expect(sanitized513.count == 512)
+
+        let combining512 = String(repeating: "a", count: 510) + "e\u{0301}x"
+        let sanitizedCombining = sanitizeConsoleText(combining512)
+        #expect(sanitizedCombining == combining512)
+        #expect(sanitizedCombining.count == 512)
+
+        let escapeBoundary = String(repeating: "a", count: 510) + "\nb"
+        let sanitizedEscape = sanitizeConsoleText(escapeBoundary)
+        #expect(sanitizedEscape == String(repeating: "a", count: 510) + "\u{2026}")
+        #expect(!sanitizedEscape.hasSuffix("\\\u{2026}"))
+    }
 }

@@ -76,7 +76,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     public typealias Action = RootAction
 
     private let stateKeyPath: WritableKeyPath<RootState, AnalyticsState>
-    private let extractAction: @Sendable (RootAction) -> AnalyticsAction?
+    private let extractAction: @MainActor (RootAction) -> AnalyticsAction?
     private let service: any AnalyticsService
     private let mapper: AnalyticsMapper<RootState, RootAction>
     private let identity: AnalyticsIdentity<RootState>?
@@ -95,6 +95,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     /// defer them; the worker waits for the tail before it takes the next
     /// call.
     private var lastConsentTask: Task<Void, Never>?
+    /// Active withdrawal hook tasks keyed by sequence number so ``cancel()``
+    /// cancels every chained task, not just the tail.
+    private var consentTasks: [UInt64: Task<Void, Never>] = [:]
     /// The opt-in hook the worker is running, if any. A withdrawal waits for
     /// it so the SDK sees the two in dispatch order.
     private var runningGrant: Task<Void, Never>?
@@ -149,7 +152,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     ///     APIs are idempotent. See ``AnalyticsAction/setOptedOut(_:)``.
     public init(
         state: WritableKeyPath<RootState, AnalyticsState>,
-        extractAction: @escaping @Sendable (RootAction) -> AnalyticsAction?,
+        extractAction: @escaping @MainActor (RootAction) -> AnalyticsAction?,
         service: any AnalyticsService,
         mapper: AnalyticsMapper<RootState, RootAction> = .none,
         identity: AnalyticsIdentity<RootState>? = nil,
@@ -230,7 +233,8 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
 
         case .alias(let newID, let previousID):
             guard !state.isOptedOut, Self.normalizedUserID(newID) != nil else { return }
-            enqueue(.identity) { await service.alias(newID: newID, previousID: previousID) }
+            let normalizedPrevious = Self.normalizedUserID(previousID)
+            enqueue(.identity) { await service.alias(newID: newID, previousID: normalizedPrevious) }
 
         case .reset:
             state.clearIdentified()
@@ -373,7 +377,8 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         generation &+= 1
         workerTask?.cancel()
         workerTask = nil
-        lastConsentTask?.cancel()
+        for task in consentTasks.values { task.cancel() }
+        consentTasks.removeAll()
         lastConsentTask = nil
         runningGrant?.cancel()
         runningGrant = nil
@@ -490,17 +495,28 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         let expectedGeneration = generation
         let previous = lastConsentTask
         let grant = runningGrant
-        lastConsentTask = Task { @concurrent in
+        let task = Task { @concurrent in
             await previous?.value
             await grant?.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                await self.withdrawalCancelled(seq: seq, generation: expectedGeneration)
+                return
+            }
             await hook(true)
             await self.consentCompleted(seq: seq, generation: expectedGeneration)
         }
+        consentTasks[seq] = task
+        lastConsentTask = task
+    }
+
+    private func withdrawalCancelled(seq: UInt64, generation expectedGeneration: UInt64) {
+        guard expectedGeneration == generation else { return }
+        consentTasks.removeValue(forKey: seq)
     }
 
     private func consentCompleted(seq: UInt64, generation expectedGeneration: UInt64) {
         guard expectedGeneration == generation else { return }
+        consentTasks.removeValue(forKey: seq)
         completedConsentSeq = max(completedConsentSeq, seq)
         consentInflight -= 1
         if consentInflight == 0 {

@@ -40,15 +40,15 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     public typealias Action = RootAction
 
     private let stateKeyPath: WritableKeyPath<RootState, ParentalGateState>
-    private let toRootAction: @Sendable (ParentalGateAction) -> RootAction
-    private let extractAction: @Sendable (RootAction) -> ParentalGateAction?
+    private let toRootAction: @MainActor (ParentalGateAction) -> RootAction
+    private let extractAction: @MainActor (RootAction) -> ParentalGateAction?
     private let challengeSource: ParentalChallengeSource
     private let attemptLimit: Int
     private let cooldown: Duration
     private let passPolicy: ParentalGatePassPolicy
-    private let now: @Sendable () -> Date
+    private let now: @MainActor () -> Date
     private let persister: LockoutPersister?
-    private let onAccepted: (@Sendable (String) -> RootAction?)?
+    private let onAccepted: (@MainActor (String) -> RootAction?)?
     private let cooldownClock = CooldownClock()
     private let expiryID = UUID()
 
@@ -75,15 +75,15 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     ///     follow-up root action dispatched right after `.answerAccepted`.
     public init(
         state: WritableKeyPath<RootState, ParentalGateState>,
-        action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> ParentalGateAction?,
+        action toRootAction: @escaping @MainActor (ParentalGateAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> ParentalGateAction?,
         challengeSource: ParentalChallengeSource = .standard,
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
         passPolicy: ParentalGatePassPolicy = .everyRequest,
-        now: @escaping @Sendable () -> Date = { Date() },
+        now: @escaping @MainActor () -> Date = { Date() },
         keyValueStore: (any KeyValueStore)? = nil,
-        onAccepted: (@Sendable (String) -> RootAction?)? = nil
+        onAccepted: (@MainActor (String) -> RootAction?)? = nil
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -121,10 +121,12 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         let onAccepted = self.onAccepted
         return Effect { send in
             try Task.checkCancellation()
-            await send(lift(.answerAccepted(reason: reason)))
-            try Task.checkCancellation()
-            if let followUp = onAccepted?(reason) {
-                await send(followUp)
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                send(lift(.answerAccepted(reason: reason)))
+                if let followUp = onAccepted?(reason) {
+                    send(followUp)
+                }
             }
         }
     }
@@ -250,7 +252,14 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// store) can't lock the gate for longer.
     private func cooldownDeadline(_ state: inout ParentalGateState) -> ContinuousClock.Instant? {
         guard var until = state.cooldownUntil else { return nil }
-        if let pinned = cooldownClock.deadline(for: until) { return pinned }
+        if let pinned = cooldownClock.deadline(for: until) {
+            if ContinuousClock.now >= pinned {
+                state.cooldownUntil = nil
+                cooldownClock.clear()
+                return nil
+            }
+            return pinned
+        }
         let now = self.now()
         guard until > now else {
             state.cooldownUntil = nil

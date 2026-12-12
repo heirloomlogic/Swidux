@@ -26,16 +26,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     public typealias Action = RootAction
 
     let stateKeyPath: WritableKeyPath<RootState, FeatureFlagsState>
-    private let toRootAction: @Sendable (FeatureFlagsAction) -> RootAction
-    private let extractAction: @Sendable (RootAction) -> FeatureFlagsAction?
+    private let toRootAction: @MainActor (FeatureFlagsAction) -> RootAction
+    private let extractAction: @MainActor (RootAction) -> FeatureFlagsAction?
     private let service: any FeatureFlagsService
     private let deviceIDKeyPath: KeyPath<RootState, String>
     private let userIDKeyPath: KeyPath<RootState, String?>?
     private let refreshPolicy: RefreshPolicy
     private let configWriter: ConfigWriter
-    private let onExposure: (@Sendable (String, FlagValue) -> RootAction?)?
+    private let onExposure: (@MainActor (String, FlagValue) -> RootAction?)?
     private let fetchTimeout: Duration
-    private let now: @Sendable () -> Date
+    private let now: @MainActor () -> Date
     private var exposedByIdentity: Set<ExposureKey> = []
     /// Logs failed refreshes. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Feature flags", category: "featureflags")
@@ -67,16 +67,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// `AnalyticsService` directly.
     public init(
         state: WritableKeyPath<RootState, FeatureFlagsState>,
-        action toRootAction: @escaping @Sendable (FeatureFlagsAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> FeatureFlagsAction?,
+        action toRootAction: @escaping @MainActor (FeatureFlagsAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> FeatureFlagsAction?,
         service: any FeatureFlagsService,
         deviceIDKeyPath: KeyPath<RootState, String>,
         keyValueStore: any KeyValueStore,
         userIDKeyPath: KeyPath<RootState, String?>? = nil,
         refreshPolicy: RefreshPolicy = .automatic,
         fetchTimeout: Duration = .seconds(30),
-        onExposure: (@Sendable (String, FlagValue) -> RootAction?)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        onExposure: (@MainActor (String, FlagValue) -> RootAction?)? = nil,
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -212,27 +212,32 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     private func startRefresh(state: inout FeatureFlagsState) -> Effect<RootAction> {
         state.isFetching = true
         let service = self.service
-        let lift = self.toRootAction
         let timeout = self.fetchTimeout
         let failureLog = self.failureLog
         let endpoint = self.endpoint
         let now = self.now
-        return Effect.cancellable(
+        return Effect<FeatureFlagsAction>.cancellable(
             id: FeatureFlagsRefreshID(),
             cancelInFlight: true,
-            onCancel: lift(.refreshCancelled)
+            onCancel: .refreshCancelled
         ) { send in
             do {
                 let config = try await Self.fetch(from: service, timeout: timeout)
                 failureLog.succeeded()
-                await send(lift(.refreshSucceeded(config, fetchedAt: now())))
-            } catch is CancellationError {
-                await send(lift(.refreshCancelled))
+                let fetchedAt = await now()
+                await send(.refreshSucceeded(config, fetchedAt: fetchedAt))
+            } catch let error
+                where error is CancellationError
+                || (error as? URLError)?.code == .cancelled
+                || Task.isCancelled
+            {
+                await send(.refreshCancelled)
             } catch {
                 failureLog.failed(error, endpoint: endpoint)
-                await send(lift(.refreshFailed(FetchFailureLog.summary(of: error))))
+                await send(.refreshFailed(FetchFailureLog.summary(of: error)))
             }
         }
+        .map(toRootAction)
     }
 
     /// Flushes any pending feature-flags config persistence to the key-value store.
@@ -355,7 +360,9 @@ private actor ConfigWriter {
     func flush() {
         guard let config = latest.withLock({ $0.take() }) else { return }
         let envelope = CachedFeatureFlagsConfig(cacheScope: cacheScope, config: config)
-        _ = store.setValue(envelope, for: .featureFlagsConfigV3)
+        if store.setValue(envelope, for: .featureFlagsConfigV3) {
+            FeatureFlagsState.clearLegacyCaches(in: store)
+        }
     }
 }
 
