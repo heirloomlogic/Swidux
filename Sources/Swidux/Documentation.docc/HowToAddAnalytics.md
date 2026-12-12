@@ -342,6 +342,7 @@ struct MyApp: App {
 import SwiduxAnalytics
 import Testing
 
+@MainActor
 @Test func incrementTracks() async {
     let service = RecordingAnalyticsService()
     let store = AppStore.configured(analytics: .configured(service: service))

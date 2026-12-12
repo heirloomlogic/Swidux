@@ -51,6 +51,8 @@ public actor StoreKitPaywallService: PaywallService {
     public func customerInfo() async throws -> EntitlementSnapshot
     public nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot>
     public func restorePurchases() async throws -> EntitlementSnapshot
+    @discardableResult
+    public nonisolated func clearCache() -> Bool
 
     public func products() async throws -> [StoreKitProduct]
     public func product(for productID: String) async throws -> StoreKitProduct
@@ -66,6 +68,7 @@ public actor StoreKitPaywallService: PaywallService {
 - **`init(subsystem:category:isolation:configuration:)`** — Uses `isolation: isolated (any Actor)? = #isolation` so the `@StoreKitPaywallConfigurationBuilder` closure runs synchronously in the caller's isolation domain (`@MainActor`, `nonisolated`, or another actor) without extra `@Sendable` annotations.
 - **`mock(configuration:products:isPro:hasPermanentLicense:isInBillingGracePeriod:trial:)`** — Deterministic mock `StoreKitPaywallService` for unit tests and SwiftUI previews without contacting StoreKit or App Store Connect.
 - **`startListening()`** — Starts observing `Transaction.updates` eagerly before any `customerInfoStream()` subscriber attaches, and keeps the listener alive across stream cancellations.
+- **`clearCache()`** — `nonisolated` method called synchronously on `.paywall(.reset)`. Clears in-memory cached broadcast snapshots, cached `AppTransaction` metadata, and in-flight purchase state so a new account does not inherit the previous user's state.
 - **`products()` / `product(for:)`** — Fetches App Store Connect metadata as lightweight `Sendable` `StoreKitProduct` values, sorted by ascending price then identifier.
 - **`purchase(_:)` / `purchase(_:confirmIn:)`** — Runs a StoreKit purchase for a configured product identifier. On visionOS, `purchase(_:)` is marked unavailable and `purchase(_:confirmIn:)` (which anchors the payment sheet to a `UIScene` on UIKit platforms) must be used instead. Verified purchases finish automatically, re-evaluate entitlements, broadcast the updated snapshot on `customerInfoStream()`, and return `.purchased(snapshot)`. Unverified JWS signatures are never finished and throw `StoreKitPaywallError.unverifiedTransaction(productID:reason:)`.
 - **Billing grace periods** — Active subscription billing grace periods are checked automatically and keep `isPro = true` until resolved.
@@ -103,7 +106,7 @@ In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier
 - **`TrialAnchor`** (`Sendable` struct):
   - `.appTransaction(fallbackStore:)` — Anchors the trial start to Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when running in `.production`, without triggering an unprompted `AppTransaction.refresh()` sign-in sheet. In Sandbox/Xcode/TestFlight or when unavailable, uses `fallbackStore` (a ``SecureKeyValueStore`` such as ``KeychainKeyValueStore``).
   - `.keyValueStore(_:)` — Anchors on first evaluation in the supplied ``SecureKeyValueStore`` (``KeychainKeyValueStore`` in production). Useful when rolling a trial out to existing free installs whose `AppTransaction.originalPurchaseDate` predates the paywall.
-- **`Grandfather`** — `Grandfather(originalAppVersionBefore:)` or `Grandfather(iOSBuildBefore:macOSVersionBefore:)` grants `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. When `Grandfather(iOSBuildBefore:macOSVersionBefore:)` is used for Universal Purchase apps, the cutoff is selected at runtime from `AppTransaction.originalPlatform` (`macOS` / `Mac Catalyst` → `macOSVersionBefore`; `iOS` / `tvOS` / `watchOS` / `visionOS` → `iOSBuildBefore`, falling back to the running platform's rule if `originalPlatform` is unknown). (On iOS, tvOS, watchOS, and visionOS, StoreKit's `originalAppVersion` is `CFBundleVersion`; on macOS and Mac Catalyst, it is `CFBundleShortVersionString`.)
+- **`Grandfather`** — `Grandfather(originalAppVersionBefore:)` or `Grandfather(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)` grants `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. When using explicit per-platform cutoffs for Universal Purchase apps, the cutoff is selected at runtime from `AppTransaction.originalPlatform` (`macOS` / `Mac Catalyst` → `macOSVersionBefore`; `iOS` → `iOSBuildBefore`; `tvOS` → `tvOSBuildBefore`; `visionOS` → `visionOSBuildBefore`), failing closed (`nil`) on any platform whose cutoff was omitted and falling back to the running platform's rule only if `originalPlatform` is unknown. (On iOS, tvOS, watchOS, and visionOS, StoreKit's `originalAppVersion` is `CFBundleVersion`; on macOS and Mac Catalyst, it is `CFBundleShortVersionString`.)
 
 ### Clock-rollback protection
 

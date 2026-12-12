@@ -68,7 +68,7 @@ ContentView()
 Slider(value: store.binding(\.ui.asyncDelay) { .setAsyncDelay($0) }, in: 0.1...3.0)
 ```
 
-Use `Effect.send(_:)`, `Effect.merge(...)`, `Effect.concatenate(...)`, `cancellable(id:cancelInFlight:onCancel:_:)`, and `cancel(id:)` to compose async work without boilerplate.
+Use `Effect.send(_:)`, `Effect.merge(...)`, `Effect.concatenate(...)`, `Effect.cancellable(id:cancelInFlight:onCancel:_:)`, and `Effect.cancel(id:)` to compose async work without boilerplate.
 
 ## Testing Recipe (`TestStore` + Mock Services)
 
@@ -78,7 +78,7 @@ Prefer `TestStore` for exhaustive, deterministic feature tests:
 @MainActor
 @Test func loadPopulatesItems() async throws {
     let testStore = TestStore(
-        initialState: AppState(),
+        initialState: AppState(deviceID: "test-device"),
         reducer: { state, action in AppReducer().reduce(state: &state, action: action, environment: .mock) }
     )
 
@@ -131,4 +131,4 @@ Built-in test/preview doubles across targets:
 - Storage, effects, security: [persistence](Sources/Swidux/Documentation.docc/HowToAddPersistence.md), [preferences](Sources/Swidux/Documentation.docc/KeyValueStoreGuide.md), [cancellation](Sources/Swidux/Documentation.docc/HowToCancelEffects.md), [remote config](Sources/Swidux/Documentation.docc/HostingRemoteConfig.md), [security](Sources/Swidux/Documentation.docc/SecurityPosture.md)
 - Index & errors: [documentation index](Sources/Swidux/Documentation.docc/Documentation.md), [troubleshooting](Sources/Swidux/Documentation.docc/Troubleshooting.md), [contributing](CONTRIBUTING.md)
 
-When editing Swidux itself, create the gitignored `.dev-tooling` sentinel (`touch .dev-tooling` — run `swift package purge-cache` if you already built without it) and verify all six checks from [CONTRIBUTING.md](CONTRIBUTING.md): `swift test`, `swift test -c release`, strict `xcrun swift-format lint`, iOS Simulator `xcodebuild`, `Examples/Counter` macOS `xcodebuild`, and the combined 8-target DocC build.
+When editing Swidux itself, create the gitignored `.dev-tooling` sentinel (`touch .dev-tooling` — run `swift package purge-cache` if you already built without it) and verify all seven checks from [CONTRIBUTING.md](CONTRIBUTING.md): `swift test`, `swift test -c release`, strict `xcrun swift-format lint`, iOS Simulator `xcodebuild`, `Examples/Counter` macOS + iOS Simulator `xcodebuild`, and the combined 8-target DocC build.

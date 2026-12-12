@@ -44,7 +44,7 @@ For a struct named `MyState`, the macro emits:
 - **Must be a struct.** Applying `@Swidux` to a class or enum emits a diagnostic.
 - **Should declare `Equatable` and `Sendable`.** The protocol requires both. The example projects also mark the struct `nonisolated` so it can cross the `@MainActor` boundary inside ``Store``.
 - **Stored properties (`var` and typed `let`).** Computed properties (a getter, explicit or shorthand) and `static` properties are ignored. Typed `let` constants (with or without defaults) emit `fileprivate(set) var` on the observer — remaining read-only from outside the file while allowing `apply(_:to:)` and undo restoration of undefaulted `let` constants to keep the observer synchronized. An untyped binding (`let x = 1` or `var x = 1`) is diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro projects or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
-- **Not generic, and not `private`/`fileprivate` when nested.** The generated peer can't name a generic struct's parameters, and a nested `private` type is narrower than anything the peer can be declared with. Both are diagnosed. For generic state, hand-write the ``SwiduxObservable`` conformance. A `private` or `fileprivate` struct at file scope is fine, which is the usual shape in a test or preview file: both mean "this file" there, and the observer and conformance are emitted `fileprivate`.
+- **Not generic, and not `private` when nested.** The generated peer can't name a generic struct's parameters, and a nested `private` type is narrower than anything the peer can be declared with. Both are diagnosed. For generic state, hand-write the ``SwiduxObservable`` conformance. Nested `fileprivate` structs are supported, and a `private` or `fileprivate` struct at file scope works too, which is the usual shape in a test or preview file where both mean "this file" and the observer and conformance are emitted `fileprivate`.
 - **Every stored property must be visible to the macro.** Each of these is a compile error rather than a property whose value silently resets on every dispatch: a stored property inside `#if` (declare it unconditionally and move the `#if` into its type or value), a tuple-pattern declaration (`var (a, b): (Int, Int)`), a combined declaration (`var a: Int, b: Int`), a missing type annotation, and a `lazy` property.
 
 ### Property handling rules
@@ -67,7 +67,7 @@ Static properties and computed properties are skipped. Properties with `willSet`
 
 **All leaf `var` observer properties use `fileprivate(set)`** (preserving read visibility), because projection is one-way from ``Store`` to UI views. Reducers mutate the value-type ``Store/state`` inside ``Store/send(_:)``, and `@dynamicMemberLookup` on ``Store`` exposes read-only key paths, so `store.someSlice.field = …` doesn't compile.
 
-**A member's own access level is preserved.** Each observer property takes the narrower of the struct's access and the property's, so an internal field of a `public` struct stays internal on the observer instead of becoming a public, settable property reachable through `store.observer` from other modules. A `private` property becomes `fileprivate` on the observer, because the generated extension that reads it is a separate declaration in the same file. The observer's initializer still takes every property at the struct's access level, so in a `public` struct each stored property's *type* must be public.
+**A member's own access level is preserved.** Each observer property takes the narrower of the struct's access and the property's, so an internal or `package` field of a `public` struct stays internal or `package` on the observer instead of becoming a public, settable property reachable through `store.observer` from other modules. A `private` property becomes `fileprivate` on the observer, because the generated extension that reads it is a separate declaration in the same file. The observer's initializer itself is emitted `fileprivate init`, so a `public` struct can hold `internal` or `package` property types while keeping them invisible outside their defining scope.
 
 ### Example expansion
 
@@ -103,14 +103,14 @@ extension AppState: SwiduxObservable {
     static func makeObserver(from state: AppState) -> AppStateObserver {
         AppStateObserver(
             counters: state.counters,
-            ui: UIState.makeObserver(from: state.ui)
+            ui: Swift.type(of: state.ui).makeObserver(from: state.ui)
         )
     }
 
     @MainActor
     static func apply(_ snapshot: AppState, to observer: AppStateObserver) {
         observer.counters = snapshot.counters
-        UIState.apply(snapshot.ui, to: observer.ui)
+        Swift.type(of: snapshot.ui).apply(snapshot.ui, to: observer.ui)
     }
 
     static func applyRestore(from snapshot: AppState, to current: inout AppState) {
@@ -180,13 +180,13 @@ If you see **"cannot find 'ChildStateObserver' in scope"** in the generated code
 
 If you see **"Type 'X' does not conform to protocol 'Sendable'"** or **"… 'Equatable'"** in the generated extension, the protocol requires both. Add the conformances on the struct.
 
-If your view doesn't update when you change a nested field, you probably forgot `@Slice`. Without it, the nested struct is treated as an opaque leaf and observers higher up the tree fire on every dispatch instead of only when their own slice changes.
+If your views re-render excessively when unrelated fields inside a nested sub-state change, you probably forgot `@Slice`. Without it, the nested struct is treated as an opaque `Equatable` leaf property rather than its own per-property observer tree, causing coarse over-invalidation of any view reading sibling fields on that nested struct.
 
 If you see **"call to main actor-isolated initializer … in a synchronous nonisolated context"** pointing at a `@Swidux` struct, your target is building in **Swift 5 language mode** with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. In that combination the struct's synthesized memberwise init is treated as MainActor-isolated, so the macro's nonisolated reconstruction code can't call it. Adding an explicit `nonisolated init` does **not** fix it — set `SWIFT_VERSION = 6.0` (both Debug and Release). Under Swift 6 language mode, a `nonisolated struct` gets a nonisolated synthesized init automatically. (See the `nonisolated` restriction below.)
 
 ## Restrictions
 
-- **The struct must be `nonisolated`** in practice. The generated extension methods are `@MainActor`, but reducers run with the struct passed `inout` from non-isolated contexts inside ``Store``. Marking the struct `nonisolated` lets it cross that boundary.
+- **The struct must be `nonisolated`** when building with `@MainActor` default isolation. ``Store`` and reducers run on `@MainActor`, while `Equatable`, `Sendable`, `applyRestore(from:to:)`, and the struct's synthesized initializer are `nonisolated` — marking the struct `nonisolated struct` keeps those conformances and initializers usable across isolation boundaries.
 - **Properties must be `Sendable`.** The struct itself declares `Sendable`, so the compiler will reject any non-`Sendable` field.
 - **Computed properties are not observed.** If you want a derived value to participate in observation, store it (and update it inside the reducer) — or compute it inline in the view.
 - **Observer properties receive initial values via `makeObserver(from:)`.** Nested types are qualified automatically, and static members referencing `Self` should use the struct's name when needed.

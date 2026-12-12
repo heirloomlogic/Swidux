@@ -69,8 +69,8 @@ jobs:
   build-platforms:
     name: Build (${{ matrix.name }})
     runs-on: macos-26
-    # Observed ~2m-3m per destination.
-    timeout-minutes: 8
+    # Observed ~2m-3m per destination; headroom for cold swift-syntax source builds.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
