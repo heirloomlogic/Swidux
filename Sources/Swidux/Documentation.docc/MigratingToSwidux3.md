@@ -67,7 +67,7 @@ let store = Store(
 )
 ```
 
-- **`UndoPlugin` separated from `SwiduxPlugin`:** ``UndoPlugin`` no longer conforms to ``SwiduxPlugin`` and now requires `State: SwiduxObservable` (pass it to `Store`'s `undo:` parameter instead of `plugins:`). ``Store/plugins`` is now typed as `[any SwiduxPlugin<State, Action>]`.
+- **`UndoPlugin` separated from `SwiduxPlugin`:** ``UndoPlugin`` no longer conforms to ``SwiduxPlugin`` and now requires `State: SwiduxObservable` (pass it to `Store`'s `undo:` parameter instead of `plugins:`; `Store.plugins` is now package-internal and `undoPlugin` is private).
 - **`@MainActor` closures on ``UndoPlugin`` and ``LoggingPlugin``:** Predicates and sinks (`isUndoable`, `coalescing`, `actionName`, `filter`, `log`, `logDiff`) now accept `@MainActor` closures rather than requiring `@Sendable`. `UndoPlugin.undo(current:)`, `UndoPlugin.redo(current:)`, `UndoPlugin.willReduce(state:action:)`, and `UndoPlugin.clear()` are now package-internal — clear undo history via ``Store/clearUndoHistory()``.
 - **Updated ``SwiduxPlugin`` lifecycle:** Adds ``SwiduxPlugin/didReduce(before:after:action:)`` (runs after all `afterReduce` hooks commit) and ``SwiduxPlugin/cancel()`` (invoked on ``Store/cancelEffects()`` and `Store.deinit`).
 - **``Store/flush(timeout:)``:** Now returns `@discardableResult Bool` (`true` when all plugins finished flushing before `timeout` without cancellation) and cancels its wait task immediately on timeout.
@@ -77,7 +77,7 @@ let store = Store(
 
 - **Effect cancellation & lifting:** Replace 2.x standalone cancellation helpers with ``Effect/cancellable(id:cancelInFlight:onCancel:_:)`` and ``Effect/cancel(id:)``. ``Effect/map(_:)`` now accepts `@escaping @MainActor @Sendable (Action) -> MappedAction`, allowing direct enum case constructors under `@MainActor` default isolation.
 - **Persistence:** Swidux 3.0 intentionally provides no built-in database ORM or change-tracking collection. Keep your database in `AppEnvironment` and drive writes and observation streams with ``Effect``s — see <doc:HowToAddPersistence>.
-- **``TestStore``:** ``Exhaustivity`` is new in 3.0 (alongside ``TestStoreError``) and defaults to `.on`, throwing ``TestStoreError/stateMismatch(expected:actual:)`` whenever state mutates and the trailing `assert:` closure is omitted; pass `exhaustivity: .off` to opt out (`TestStore(initialState:reducer:undo:plugins:exhaustivity:)`). ``TestStore/undo(assert:)`` and ``TestStore/redo(assert:)`` now throw ``TestStoreError`` on assertion failures, and ``TestStore/flush(timeout:)`` returns `@discardableResult Bool`.
+- **``TestStore``:** ``Exhaustivity`` is new in 3.0 (alongside ``TestStoreError``) and defaults to `.on`, throwing ``TestStoreError/stateMismatch(expected:actual:differences:)`` whenever state mutates and the trailing `assert:` closure is omitted; pass `exhaustivity: .off` to opt out (`TestStore(initialState:reducer:undo:plugins:exhaustivity:)`). ``TestStore/undo(assert:)`` and ``TestStore/redo(assert:)`` now throw ``TestStoreError`` on assertion failures, and ``TestStore/flush(timeout:)`` returns `@discardableResult Bool`.
 
 ### `KeyValueStore` and `SecureKeyValueStore`
 

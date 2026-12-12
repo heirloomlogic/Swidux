@@ -670,7 +670,15 @@ extension EffectCancellationRaceTests {
         let context = EffectContext(registrar: nil, taskID: UUID())
 
         await #expect(throws: CancellationError.self) {
-            try await effect.runInChildTask(scope, token: UUID(), context: context, send: { _ in })
+            try await effect.runChildTask(
+                scope: scope,
+                token: UUID(),
+                context: context,
+                send: { _ in },
+                body: { send in
+                    try await effect.run(send, declaredNode: nil)
+                }
+            )
         }
 
         #expect(!ran.value)
@@ -722,6 +730,8 @@ extension EffectCancellationRaceTests {
 @MainActor
 private final class ImmediateCancellingRegistrar: EffectCancellationRegistrar {
     private(set) var unregisteredTokens: [UUID] = []
+
+    func syncDispatch() {}
 
     func register(
         _ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>

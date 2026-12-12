@@ -40,6 +40,10 @@ public protocol SwiduxPlugin<State, Action>: Sendable {
     associatedtype State
     associatedtype Action: Sendable
 
+    /// Normalizes or hydrates plugin-owned state once during `Store.init`
+    /// before the initial ``SwiduxObservable/Observer`` is built.
+    func prepare(state: inout State)
+
     /// Called before the app reducer runs.
     func willReduce(state: State, action: Action)
 
@@ -63,6 +67,8 @@ public protocol SwiduxPlugin<State, Action>: Sendable {
 }
 
 extension SwiduxPlugin {
+    /// No-op default implementation.
+    public func prepare(state: inout State) {}
     /// No-op default implementation.
     public func willReduce(state: State, action: Action) {}
     /// No-op default implementation; returns `nil`.

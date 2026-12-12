@@ -60,8 +60,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class SimpleStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -71,7 +71,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SimpleStateObserver {
                         SimpleStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -120,10 +120,11 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var age: Int
                     fileprivate(set) var isActive: Bool
 
-                    fileprivate init(name: String, age: Int, isActive: Bool) {
-                        self.name = name
-                        self.age = age
-                        self.isActive = isActive
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> String, \
+                _ _swiduxValue1: @autoclosure () -> Int, _ _swiduxValue2: @autoclosure () -> Bool) {
+                        self.name = _swiduxValue0()
+                        self.age = _swiduxValue1()
+                        self.isActive = _swiduxValue2()
                     }
                 }
 
@@ -133,9 +134,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> MultiStateObserver {
                         MultiStateObserver(
-                            name: state.name,
-                            age: state.age,
-                            isActive: state.isActive
+                            state.name,
+                            state.age,
+                            state.isActive
                         )
                     }
 
@@ -184,8 +185,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class StoreStateObserver: Sendable {
                     fileprivate(set) var items: IdentifiedArrayOf<Item>
 
-                    fileprivate init(items: IdentifiedArrayOf<Item>) {
-                        self.items = items
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> IdentifiedArrayOf<Item>) {
+                        self.items = _swiduxValue0()
                     }
                 }
 
@@ -195,7 +196,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> StoreStateObserver {
                         StoreStateObserver(
-                            items: state.items
+                            state.items
                         )
                     }
 
@@ -241,9 +242,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var decks: [Deck]
                     fileprivate(set) var cards: [Card]
 
-                    fileprivate init(decks: [Deck], cards: [Card]) {
-                        self.decks = decks
-                        self.cards = cards
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> [Deck], \
+                _ _swiduxValue1: @autoclosure () -> [Card]) {
+                        self.decks = _swiduxValue0()
+                        self.cards = _swiduxValue1()
                     }
                 }
 
@@ -253,8 +255,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> MultiCollectionStateObserver {
                         MultiCollectionStateObserver(
-                            decks: state.decks,
-                            cards: state.cards
+                            state.decks,
+                            state.cards
                         )
                     }
 
@@ -304,9 +306,9 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var count: Int
                     let child: ChildState.Observer
 
-                    fileprivate init(count: Int, child: ChildState.Observer) {
-                        self.count = count
-                        self.child = child
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: ChildState.Observer) {
+                        self.count = _swiduxValue0()
+                        self.child = _swiduxValue1
                     }
                 }
 
@@ -316,8 +318,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ParentStateObserver {
                         ParentStateObserver(
-                            count: state.count,
-                            child: Swift.type(of: state.child).makeObserver(from: state.child)
+                            state.count,
+                            Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
@@ -367,9 +369,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var counters: IdentifiedArrayOf<Counter>
                     let ui: UIState.Observer
 
-                    fileprivate init(counters: IdentifiedArrayOf<Counter>, ui: UIState.Observer) {
-                        self.counters = counters
-                        self.ui = ui
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> IdentifiedArrayOf<Counter>, \
+                _ _swiduxValue1: UIState.Observer) {
+                        self.counters = _swiduxValue0()
+                        self.ui = _swiduxValue1
                     }
                 }
 
@@ -379,8 +382,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> AppStateObserver {
                         AppStateObserver(
-                            counters: state.counters,
-                            ui: Swift.type(of: state.ui).makeObserver(from: state.ui)
+                            state.counters,
+                            Swift.type(of: state.ui).makeObserver(from: state.ui)
                         )
                     }
 
@@ -449,8 +452,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class SkippedStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -460,7 +463,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SkippedStateObserver {
                         SkippedStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -513,8 +516,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class CombinedStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -524,7 +527,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> CombinedStateObserver {
                         CombinedStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -643,8 +646,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class QuietStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -654,7 +657,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> QuietStateObserver {
                         QuietStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -714,9 +717,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var clamped: Int
                     fileprivate(set) var watched: String
 
-                    fileprivate init(clamped: Int, watched: String) {
-                        self.clamped = clamped
-                        self.watched = watched
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, \
+                _ _swiduxValue1: @autoclosure () -> String) {
+                        self.clamped = _swiduxValue0()
+                        self.watched = _swiduxValue1()
                     }
                 }
 
@@ -726,8 +730,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ObservedStateObserver {
                         ObservedStateObserver(
-                            clamped: state.clamped,
-                            watched: state.watched
+                            state.clamped,
+                            state.watched
                         )
                     }
 
@@ -780,8 +784,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class ObservedInferStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -791,7 +795,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ObservedInferStateObserver {
                         ObservedInferStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -850,8 +854,8 @@ final class SwiduxMacroTests: XCTestCase {
                     final class StateObserver: Sendable {
                         fileprivate(set) var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -862,7 +866,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.StateObserver {
                         Feature.StateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -907,8 +911,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class NoDefaultStateObserver: Sendable {
                     fileprivate(set) var name: String
 
-                    fileprivate init(name: String) {
-                        self.name = name
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> String) {
+                        self.name = _swiduxValue0()
                     }
                 }
 
@@ -918,7 +922,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> NoDefaultStateObserver {
                         NoDefaultStateObserver(
-                            name: state.name
+                            state.name
                         )
                     }
 
@@ -978,12 +982,14 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var hidden: Int
                     fileprivate var secret: Int
 
-                    fileprivate init(shown: Int, readOnly: Int, shared: Int, hidden: Int, secret: Int) {
-                        self.shown = shown
-                        self.readOnly = readOnly
-                        self.shared = shared
-                        self.hidden = hidden
-                        self.secret = secret
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: @autoclosure () -> Int, \
+                _ _swiduxValue2: @autoclosure () -> Int, _ _swiduxValue3: @autoclosure () -> Int, \
+                _ _swiduxValue4: @autoclosure () -> Int) {
+                        self.shown = _swiduxValue0()
+                        self.readOnly = _swiduxValue1()
+                        self.shared = _swiduxValue2()
+                        self.hidden = _swiduxValue3()
+                        self.secret = _swiduxValue4()
                     }
                 }
 
@@ -993,11 +999,11 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     public static func makeObserver(from state: Self) -> MixedAccessObserver {
                         MixedAccessObserver(
-                            shown: state.shown,
-                            readOnly: state.readOnly,
-                            shared: state.shared,
-                            hidden: state.hidden,
-                            secret: state.secret
+                            state.shown,
+                            state.readOnly,
+                            state.shared,
+                            state.hidden,
+                            state.secret
                         )
                     }
 
@@ -1048,8 +1054,8 @@ final class SwiduxMacroTests: XCTestCase {
                 public final class PublicStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -1059,7 +1065,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicStateObserver {
                         PublicStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -1115,8 +1121,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class PersistenceStateObserver: Sendable {
                     fileprivate(set) var phase: PersistenceState.HydrationPhase
 
-                    fileprivate init(phase: PersistenceState.HydrationPhase) {
-                        self.phase = phase
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> PersistenceState.HydrationPhase) {
+                        self.phase = _swiduxValue0()
                     }
                 }
 
@@ -1126,7 +1132,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> PersistenceStateObserver {
                         PersistenceStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1175,8 +1181,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class PersistenceStateObserver: Sendable {
                     fileprivate(set) var phase: PersistenceState.HydrationPhase
 
-                    fileprivate init(phase: PersistenceState.HydrationPhase) {
-                        self.phase = phase
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> PersistenceState.HydrationPhase) {
+                        self.phase = _swiduxValue0()
                     }
                 }
 
@@ -1186,7 +1192,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> PersistenceStateObserver {
                         PersistenceStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1235,8 +1241,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class OptionalPhaseStateObserver: Sendable {
                     fileprivate(set) var phase: OptionalPhaseState.HydrationPhase?
 
-                    fileprivate init(phase: OptionalPhaseState.HydrationPhase?) {
-                        self.phase = phase
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> OptionalPhaseState.HydrationPhase?) {
+                        self.phase = _swiduxValue0()
                     }
                 }
 
@@ -1246,7 +1252,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> OptionalPhaseStateObserver {
                         OptionalPhaseStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1298,10 +1304,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var boxed: Optional<GenericPhaseState.HydrationPhase>
                     fileprivate(set) var phases: Set<GenericPhaseState.HydrationPhase>
 
-                    fileprivate init(boxed: Optional<GenericPhaseState.HydrationPhase>, phases: \
-                Set<GenericPhaseState.HydrationPhase>) {
-                        self.boxed = boxed
-                        self.phases = phases
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Optional<GenericPhaseState.HydrationPhase>, \
+                _ _swiduxValue1: @autoclosure () -> Set<GenericPhaseState.HydrationPhase>) {
+                        self.boxed = _swiduxValue0()
+                        self.phases = _swiduxValue1()
                     }
                 }
 
@@ -1311,8 +1317,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> GenericPhaseStateObserver {
                         GenericPhaseStateObserver(
-                            boxed: state.boxed,
-                            phases: state.phases
+                            state.boxed,
+                            state.phases
                         )
                     }
 
@@ -1366,10 +1372,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var phases: [CollectionState.HydrationPhase]
                     fileprivate(set) var map: [CollectionState.HydrationPhase: CollectionState.HydrationPhase]
 
-                    fileprivate init(phases: [CollectionState.HydrationPhase], map: [CollectionState.HydrationPhase: \
-                CollectionState.HydrationPhase]) {
-                        self.phases = phases
-                        self.map = map
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> [CollectionState.HydrationPhase], \
+                _ _swiduxValue1: @autoclosure () -> [CollectionState.HydrationPhase: CollectionState.HydrationPhase]) {
+                        self.phases = _swiduxValue0()
+                        self.map = _swiduxValue1()
                     }
                 }
 
@@ -1379,8 +1385,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> CollectionStateObserver {
                         CollectionStateObserver(
-                            phases: state.phases,
-                            map: state.map
+                            state.phases,
+                            state.map
                         )
                     }
 
@@ -1445,11 +1451,12 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var handle: MixedNestedState.Handle?
                     fileprivate(set) var count: MixedNestedState.Count
 
-                    fileprivate init(config: MixedNestedState.Config, handle: MixedNestedState.Handle?, count: \
-                MixedNestedState.Count) {
-                        self.config = config
-                        self.handle = handle
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> MixedNestedState.Config, \
+                _ _swiduxValue1: @autoclosure () -> MixedNestedState.Handle?, \
+                _ _swiduxValue2: @autoclosure () -> MixedNestedState.Count) {
+                        self.config = _swiduxValue0()
+                        self.handle = _swiduxValue1()
+                        self.count = _swiduxValue2()
                     }
                 }
 
@@ -1459,9 +1466,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> MixedNestedStateObserver {
                         MixedNestedStateObserver(
-                            config: state.config,
-                            handle: state.handle,
-                            count: state.count
+                            state.config,
+                            state.handle,
+                            state.count
                         )
                     }
 
@@ -1518,8 +1525,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class MemberBaseStateObserver: Sendable {
                     fileprivate(set) var value: MemberBaseState.Wrapper.Inner
 
-                    fileprivate init(value: MemberBaseState.Wrapper.Inner) {
-                        self.value = value
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> MemberBaseState.Wrapper.Inner) {
+                        self.value = _swiduxValue0()
                     }
                 }
 
@@ -1529,7 +1536,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> MemberBaseStateObserver {
                         MemberBaseStateObserver(
-                            value: state.value
+                            state.value
                         )
                     }
 
@@ -1588,8 +1595,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class ShadowStateObserver: Sendable {
                     fileprivate(set) var phase: ShadowState.Phase
 
-                    fileprivate init(phase: ShadowState.Phase) {
-                        self.phase = phase
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> ShadowState.Phase) {
+                        self.phase = _swiduxValue0()
                     }
                 }
 
@@ -1599,7 +1606,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowStateObserver {
                         ShadowStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1650,8 +1657,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class SliceParentStateObserver: Sendable {
                     let child: SliceParentState.ChildState.Observer
 
-                    fileprivate init(child: SliceParentState.ChildState.Observer) {
-                        self.child = child
+                    fileprivate init(_ _swiduxValue0: SliceParentState.ChildState.Observer) {
+                        self.child = _swiduxValue0
                     }
                 }
 
@@ -1661,7 +1668,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceParentStateObserver {
                         SliceParentStateObserver(
-                            child: Swift.type(of: state.child).makeObserver(from: state.child)
+                            Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
@@ -1715,8 +1722,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class ComputedOnlyStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -1726,7 +1733,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ComputedOnlyStateObserver {
                         ComputedOnlyStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -1777,11 +1784,11 @@ final class SwiduxMacroTests: XCTestCase {
                     let inferredInit: DetailState.Observer
                     let required: RequiredState.Observer
 
-                    fileprivate init(customized: ChildState.Observer, inferredInit: DetailState.Observer, required: \
-                RequiredState.Observer) {
-                        self.customized = customized
-                        self.inferredInit = inferredInit
-                        self.required = required
+                    fileprivate init(_ _swiduxValue0: ChildState.Observer, _ _swiduxValue1: DetailState.Observer, \
+                _ _swiduxValue2: RequiredState.Observer) {
+                        self.customized = _swiduxValue0
+                        self.inferredInit = _swiduxValue1
+                        self.required = _swiduxValue2
                     }
                 }
 
@@ -1791,9 +1798,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> CustomSliceParentObserver {
                         CustomSliceParentObserver(
-                            customized: Swift.type(of: state.customized).makeObserver(from: state.customized),
-                            inferredInit: Swift.type(of: state.inferredInit).makeObserver(from: state.inferredInit),
-                            required: Swift.type(of: state.required).makeObserver(from: state.required)
+                            Swift.type(of: state.customized).makeObserver(from: state.customized),
+                            Swift.type(of: state.inferredInit).makeObserver(from: state.inferredInit),
+                            Swift.type(of: state.required).makeObserver(from: state.required)
                         )
                     }
 
@@ -1840,8 +1847,8 @@ final class SwiduxMacroTests: XCTestCase {
                 public final class PublicRequiredSliceParentObserver: Sendable {
                     public let required: ChildState.Observer
 
-                    fileprivate init(required: ChildState.Observer) {
-                        self.required = required
+                    fileprivate init(_ _swiduxValue0: ChildState.Observer) {
+                        self.required = _swiduxValue0
                     }
                 }
 
@@ -1851,7 +1858,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicRequiredSliceParentObserver {
                         PublicRequiredSliceParentObserver(
-                            required: Swift.type(of: state.required).makeObserver(from: state.required)
+                            Swift.type(of: state.required).makeObserver(from: state.required)
                         )
                     }
 
@@ -1894,8 +1901,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class QualifiedSliceParentObserver: Sendable {
                     let child: ChildState.Observer
 
-                    fileprivate init(child: ChildState.Observer) {
-                        self.child = child
+                    fileprivate init(_ _swiduxValue0: ChildState.Observer) {
+                        self.child = _swiduxValue0
                     }
                 }
 
@@ -1905,7 +1912,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> QualifiedSliceParentObserver {
                         QualifiedSliceParentObserver(
-                            child: Swift.type(of: state.child).makeObserver(from: state.child)
+                            Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
@@ -1954,9 +1961,9 @@ final class SwiduxMacroTests: XCTestCase {
                         fileprivate(set) var `default`: Int
                         let `switch`: `Child`.Observer
 
-                        fileprivate init(`default`: Int, `switch`: `Child`.Observer) {
-                            self.`default` = `default`
-                            self.`switch` = `switch`
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: `Child`.Observer) {
+                            self.`default` = _swiduxValue0()
+                            self.`switch` = _swiduxValue1
                         }
                     }
                 }
@@ -1967,8 +1974,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> `enum`.TypeObserver {
                         `enum`.TypeObserver(
-                            default: state.`default`,
-                            switch: Swift.type(of: state.`switch`).makeObserver(from: state.`switch`)
+                            state.`default`,
+                            Swift.type(of: state.`switch`).makeObserver(from: state.`switch`)
                         )
                     }
 
@@ -2016,8 +2023,8 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate final class StateObserver: Sendable {
                         fileprivate var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -2028,7 +2035,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Outer.StateObserver {
                         Outer.StateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2074,8 +2081,8 @@ final class SwiduxMacroTests: XCTestCase {
                     final class StateObserver: Sendable {
                         fileprivate(set) var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -2086,7 +2093,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> Outer.StateObserver {
                         Outer.StateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2132,8 +2139,8 @@ final class SwiduxMacroTests: XCTestCase {
                     final class StateObserver: Sendable {
                         fileprivate(set) var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -2144,7 +2151,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     public static func makeObserver(from state: Self) -> Feature.StateObserver {
                         Feature.StateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2190,8 +2197,8 @@ final class SwiduxMacroTests: XCTestCase {
                     final class StateObserver: Sendable {
                         fileprivate(set) var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -2202,7 +2209,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     package static func makeObserver(from state: Self) -> Feature.StateObserver {
                         Feature.StateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2248,8 +2255,8 @@ final class SwiduxMacroTests: XCTestCase {
                     final class StateObserver: Sendable {
                         fileprivate var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -2260,7 +2267,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Feature.StateObserver {
                         Feature.StateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2285,7 +2292,7 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testFunctionTypedPropertiesReceiveEscapingParameter() throws {
+    func testFunctionTypedPropertiesUseAutoclosureParameters() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -2306,9 +2313,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var onStep: (Int) -> Void
                     fileprivate(set) var onSendable: @Sendable () -> Void
 
-                    fileprivate init(onStep: @escaping (Int) -> Void, onSendable: @escaping @Sendable () -> Void) {
-                        self.onStep = onStep
-                        self.onSendable = onSendable
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> (Int) -> Void, \
+                _ _swiduxValue1: @autoclosure () -> @Sendable () -> Void) {
+                        self.onStep = _swiduxValue0()
+                        self.onSendable = _swiduxValue1()
                     }
                 }
 
@@ -2318,8 +2326,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> HandlerStateObserver {
                         HandlerStateObserver(
-                            onStep: state.onStep,
-                            onSendable: state.onSendable
+                            state.onStep,
+                            state.onSendable
                         )
                     }
 
@@ -2346,7 +2354,7 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testParenthesizedAndOptionalFunctionTypedPropertiesReceiveCorrectEscaping() throws {
+    func testParenthesizedAndOptionalFunctionTypedPropertiesUseAutoclosureParameters() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -2367,9 +2375,10 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var fn: ((Int) -> Void)
                     fileprivate(set) var opt: (() -> Void)?
 
-                    fileprivate init(fn: @escaping ((Int) -> Void), opt: (() -> Void)?) {
-                        self.fn = fn
-                        self.opt = opt
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> ((Int) -> Void), \
+                _ _swiduxValue1: @autoclosure () -> (() -> Void)?) {
+                        self.fn = _swiduxValue0()
+                        self.opt = _swiduxValue1()
                     }
                 }
 
@@ -2379,8 +2388,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ParenHandlerStateObserver {
                         ParenHandlerStateObserver(
-                            fn: state.fn,
-                            opt: state.opt
+                            state.fn,
+                            state.opt
                         )
                     }
 
@@ -2423,8 +2432,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class ParenSendableStateObserver: Sendable {
                     fileprivate(set) var cb: (@Sendable () -> Void)
 
-                    fileprivate init(cb: @escaping (@Sendable () -> Void)) {
-                        self.cb = cb
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> (@Sendable () -> Void)) {
+                        self.cb = _swiduxValue0()
                     }
                 }
 
@@ -2434,7 +2443,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ParenSendableStateObserver {
                         ParenSendableStateObserver(
-                            cb: state.cb
+                            state.cb
                         )
                     }
 
@@ -2477,8 +2486,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class FileDefaultStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -2488,7 +2497,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> FileDefaultStateObserver {
                         FileDefaultStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2539,8 +2548,8 @@ final class SwiduxMacroTests: XCTestCase {
                     final class GatedStateObserver: Sendable {
                         fileprivate(set) var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -2553,7 +2562,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.GatedStateObserver {
                         Feature.GatedStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2596,8 +2605,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class RestoreShadowStateObserver: Sendable {
                     fileprivate(set) var SwiduxRestore: Int
 
-                    fileprivate init(SwiduxRestore: Int) {
-                        self.SwiduxRestore = SwiduxRestore
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.SwiduxRestore = _swiduxValue0()
                     }
                 }
 
@@ -2607,7 +2616,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> RestoreShadowStateObserver {
                         RestoreShadowStateObserver(
-                            SwiduxRestore: state.SwiduxRestore
+                            state.SwiduxRestore
                         )
                     }
 
@@ -2649,8 +2658,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class InternalRestoreShadowStateObserver: Sendable {
                     fileprivate(set) var _SwiduxRestore: Int
 
-                    fileprivate init(_SwiduxRestore: Int) {
-                        self._SwiduxRestore = _SwiduxRestore
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self._SwiduxRestore = _swiduxValue0()
                     }
                 }
 
@@ -2660,7 +2669,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> InternalRestoreShadowStateObserver {
                         InternalRestoreShadowStateObserver(
-                            _SwiduxRestore: state._SwiduxRestore
+                            state._SwiduxRestore
                         )
                     }
 
@@ -2721,11 +2730,12 @@ final class SwiduxMacroTests: XCTestCase {
                     public fileprivate(set) var pkg: Int
                     public fileprivate(set) var note: String?
 
-                    fileprivate init(secret: Int, fileLocal: Int, pkg: Int, note: String?) {
-                        self.secret = secret
-                        self.fileLocal = fileLocal
-                        self.pkg = pkg
-                        self.note = note
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: @autoclosure () -> Int, \
+                _ _swiduxValue2: @autoclosure () -> Int, _ _swiduxValue3: @autoclosure () -> String?) {
+                        self.secret = _swiduxValue0()
+                        self.fileLocal = _swiduxValue1()
+                        self.pkg = _swiduxValue2()
+                        self.note = _swiduxValue3()
                     }
                 }
 
@@ -2735,10 +2745,10 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     public static func makeObserver(from state: Self) -> SetterStateObserver {
                         SetterStateObserver(
-                            secret: state.secret,
-                            fileLocal: state.fileLocal,
-                            pkg: state.pkg,
-                            note: state.note
+                            state.secret,
+                            state.fileLocal,
+                            state.pkg,
+                            state.note
                         )
                     }
 
@@ -2787,8 +2797,8 @@ final class SwiduxMacroTests: XCTestCase {
                 final class ObserverObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -2798,7 +2808,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ObserverObserver {
                         ObserverObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -2850,8 +2860,8 @@ final class SwiduxMacroTests: XCTestCase {
                         final class InnerObserver: Sendable {
                             fileprivate(set) var value: Int
 
-                            fileprivate init(value: Int) {
-                                self.value = value
+                            fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                                self.value = _swiduxValue0()
                             }
                         }
                         var sibling: ChildState = .init()
@@ -2864,9 +2874,9 @@ final class SwiduxMacroTests: XCTestCase {
                         let sibling: ChildState.Observer
                         let inner: State.Inner.Observer
 
-                        fileprivate init(sibling: ChildState.Observer, inner: State.Inner.Observer) {
-                            self.sibling = sibling
-                            self.inner = inner
+                        fileprivate init(_ _swiduxValue0: ChildState.Observer, _ _swiduxValue1: State.Inner.Observer) {
+                            self.sibling = _swiduxValue0
+                            self.inner = _swiduxValue1
                         }
                     }
                 }
@@ -2877,7 +2887,7 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.State.InnerObserver {
                         Feature.State.InnerObserver(
-                            value: state.value
+                            state.value
                         )
                     }
 
@@ -2904,8 +2914,8 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.StateObserver {
                         Feature.StateObserver(
-                            sibling: Swift.type(of: state.sibling).makeObserver(from: state.sibling),
-                            inner: Swift.type(of: state.inner).makeObserver(from: state.inner)
+                            Swift.type(of: state.sibling).makeObserver(from: state.sibling),
+                            Swift.type(of: state.inner).makeObserver(from: state.inner)
                         )
                     }
 
@@ -2932,7 +2942,7 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testNestedFunctionTypeAliasPropertiesEmitEscapingInObserverInit() throws {
+    func testNestedFunctionTypeAliasPropertiesUseAutoclosureParameters() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -2963,13 +2973,14 @@ final class SwiduxMacroTests: XCTestCase {
                     fileprivate(set) var onWrapped: AliasClosureState.WrappedCallback
                     fileprivate(set) var onOptional: AliasClosureState.Callback?
 
-                    fileprivate init(onDone: @escaping AliasClosureState.Callback, onSelfDone: \
-                @escaping AliasClosureState.Callback, onWrapped: @escaping AliasClosureState.WrappedCallback, \
-                onOptional: AliasClosureState.Callback?) {
-                        self.onDone = onDone
-                        self.onSelfDone = onSelfDone
-                        self.onWrapped = onWrapped
-                        self.onOptional = onOptional
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> AliasClosureState.Callback, \
+                _ _swiduxValue1: @autoclosure () -> AliasClosureState.Callback, \
+                _ _swiduxValue2: @autoclosure () -> AliasClosureState.WrappedCallback, \
+                _ _swiduxValue3: @autoclosure () -> AliasClosureState.Callback?) {
+                        self.onDone = _swiduxValue0()
+                        self.onSelfDone = _swiduxValue1()
+                        self.onWrapped = _swiduxValue2()
+                        self.onOptional = _swiduxValue3()
                     }
                 }
 
@@ -2979,10 +2990,10 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> AliasClosureStateObserver {
                         AliasClosureStateObserver(
-                            onDone: state.onDone,
-                            onSelfDone: state.onSelfDone,
-                            onWrapped: state.onWrapped,
-                            onOptional: state.onOptional
+                            state.onDone,
+                            state.onSelfDone,
+                            state.onWrapped,
+                            state.onOptional
                         )
                     }
 
@@ -3013,7 +3024,7 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
-    func testGenericAndOuterQualifiedNestedFunctionTypeAliasesReceiveEscaping() throws {
+    func testGenericAndOuterQualifiedNestedFunctionTypeAliasesUseAutoclosureParameters() throws {
         assertMacroExpansion(
             """
             enum OuterNS {
@@ -3044,11 +3055,12 @@ final class SwiduxMacroTests: XCTestCase {
                         fileprivate(set) var onIntAlias: NestedAliasState.IntHandler
                         fileprivate(set) var onQualified: OuterNS.NestedAliasState.Handler<Int>
 
-                        fileprivate init(onInt: @escaping NestedAliasState.Handler<Int>, onIntAlias: \
-                @escaping NestedAliasState.IntHandler, onQualified: @escaping OuterNS.NestedAliasState.Handler<Int>) {
-                            self.onInt = onInt
-                            self.onIntAlias = onIntAlias
-                            self.onQualified = onQualified
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> NestedAliasState.Handler<Int>, \
+                _ _swiduxValue1: @autoclosure () -> NestedAliasState.IntHandler, \
+                _ _swiduxValue2: @autoclosure () -> OuterNS.NestedAliasState.Handler<Int>) {
+                            self.onInt = _swiduxValue0()
+                            self.onIntAlias = _swiduxValue1()
+                            self.onQualified = _swiduxValue2()
                         }
                     }
                 }
@@ -3059,9 +3071,9 @@ final class SwiduxMacroTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> OuterNS.NestedAliasStateObserver {
                         OuterNS.NestedAliasStateObserver(
-                            onInt: state.onInt,
-                            onIntAlias: state.onIntAlias,
-                            onQualified: state.onQualified
+                            state.onInt,
+                            state.onIntAlias,
+                            state.onQualified
                         )
                     }
 

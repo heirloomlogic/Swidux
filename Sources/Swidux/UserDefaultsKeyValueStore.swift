@@ -34,7 +34,7 @@ public import os
 /// so any holder must opt in explicitly. Reads and writes against
 /// `UserDefaults` are safe to perform from any actor.
 public struct UserDefaultsKeyValueStore: KeyValueStore, @unchecked Sendable {
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let logger: Logger

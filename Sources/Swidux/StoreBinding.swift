@@ -85,7 +85,7 @@ extension Store {
         Binding(
             get: { self.observer[keyPath: keyPath] },
             set: { isPresented in
-                if !isPresented {
+                if !isPresented, self.observer[keyPath: keyPath] {
                     self.send(action())
                 }
             }
@@ -108,7 +108,30 @@ extension Store {
         Binding(
             get: { self.observer[keyPath: keyPath] != nil },
             set: { isPresented in
-                if !isPresented {
+                if !isPresented, self.observer[keyPath: keyPath] != nil {
+                    self.send(action())
+                }
+            }
+        )
+    }
+
+    /// Creates a SwiftUI item-presentation `Binding<Value?>` from an optional
+    /// observer property, dispatching `dismiss` when SwiftUI sets the binding
+    /// back to `nil`.
+    ///
+    /// - Parameters:
+    ///   - keyPath: A keypath to an optional presentation item on the observer.
+    ///   - action: The action dispatched when SwiftUI clears the item.
+    /// - Returns: An optional binding suitable for `.sheet(item:)`,
+    ///   `.fullScreenCover(item:)`, `.popover(item:)`, or `.navigationDestination(item:)`.
+    public func binding<Value>(
+        item keyPath: KeyPath<State.Observer, Value?>,
+        dismiss action: @autoclosure @escaping () -> Action
+    ) -> Binding<Value?> {
+        Binding(
+            get: { self.observer[keyPath: keyPath] },
+            set: { item in
+                if item == nil, self.observer[keyPath: keyPath] != nil {
                     self.send(action())
                 }
             }
@@ -160,34 +183,22 @@ private struct UndoManagerBindingModifier<
 
 @MainActor
 final class BoundStoreTracker<State: SwiduxObservable, Action: Sendable> {
+    private let token = UUID()
     weak var store: Store<State, Action>?
-    weak var undoManager: UndoManager?
 
     func bind(store: Store<State, Action>, undoManager: UndoManager?) {
-        if let previous = self.store, previous !== store,
-            previous.undoManager === self.undoManager
-        {
-            previous.undoManager = nil
+        if let previous = self.store, previous !== store {
+            previous.unbindEnvironmentUndoManager(token: token)
         }
-        if let undoManager {
-            store.undoManager = undoManager
-        } else if store.undoManager === self.undoManager {
-            store.undoManager = nil
-        }
+        store.bindEnvironmentUndoManager(undoManager, token: token)
         self.store = store
-        self.undoManager = undoManager
     }
 
-    func detach(store: Store<State, Action>, undoManager: UndoManager?) {
-        if let previous = self.store, previous.undoManager === self.undoManager {
-            previous.undoManager = nil
+    func detach(store: Store<State, Action>, undoManager _: UndoManager?) {
+        if let previous = self.store, previous !== store {
+            previous.unbindEnvironmentUndoManager(token: token)
         }
-        if store.undoManager === undoManager
-            || (undoManager == nil && store.undoManager === self.undoManager)
-        {
-            store.undoManager = nil
-        }
+        store.unbindEnvironmentUndoManager(token: token)
         self.store = nil
-        self.undoManager = nil
     }
 }

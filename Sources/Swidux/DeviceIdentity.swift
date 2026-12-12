@@ -54,7 +54,14 @@ extension KeyValueStore {
     public func deviceIdentity(key: KVKey<String> = .deviceID) -> String {
         switch lookup(key) {
         case .found(let existing):
-            return existing
+            if existing.contains(where: { !$0.isWhitespace }) {
+                return existing
+            }
+            let minted = UUID().uuidString
+            guard setValue(minted, for: key) else {
+                return DeviceIdentitySessionCache.identity(for: self, key: key)
+            }
+            return value(key) ?? minted
         case .undecodable(let data):
             if let recovered = DeviceIdentityRecovery.recoverIdentity(fromUndecodable: data) {
                 _ = setValue(recovered, for: key)
@@ -79,6 +86,7 @@ extension KeyValueStore {
 
 private enum DeviceIdentityStoreLocation: Hashable, Sendable {
     case keychain(KeychainKeyValueStore.StoreIdentity)
+    case userDefaults(ObjectIdentifier)
     case valueType(ObjectIdentifier)
 }
 
@@ -112,6 +120,12 @@ enum DeviceIdentitySessionCache {
     static func identity(for store: any KeyValueStore, key: KVKey<String>) -> String {
         if let keychain = store as? KeychainKeyValueStore {
             return cachedValue(for: .keychain(keychain.storeIdentity), keyName: key.name)
+        }
+        if let userDefaultsStore = store as? UserDefaultsKeyValueStore {
+            return cachedValue(
+                for: .userDefaults(ObjectIdentifier(userDefaultsStore.defaults)),
+                keyName: key.name
+            )
         }
         // `AnyObject` boxes value types into transient heap boxes; distinguish
         // class instances via `type(of: store) is AnyClass`.

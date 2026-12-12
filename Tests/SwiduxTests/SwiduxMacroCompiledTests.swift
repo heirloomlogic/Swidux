@@ -634,6 +634,62 @@ struct SwiduxMacroCompiledTests {
         shadowStore.send(7)
         #expect(shadowStore.child.count == 7)
     }
+
+    @Test("File-scope, outer-enum, module-qualified closure types, and keyword @Slice names compile")
+    func externalClosureAliasesAndKeywordSlicesCompile() {
+        let log = SendableBox(0)
+        let closureStore = Store<ExternalClosureAliasState, Int>(
+            initialState: ExternalClosureAliasState(
+                onFile: { log.value += $0 },
+                onOuter: { log.value += 100 },
+                onSend: { log.value += $0 * 10 }
+            ),
+            reducer: { _, _ in nil }
+        )
+        closureStore.onFile(3)
+        closureStore.onOuter()
+        closureStore.onSend(2)
+        #expect(log.value == 123)
+
+        let keywordStore = Store<KeywordSliceHostState, Int>(
+            initialState: KeywordSliceHostState(),
+            reducer: { state, delta in
+                state.`inout`.count += delta
+                state.`self`.count += delta * 2
+                return nil
+            },
+            undo: UndoPlugin<KeywordSliceHostState, Int>()
+        )
+        keywordStore.send(3)
+        #expect(keywordStore.`inout`.count == 3)
+        #expect(keywordStore.`self`.count == 6)
+        keywordStore.undo()
+        #expect(keywordStore.`inout`.count == 0)
+        #expect(keywordStore.`self`.count == 0)
+    }
+
+    @Test("_SwiduxRestore restores Identifiable arrays by ID while skipping opted-out child slices")
+    func restoreIdentifiableArrayByIDFifo() {
+        let current = [
+            IdentifiableEntry(id: 1, title: "live-1", pinned: PinnedState(value: 91)),
+            IdentifiableEntry(id: 1, title: "live-1b", pinned: PinnedState(value: 92)),
+            IdentifiableEntry(id: 3, title: "extra", pinned: PinnedState(value: 93)),
+        ]
+        let snapshot = [
+            IdentifiableEntry(id: 2, title: "added-2", pinned: PinnedState(value: 12)),
+            IdentifiableEntry(id: 1, title: "old-1", pinned: PinnedState(value: 11)),
+            IdentifiableEntry(id: 1, title: "old-1b", pinned: PinnedState(value: 13)),
+        ]
+
+        let restored = _SwiduxRestore.restored(current, from: snapshot)
+        #expect(
+            restored == [
+                IdentifiableEntry(id: 2, title: "added-2", pinned: PinnedState(value: 12)),
+                IdentifiableEntry(id: 1, title: "old-1", pinned: PinnedState(value: 91)),
+                IdentifiableEntry(id: 1, title: "old-1b", pinned: PinnedState(value: 92)),
+            ])
+        #expect(_SwiduxRestore.restored(current, from: current) == current)
+    }
 }
 
 @Swidux
@@ -809,4 +865,35 @@ private nonisolated struct SliceFeatureHostState: Equatable, Sendable {
     // swift-format-ignore: AlwaysUseLowerCamelCase
     var SliceFeature: String = "ok"
     @Slice var child: SliceFeature.Child = .init()
+}
+
+private typealias FileScopeIntCallback = @Sendable (Int) -> Void
+
+private enum OuterClosureHost {
+    typealias VoidHandler = @Sendable () -> Void
+}
+
+@Swidux
+private nonisolated struct ExternalClosureAliasState: Equatable, Sendable {
+    var tag: Int = 0
+    var onFile: FileScopeIntCallback = { _ in }
+    var onOuter: OuterClosureHost.VoidHandler = {}
+    var onSend: Swidux.Send<Int> = { _ in }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tag == rhs.tag
+    }
+}
+
+@Swidux
+private nonisolated struct KeywordSliceHostState: Equatable, Sendable {
+    @Slice var `inout`: SliceChildState = .init()
+    @Slice var `self`: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct IdentifiableEntry: Identifiable, Equatable, Sendable {
+    let id: Int
+    var title: String = ""
+    @Slice var pinned: PinnedState = .init()
 }

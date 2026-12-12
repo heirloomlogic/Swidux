@@ -50,8 +50,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class FlagStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -61,7 +61,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> FlagStateObserver {
                         FlagStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -109,8 +109,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class PairStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -120,7 +120,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> PairStateObserver {
                         PairStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -168,8 +168,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class LazyStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -179,7 +179,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> LazyStateObserver {
                         LazyStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -278,8 +278,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 fileprivate final class HiddenStateObserver: Sendable {
                     fileprivate var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -289,7 +289,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> HiddenStateObserver {
                         HiddenStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -342,10 +342,11 @@ final class UnsupportedShapeTests: XCTestCase {
                     fileprivate(set) var kind: String
                     fileprivate(set) var count: Int
 
-                    fileprivate init(id: UUID, kind: String, count: Int) {
-                        self.id = id
-                        self.kind = kind
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> UUID, \
+                _ _swiduxValue1: @autoclosure () -> String, _ _swiduxValue2: @autoclosure () -> Int) {
+                        self.id = _swiduxValue0()
+                        self.kind = _swiduxValue1()
+                        self.count = _swiduxValue2()
                     }
                 }
 
@@ -355,9 +356,9 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> KeyedStateObserver {
                         KeyedStateObserver(
-                            id: state.id,
-                            kind: state.kind,
-                            count: state.count
+                            state.id,
+                            state.kind,
+                            state.count
                         )
                     }
 
@@ -459,8 +460,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class HostStateObserver: Sendable {
                     fileprivate(set) var child: ChildState?
 
-                    fileprivate init(child: ChildState?) {
-                        self.child = child
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> ChildState?) {
+                        self.child = _swiduxValue0()
                     }
                 }
 
@@ -470,7 +471,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
                         HostStateObserver(
-                            child: state.child
+                            state.child
                         )
                     }
 
@@ -529,10 +530,11 @@ final class UnsupportedShapeTests: XCTestCase {
                     fileprivate(set) var limit: Int
                     fileprivate(set) var other: PhaseState.Phase
 
-                    fileprivate init(phase: PhaseState.Phase, limit: Int, other: PhaseState.Phase) {
-                        self.phase = phase
-                        self.limit = limit
-                        self.other = other
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> PhaseState.Phase, \
+                _ _swiduxValue1: @autoclosure () -> Int, _ _swiduxValue2: @autoclosure () -> PhaseState.Phase) {
+                        self.phase = _swiduxValue0()
+                        self.limit = _swiduxValue1()
+                        self.other = _swiduxValue2()
                     }
                 }
 
@@ -542,9 +544,9 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> PhaseStateObserver {
                         PhaseStateObserver(
-                            phase: state.phase,
-                            limit: state.limit,
-                            other: state.other
+                            state.phase,
+                            state.limit,
+                            state.other
                         )
                     }
 
@@ -629,8 +631,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class FlagStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -640,7 +642,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> FlagStateObserver {
                         FlagStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -687,8 +689,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class HostStateObserver: Sendable {
                     let ChildState: ChildState.Observer
 
-                    fileprivate init(ChildState: ChildState.Observer) {
-                        self.ChildState = ChildState
+                    fileprivate init(_ _swiduxValue0: ChildState.Observer) {
+                        self.ChildState = _swiduxValue0
                     }
                 }
 
@@ -698,7 +700,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
                         HostStateObserver(
-                            ChildState: Swift.type(of: state.ChildState).makeObserver(from: state.ChildState)
+                            Swift.type(of: state.ChildState).makeObserver(from: state.ChildState)
                         )
                     }
 
@@ -753,9 +755,9 @@ final class UnsupportedShapeTests: XCTestCase {
                     let first: ChildState.Observer
                     let second: ChildState.Observer
 
-                    fileprivate init(first: ChildState.Observer, second: ChildState.Observer) {
-                        self.first = first
-                        self.second = second
+                    fileprivate init(_ _swiduxValue0: ChildState.Observer, _ _swiduxValue1: ChildState.Observer) {
+                        self.first = _swiduxValue0
+                        self.second = _swiduxValue1
                     }
                 }
 
@@ -765,8 +767,8 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceDefaultStateObserver {
                         SliceDefaultStateObserver(
-                            first: Swift.type(of: state.first).makeObserver(from: state.first),
-                            second: Swift.type(of: state.second).makeObserver(from: state.second)
+                            Swift.type(of: state.first).makeObserver(from: state.first),
+                            Swift.type(of: state.second).makeObserver(from: state.second)
                         )
                     }
 
@@ -949,8 +951,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class StaticDefaultStateObserver: Sendable {
                     fileprivate(set) var count: Int
 
-                    fileprivate init(count: Int) {
-                        self.count = count
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
                     }
                 }
 
@@ -960,7 +962,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> StaticDefaultStateObserver {
                         StaticDefaultStateObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -1009,8 +1011,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class OuterStateObserver: Sendable {
                     fileprivate(set) var phase: OuterState.Phase
 
-                    fileprivate init(phase: OuterState.Phase) {
-                        self.phase = phase
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> OuterState.Phase) {
+                        self.phase = _swiduxValue0()
                     }
                 }
 
@@ -1020,7 +1022,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> OuterStateObserver {
                         OuterStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1075,8 +1077,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class SelfQualifiedPrivateStateObserver: Sendable {
                     fileprivate(set) var phase: SelfQualifiedPrivateState.Phase
 
-                    fileprivate init(phase: SelfQualifiedPrivateState.Phase) {
-                        self.phase = phase
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> SelfQualifiedPrivateState.Phase) {
+                        self.phase = _swiduxValue0()
                     }
                 }
 
@@ -1086,7 +1088,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SelfQualifiedPrivateStateObserver {
                         SelfQualifiedPrivateStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1144,8 +1146,8 @@ final class UnsupportedShapeTests: XCTestCase {
                     final class InnerStateObserver: Sendable {
                         fileprivate(set) var phase: Outer.InnerState.Phase
 
-                        fileprivate init(phase: Outer.InnerState.Phase) {
-                            self.phase = phase
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Outer.InnerState.Phase) {
+                            self.phase = _swiduxValue0()
                         }
                     }
                 }
@@ -1156,7 +1158,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> Outer.InnerStateObserver {
                         Outer.InnerStateObserver(
-                            phase: state.phase
+                            state.phase
                         )
                     }
 
@@ -1217,8 +1219,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class ConditionalTypeStateObserver: Sendable {
                     fileprivate(set) var mode: ConditionalTypeState.Mode
 
-                    fileprivate init(mode: ConditionalTypeState.Mode) {
-                        self.mode = mode
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> ConditionalTypeState.Mode) {
+                        self.mode = _swiduxValue0()
                     }
                 }
 
@@ -1228,7 +1230,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ConditionalTypeStateObserver {
                         ConditionalTypeStateObserver(
-                            mode: state.mode
+                            state.mode
                         )
                     }
 
@@ -1281,12 +1283,12 @@ final class UnsupportedShapeTests: XCTestCase {
             """
             @Swidux
             struct SwiduxLetSliceState: Equatable, Sendable {
-                @Slice let fixed: ChildState = .init()
+                @Slice let fixed: ChildState
             }
             """,
             expandedSource: """
                 struct SwiduxLetSliceState: Equatable, Sendable {
-                    let fixed: ChildState = .init()
+                    let fixed: ChildState
                 }
 
                 @Observable
@@ -1294,8 +1296,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class SwiduxLetSliceStateObserver: Sendable {
                     fileprivate(set) var fixed: ChildState
 
-                    fileprivate init(fixed: ChildState) {
-                        self.fixed = fixed
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> ChildState) {
+                        self.fixed = _swiduxValue0()
                     }
                 }
 
@@ -1305,7 +1307,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SwiduxLetSliceStateObserver {
                         SwiduxLetSliceStateObserver(
-                            fixed: state.fixed
+                            state.fixed
                         )
                     }
 
@@ -1322,7 +1324,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
-
+                        self.fixed = _SwiduxRestore.restored(current.fixed, from: snapshot.fixed)
                     }
                 }
                 """,
@@ -1349,8 +1351,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class ForeignSliceStateObserver: Sendable {
                     fileprivate(set) var child: ChildState
 
-                    fileprivate init(child: ChildState) {
-                        self.child = child
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> ChildState) {
+                        self.child = _swiduxValue0()
                     }
                 }
 
@@ -1360,7 +1362,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ForeignSliceStateObserver {
                         ForeignSliceStateObserver(
-                            child: state.child
+                            state.child
                         )
                     }
 
@@ -1404,9 +1406,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     let Feature: OtherState.Observer
                     let sub: Feature.ChildState.Observer
 
-                    fileprivate init(Feature: OtherState.Observer, sub: Feature.ChildState.Observer) {
-                        self.Feature = Feature
-                        self.sub = sub
+                    fileprivate init(_ _swiduxValue0: OtherState.Observer, \
+                _ _swiduxValue1: Feature.ChildState.Observer) {
+                        self.Feature = _swiduxValue0
+                        self.sub = _swiduxValue1
                     }
                 }
 
@@ -1416,8 +1419,8 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowQualifierStateObserver {
                         ShadowQualifierStateObserver(
-                            Feature: Swift.type(of: state.Feature).makeObserver(from: state.Feature),
-                            sub: Swift.type(of: state.sub).makeObserver(from: state.sub)
+                            Swift.type(of: state.Feature).makeObserver(from: state.Feature),
+                            Swift.type(of: state.sub).makeObserver(from: state.sub)
                         )
                     }
 
@@ -1466,9 +1469,9 @@ final class UnsupportedShapeTests: XCTestCase {
                     fileprivate(set) var Swift: String
                     let child: ChildState.Observer
 
-                    fileprivate init(Swift: String, child: ChildState.Observer) {
-                        self.Swift = Swift
-                        self.child = child
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> String, _ _swiduxValue1: ChildState.Observer) {
+                        self.Swift = _swiduxValue0()
+                        self.child = _swiduxValue1
                     }
                 }
 
@@ -1478,8 +1481,8 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SwiftModuleShadowStateObserver {
                         SwiftModuleShadowStateObserver(
-                            Swift: state.Swift,
-                            child: Swift.type(of: state.child).makeObserver(from: state.child)
+                            state.Swift,
+                            Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
 
@@ -1538,10 +1541,11 @@ final class UnsupportedShapeTests: XCTestCase {
                     fileprivate(set) var count: Int
                     fileprivate(set) var `_$observationRegistrar`: Int
 
-                    fileprivate init(_count: Int, count: Int, `_$observationRegistrar`: Int) {
-                        self._count = _count
-                        self.count = count
-                        self.`_$observationRegistrar` = `_$observationRegistrar`
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: @autoclosure () -> Int, \
+                _ _swiduxValue2: @autoclosure () -> Int) {
+                        self._count = _swiduxValue0()
+                        self.count = _swiduxValue1()
+                        self.`_$observationRegistrar` = _swiduxValue2()
                     }
                 }
 
@@ -1551,9 +1555,9 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> CollisionStateObserver {
                         CollisionStateObserver(
-                            _count: state._count,
-                            count: state.count,
-                            _$observationRegistrar: state.`_$observationRegistrar`
+                            state._count,
+                            state.count,
+                            state.`_$observationRegistrar`
                         )
                     }
 
@@ -1619,8 +1623,8 @@ final class UnsupportedShapeTests: XCTestCase {
                     fileprivate final class InnerObserver: Sendable {
                         fileprivate var count: Int
 
-                        fileprivate init(count: Int) {
-                            self.count = count
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                            self.count = _swiduxValue0()
                         }
                     }
                 }
@@ -1631,7 +1635,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Container.InnerObserver {
                         Container.InnerObserver(
-                            count: state.count
+                            state.count
                         )
                     }
 
@@ -1680,8 +1684,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class BoxedStateObserver: Sendable {
                     fileprivate(set) var item: BoxedState.Box<Int>
 
-                    fileprivate init(item: BoxedState.Box<Int>) {
-                        self.item = item
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> BoxedState.Box<Int>) {
+                        self.item = _swiduxValue0()
                     }
                 }
 
@@ -1691,7 +1695,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> BoxedStateObserver {
                         BoxedStateObserver(
-                            item: state.item
+                            state.item
                         )
                     }
 
@@ -1709,6 +1713,213 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.item = _SwiduxRestore.restored(current.item, from: snapshot.item)
+                    }
+                }
+                """,
+            macros: swidux
+        )
+    }
+
+    func testNonLiteralConstantDefaultIsDiagnosedAndLiteralLetsAreAllowed() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct NonLiteralLetState: Equatable, Sendable {
+                let id: UUID = UUID()
+                let stamp: Date = .now
+                let child: Child = .init()
+                var count: Int = 0
+            }
+            """,
+            expandedSource: """
+                struct NonLiteralLetState: Equatable, Sendable {
+                    let id: UUID = UUID()
+                    let stamp: Date = .now
+                    let child: Child = .init()
+                    var count: Int = 0
+                }
+
+                @Observable
+                @MainActor
+                final class NonLiteralLetStateObserver: Sendable {
+                    fileprivate(set) var count: Int
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
+                    }
+                }
+
+                extension NonLiteralLetState: SwiduxObservable {
+                    typealias Observer = NonLiteralLetStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> NonLiteralLetStateObserver {
+                        NonLiteralLetStateObserver(
+                            state.count
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: NonLiteralLetStateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(message: Message.nonLiteralConstantDefault("id"), line: 3, column: 20),
+                DiagnosticSpec(message: Message.nonLiteralConstantDefault("stamp"), line: 4, column: 23),
+                DiagnosticSpec(message: Message.nonLiteralConstantDefault("child"), line: 5, column: 24),
+            ],
+            macros: swidux
+        )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct LiteralLetsState: Equatable, Sendable {
+                let offset: Int = -1
+                let label: String = "a"
+                let tags: [String] = []
+                let map: [String: Int] = [:]
+                let note: String? = nil
+            }
+            """,
+            expandedSource: """
+                struct LiteralLetsState: Equatable, Sendable {
+                    let offset: Int = -1
+                    let label: String = "a"
+                    let tags: [String] = []
+                    let map: [String: Int] = [:]
+                    let note: String? = nil
+                }
+
+                @Observable
+                @MainActor
+                final class LiteralLetsStateObserver: Sendable {
+                    fileprivate(set) var offset: Int
+                    fileprivate(set) var label: String
+                    fileprivate(set) var tags: [String]
+                    fileprivate(set) var map: [String: Int]
+                    fileprivate(set) var note: String?
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, \
+                _ _swiduxValue1: @autoclosure () -> String, _ _swiduxValue2: @autoclosure () -> [String], \
+                _ _swiduxValue3: @autoclosure () -> [String: Int], _ _swiduxValue4: @autoclosure () -> String?) {
+                        self.offset = _swiduxValue0()
+                        self.label = _swiduxValue1()
+                        self.tags = _swiduxValue2()
+                        self.map = _swiduxValue3()
+                        self.note = _swiduxValue4()
+                    }
+                }
+
+                extension LiteralLetsState: SwiduxObservable {
+                    typealias Observer = LiteralLetsStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> LiteralLetsStateObserver {
+                        LiteralLetsStateObserver(
+                            state.offset,
+                            state.label,
+                            state.tags,
+                            state.map,
+                            state.note
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: LiteralLetsStateObserver) {
+                        observer.offset = snapshot.offset
+                        observer.label = snapshot.label
+                        observer.tags = snapshot.tags
+                        observer.map = snapshot.map
+                        observer.note = snapshot.note
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+
+                    }
+                }
+                """,
+            macros: swidux
+        )
+    }
+
+    func testSiblingEnclosingPathPrivateNestedTypeNoFalsePositive() throws {
+        assertMacroExpansion(
+            """
+            enum FeatureB {
+                @Swidux
+                struct Target: Equatable, Sendable {
+                    private enum State: Equatable, Sendable {
+                        case idle
+                    }
+                    var sibling: FeatureA.Target.State = .init()
+                }
+            }
+            """,
+            expandedSource: """
+                enum FeatureB {
+                    struct Target: Equatable, Sendable {
+                        private enum State: Equatable, Sendable {
+                            case idle
+                        }
+                        var sibling: FeatureA.Target.State = .init()
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class TargetObserver: Sendable {
+                        fileprivate(set) var sibling: FeatureA.Target.State
+
+                        fileprivate init(_ _swiduxValue0: @autoclosure () -> FeatureA.Target.State) {
+                            self.sibling = _swiduxValue0()
+                        }
+                    }
+                }
+
+                extension FeatureB.Target: SwiduxObservable {
+                    typealias Observer = FeatureB.TargetObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> FeatureB.TargetObserver {
+                        FeatureB.TargetObserver(
+                            state.sibling
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: FeatureB.TargetObserver) {
+                        observer.sibling = snapshot.sibling
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.sibling = _SwiduxRestore.restored(current.sibling, from: snapshot.sibling)
                     }
                 }
                 """,
@@ -1740,5 +1951,8 @@ private enum Message {
     static let mainActor =
         "@Swidux state structs cannot be marked @MainActor; mark the struct 'nonisolated' so it can cross the MainActor boundary in Store"
     static let sliceMisused = "@Slice can only be applied to a stored instance 'var' property"
+    static func nonLiteralConstantDefault(_ name: String) -> String {
+        "Constant stored property '\(name)' has a non-literal default value; each restore creates a new instance from the initializer rather than copying '\(name)', so use a literal default, drop the initializer, or make it 'var'"
+    }
 }
 #endif

@@ -145,6 +145,38 @@ struct DeviceIdentityTests {
         }
         #expect(UUID(uuidString: companion.deviceIdentity()) != nil)
     }
+
+    @Test("rejects empty or whitespace-only persisted device IDs and mints a fresh UUID")
+    func rejectsEmptyAndWhitespacePersistedIdentity() {
+        for blank in ["", "   \n\t "] {
+            let store = InMemoryKeyValueStore()
+            store.setValue(blank, for: .deviceID)
+            let id = store.deviceIdentity()
+            #expect(UUID(uuidString: id) != nil)
+            #expect(store.value(.deviceID) == id)
+        }
+    }
+
+    @Test("distinct UserDefaults suites do not share cached session device identity")
+    func distinctUserDefaultsSuitesIsolateSessionCache() throws {
+        let suiteA = "swidux.test.identity.\(UUID().uuidString)"
+        let suiteB = "swidux.test.identity.\(UUID().uuidString)"
+        let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+        let defaultsB = try #require(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let kvA = UserDefaultsKeyValueStore(suite: defaultsA)
+        let kvB = UserDefaultsKeyValueStore(suite: defaultsB)
+
+        let idA = kvA.deviceIdentity()
+        let idB = kvB.deviceIdentity()
+        #expect(idA != idB)
+        #expect(kvA.deviceIdentity() == idA)
+        #expect(kvB.deviceIdentity() == idB)
+    }
 }
 
 /// A store whose reads return a fixed winner once anything has been written —

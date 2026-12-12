@@ -11,7 +11,7 @@ public import Foundation
 /// Failures reported by ``TestStore`` assertions.
 public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable, Hashable {
     /// State after reduction did not match the expected mutation closure.
-    case stateMismatch(expected: String, actual: String)
+    case stateMismatch(expected: String, actual: String, differences: [String])
     /// The next received action did not match the expected action or predicate.
     case unexpectedAction(expected: String, actual: String)
     /// No effect-dispatched action arrived before `timeout`.
@@ -24,8 +24,18 @@ public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Send
     /// Human-readable description of the failure.
     public var description: String {
         switch self {
-        case .stateMismatch(let expected, let actual):
-            "State mismatch.\nExpected: \(expected)\nActual:   \(actual)"
+        case .stateMismatch(let expected, let actual, let differences):
+            if differences.isEmpty {
+                "State mismatch.\nExpected: \(expected)\nActual:   \(actual)"
+            } else {
+                """
+                State mismatch.
+                Differences:
+                \(differences.map { "  • \($0)" }.joined(separator: "\n"))
+                Expected: \(expected)
+                Actual:   \(actual)
+                """
+            }
         case .unexpectedAction(let expected, let actual):
             "Expected action \(expected), but received \(actual)."
         case .timedOutWaitingForAction(let description, let timeout):
@@ -190,7 +200,7 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     ///   - action: Action to send into the store.
     ///   - assert: Optional closure mutating `expected` into the expected
     ///     post-reduction state.
-    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if the
+    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:differences:)`` if the
     ///   actual state differs from `expected`, or any error thrown by `assert`.
     public func send(
         _ action: Action,
@@ -208,7 +218,8 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         guard actual == expected else {
             throw TestStoreError.stateMismatch(
                 expected: String(describing: expected),
-                actual: String(describing: actual)
+                actual: String(describing: actual),
+                differences: describeStateDifferences(expected: expected, actual: actual)
             )
         }
     }
@@ -252,7 +263,8 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         guard event.stateAfter == expected else {
             throw TestStoreError.stateMismatch(
                 expected: String(describing: expected),
-                actual: String(describing: event.stateAfter)
+                actual: String(describing: event.stateAfter),
+                differences: describeStateDifferences(expected: expected, actual: event.stateAfter)
             )
         }
         return event.action
@@ -333,7 +345,7 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     ///
     /// - Parameter assert: Optional closure mutating `expected` into the
     ///   expected post-undo state.
-    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if the
+    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:differences:)`` if the
     ///   restored state differs from `expected`, or any error thrown by `assert`.
     public func undo(assert: ((inout State) throws -> Void)? = nil) throws {
         var expected = state
@@ -347,7 +359,8 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         guard actual == expected else {
             throw TestStoreError.stateMismatch(
                 expected: String(describing: expected),
-                actual: String(describing: actual)
+                actual: String(describing: actual),
+                differences: describeStateDifferences(expected: expected, actual: actual)
             )
         }
     }
@@ -356,7 +369,7 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     ///
     /// - Parameter assert: Optional closure mutating `expected` into the
     ///   expected post-redo state.
-    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if the
+    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:differences:)`` if the
     ///   re-applied state differs from `expected`, or any error thrown by `assert`.
     public func redo(assert: ((inout State) throws -> Void)? = nil) throws {
         var expected = state
@@ -370,7 +383,8 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         guard actual == expected else {
             throw TestStoreError.stateMismatch(
                 expected: String(describing: expected),
-                actual: String(describing: actual)
+                actual: String(describing: actual),
+                differences: describeStateDifferences(expected: expected, actual: actual)
             )
         }
     }
@@ -477,4 +491,211 @@ private final class TestStoreRecorder<State: SwiduxObservable, Action: Sendable>
         guard let waiter = waiters.removeValue(forKey: id) else { return }
         waiter.resume(returning: nil)
     }
+
+    deinit {
+        for task in timeoutTasks.values { task.cancel() }
+        let pending = Array(waiters.values)
+        for waiter in pending {
+            waiter.resume(returning: nil)
+        }
+    }
+}
+
+private func describeStateDifferences(
+    expected: Any,
+    actual: Any,
+    maxDepth: Int = 8,
+    maxDifferences: Int = 20
+) -> [String] {
+    var differences: [String] = []
+    collectDifferences(
+        expected: expected,
+        actual: actual,
+        path: "",
+        depth: 0,
+        maxDepth: maxDepth,
+        maxDifferences: maxDifferences,
+        into: &differences
+    )
+    return differences
+}
+
+private func collectDifferences(
+    expected: Any,
+    actual: Any,
+    path: String,
+    depth: Int,
+    maxDepth: Int,
+    maxDifferences: Int,
+    into differences: inout [String]
+) {
+    guard differences.count < maxDifferences else { return }
+
+    let label = path.isEmpty ? "state" : path
+    func appendLeafDifference() {
+        let lhs = String(describing: expected)
+        let rhs = String(describing: actual)
+        if lhs != rhs {
+            differences.append("\(label): expected \(lhs), actual \(rhs)")
+        }
+    }
+
+    guard depth < maxDepth else {
+        appendLeafDifference()
+        return
+    }
+
+    let expectedMirror = Mirror(reflecting: expected)
+    let actualMirror = Mirror(reflecting: actual)
+
+    if expectedMirror.subjectType != actualMirror.subjectType {
+        appendLeafDifference()
+        return
+    }
+
+    if isAtomicMirrorValue(expected) {
+        appendLeafDifference()
+        return
+    }
+
+    switch expectedMirror.displayStyle {
+    case .optional:
+        let expectedValue = expectedMirror.children.first?.value
+        let actualValue = actualMirror.children.first?.value
+        switch (expectedValue, actualValue) {
+        case (nil, nil):
+            return
+        case (.some(let lhs), .some(let rhs)):
+            collectDifferences(
+                expected: lhs,
+                actual: rhs,
+                path: path,
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                maxDifferences: maxDifferences,
+                into: &differences
+            )
+        default:
+            appendLeafDifference()
+        }
+
+    case .collection:
+        let expectedElements = Array(expectedMirror.children.map(\.value))
+        let actualElements = Array(actualMirror.children.map(\.value))
+        if expectedElements.count != actualElements.count {
+            differences.append(
+                "\(label).count: expected \(expectedElements.count), actual \(actualElements.count)"
+            )
+        }
+        let sharedCount = min(expectedElements.count, actualElements.count)
+        for index in 0..<sharedCount {
+            guard differences.count < maxDifferences else { return }
+            let itemPath = path.isEmpty ? "[\(index)]" : "\(path)[\(index)]"
+            collectDifferences(
+                expected: expectedElements[index],
+                actual: actualElements[index],
+                path: itemPath,
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                maxDifferences: maxDifferences,
+                into: &differences
+            )
+        }
+
+    case .dictionary:
+        var expectedByKey: [String: Any] = [:]
+        var actualByKey: [String: Any] = [:]
+        for child in expectedMirror.children {
+            let pair = Array(Mirror(reflecting: child.value).children)
+            if pair.count == 2 {
+                expectedByKey[String(describing: pair[0].value)] = pair[1].value
+            }
+        }
+        for child in actualMirror.children {
+            let pair = Array(Mirror(reflecting: child.value).children)
+            if pair.count == 2 {
+                actualByKey[String(describing: pair[0].value)] = pair[1].value
+            }
+        }
+        let allKeys = Set(expectedByKey.keys).union(actualByKey.keys).sorted()
+        for key in allKeys {
+            guard differences.count < maxDifferences else { return }
+            let entryPath = path.isEmpty ? "[\(key)]" : "\(path)[\(key)]"
+            switch (expectedByKey[key], actualByKey[key]) {
+            case (let lhs?, let rhs?):
+                collectDifferences(
+                    expected: lhs,
+                    actual: rhs,
+                    path: entryPath,
+                    depth: depth + 1,
+                    maxDepth: maxDepth,
+                    maxDifferences: maxDifferences,
+                    into: &differences
+                )
+            case (let lhs?, nil):
+                differences.append("\(entryPath): expected \(String(describing: lhs)), actual missing")
+            case (nil, let rhs?):
+                differences.append("\(entryPath): expected missing, actual \(String(describing: rhs))")
+            case (nil, nil):
+                break
+            }
+        }
+
+    case .struct, .tuple:
+        let expectedChildren = Array(expectedMirror.children)
+        let actualChildren = Array(actualMirror.children)
+        guard expectedChildren.count == actualChildren.count, !expectedChildren.isEmpty else {
+            appendLeafDifference()
+            return
+        }
+        for (index, (lhs, rhs)) in zip(expectedChildren, actualChildren).enumerated() {
+            guard differences.count < maxDifferences else { return }
+            let fieldName = lhs.label ?? ".\(index)"
+            let childPath = path.isEmpty ? fieldName : "\(path).\(fieldName)"
+            collectDifferences(
+                expected: lhs.value,
+                actual: rhs.value,
+                path: childPath,
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                maxDifferences: maxDifferences,
+                into: &differences
+            )
+        }
+
+    case .enum:
+        let expectedChildren = Array(expectedMirror.children)
+        let actualChildren = Array(actualMirror.children)
+        if expectedChildren.count == 1,
+            actualChildren.count == 1,
+            expectedChildren[0].label == actualChildren[0].label
+        {
+            let caseLabel = expectedChildren[0].label ?? "value"
+            let childPath = path.isEmpty ? caseLabel : "\(path).\(caseLabel)"
+            collectDifferences(
+                expected: expectedChildren[0].value,
+                actual: actualChildren[0].value,
+                path: childPath,
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                maxDifferences: maxDifferences,
+                into: &differences
+            )
+        } else {
+            appendLeafDifference()
+        }
+
+    default:
+        appendLeafDifference()
+    }
+}
+
+private func isAtomicMirrorValue(_ value: Any) -> Bool {
+    value is Date
+        || value is UUID
+        || value is URL
+        || value is Data
+        || value is Decimal
+        || value is String
+        || value is Substring
 }

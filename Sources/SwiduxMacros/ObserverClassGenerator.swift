@@ -6,11 +6,9 @@ func generateObserverClass(
     properties: [ClassifiedProperty],
     accessLevel: String?,
     useExplicitClassAccess: Bool = true,
-    availability: [String] = [],
-    nestedFunctionTypeAliases: Set<String> = []
+    availability: [String] = []
 ) -> DeclSyntax {
     let className = "\(unquotedIdentifier(structName))Observer"
-    let unquotedStructName = unquotedIdentifier(structName)
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
     let effectiveClassPrefix = useExplicitClassAccess ? accessPrefix : ""
 
@@ -22,12 +20,22 @@ func generateObserverClass(
         return "    \(access)\(setter)\(binding) \(prop.name): \(prop.observerTypeName)"
     }.joined(separator: "\n")
 
-    let memberwiseParams = properties.map { prop -> String in
-        "\(prop.name): \(parameterTypeName(for: prop, structName: unquotedStructName, nestedFunctionTypeAliases: nestedFunctionTypeAliases))"
+    let memberwiseParams = properties.enumerated().map { index, prop -> String in
+        switch prop.kind {
+        case .nested:
+            return "_ _swiduxValue\(index): \(prop.observerTypeName)"
+        case .leaf:
+            return "_ _swiduxValue\(index): @autoclosure () -> \(prop.observerTypeName)"
+        }
     }.joined(separator: ", ")
 
-    let initAssignments = properties.map { prop in
-        "        self.\(prop.name) = \(prop.name)"
+    let initAssignments = properties.enumerated().map { index, prop in
+        switch prop.kind {
+        case .nested:
+            return "        self.\(prop.name) = _swiduxValue\(index)"
+        case .leaf:
+            return "        self.\(prop.name) = _swiduxValue\(index)()"
+        }
     }.joined(separator: "\n")
 
     let initializer: String? =
@@ -50,32 +58,4 @@ func generateObserverClass(
         """
 
     return DeclSyntax(stringLiteral: source)
-}
-
-private func parameterTypeName(
-    for prop: ClassifiedProperty,
-    structName: String,
-    nestedFunctionTypeAliases: Set<String>
-) -> String {
-    let base = prop.observerTypeName
-    guard prop.kind == .leaf else { return base }
-    let escapes = needsEscaping(
-        prop.typeSyntax,
-        structName: structName,
-        nestedFunctionTypeAliases: nestedFunctionTypeAliases
-    )
-    return escapes ? "@escaping \(base)" : base
-}
-
-private func needsEscaping(
-    _ type: TypeSyntax,
-    structName: String,
-    nestedFunctionTypeAliases: Set<String>
-) -> Bool {
-    isFunctionLikeType(
-        type,
-        structName: structName,
-        stopAtEscapingAttribute: true,
-        isFunctionAlias: { nestedFunctionTypeAliases.contains($0) }
-    )
 }

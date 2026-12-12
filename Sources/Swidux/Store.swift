@@ -51,11 +51,11 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 
     /// Optional undo/redo controller driven before every reduction.
     @ObservationIgnored
-    public let undoPlugin: UndoPlugin<State, Action>?
+    private let undoPlugin: UndoPlugin<State, Action>?
 
     /// Registered plugins driving the dispatch lifecycle, in execution order.
     @ObservationIgnored
-    public let plugins: [any SwiduxPlugin<State, Action>]
+    package let plugins: [any SwiduxPlugin<State, Action>]
 
     // MARK: - Undo
 
@@ -69,16 +69,16 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     @ObservationIgnored
     public weak var undoManager: UndoManager?
 
-    /// What the store's steps are registered against, instead of the store.
-    ///
-    /// `UndoManager` doesn't keep a step's target alive, and invoking a step
-    /// whose target was freed traps. A store scoped shorter than its window —
-    /// a per-sheet or per-document store, one rebuilt on account switch —
-    /// would leave exactly that behind for the next Edit ▸ Undo. Each step
-    /// holds this token strongly and the store weakly, so a step that outlives
-    /// its store is a no-op, and `deinit` removes the steps by it.
+    /// Active `.bindUndoManager(to:)` registrations keyed by per-view token so
+    /// outgoing views do not clear `undoManager` during shared-window navigation
+    /// or tab transitions.
     @ObservationIgnored
-    private let undoTarget = UndoTarget()
+    private var environmentUndoBinders: [(token: UUID, box: WeakUndoManagerBox)] = []
+
+    /// Most recent `UndoManager` installed by `.bindUndoManager(to:)`, used so
+    /// unbinding clears only environment-owned managers rather than manual overrides.
+    @ObservationIgnored
+    private weak var activeEnvironmentUndoManager: UndoManager?
 
     /// Guards against re-entrant dispatch; see `send(_:)`.
     @ObservationIgnored
@@ -89,11 +89,17 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     @ObservationIgnored
     private var isAcceptingCancelReport = false
 
-    /// True between `undoPlugin.record` taking a snapshot and `registerPlatformStep`
+    /// True between `undoPlugin.recordStep` taking a snapshot and `registerPlatformStep`
     /// filing it on `undoManager`, so a mid-dispatch `undo()` still defers to
     /// `UndoManager` rather than popping `UndoPlugin` alone.
     @ObservationIgnored
     private var hasPendingPlatformStep = false
+
+    /// Count of platform `UndoManager` undo calls queued in `pendingPostDispatch`,
+    /// ensuring a re-entrant `redo()` queued right after a deferred `undo()` also
+    /// routes through `pendingPostDispatch` in FIFO order.
+    @ObservationIgnored
+    private var pendingPlatformUndoSteps = 0
 
     /// Actions dispatched re-entrantly, run as full cycles after the current one.
     @ObservationIgnored
@@ -146,8 +152,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         undo: UndoPlugin<State, Action>? = nil,
         plugins: [any SwiduxPlugin<State, Action>] = []
     ) {
-        self.state = initialState
-        self.observer = State.makeObserver(from: initialState)
+        var prepared = initialState
+        for plugin in plugins {
+            plugin.prepare(state: &prepared)
+        }
+        self.state = prepared
+        self.observer = State.makeObserver(from: prepared)
         self.reduce = reducer
         self.undoPlugin = undo
         self.plugins = plugins
@@ -267,10 +277,8 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         let before = self.state
         var next = before
         let undoPlugin = self.undoPlugin
-        let snapshotsBefore = undoPlugin?.snapshotCount
-
-        undoPlugin?.record(state: before, action: action)
-        if let undoPlugin, undoPlugin.snapshotCount != snapshotsBefore {
+        let recordResult = undoPlugin?.recordStep(state: before, action: action)
+        if recordResult?.opened != nil {
             hasPendingPlatformStep = true
         }
         defer { hasPendingPlatformStep = false }
@@ -306,10 +314,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         // its run opened, and registering it anyway left the Edit menu and
         // shake-to-undo offering steps that undid nothing. Only a snapshot
         // registers, so the two stacks can't disagree about which step is next.
-        if let undoPlugin, undoPlugin.snapshotCount != snapshotsBefore {
-            registerPlatformStep(actionName: undoPlugin.actionName(for: action)) { $0.undo() }
+        if let recordResult {
+            for evicted in recordResult.evicted {
+                undoManager?.removeAllActions(withTarget: evicted)
+            }
+            if let opened = recordResult.opened {
+                registerPlatformStep(target: opened, actionName: undoPlugin?.actionName(for: action)) {
+                    $0.undo()
+                }
+            }
         }
         hasPendingPlatformStep = false
+
+        guard effect != nil || firstPluginEffect != nil else { return }
 
         let send: Send<Action> = { [weak self] action in
             self?.send(action)
@@ -336,22 +353,30 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             cancelCancellable(id: key)
             return
         }
-        // `send` is synchronous on the MainActor, so the task is registered
-        // before the completion hop below can possibly run.
+        // `send` is synchronous on the MainActor, so all static scopes in the
+        // subtree are registered before the completion hop below can possibly run.
         let id = UUID()
-        var declared: (token: UUID, scope: ActiveScope)?
-        if case .scope(let key, let cancelInFlight) = eff.cancellation {
-            if cancelInFlight { cancelScopes(reporting: false) { scope, _ in scope.id == key } }
-            declared = (UUID(), eff.activeScope(id: key, send: send))
-        }
-        // Weak `registrar`, so binding the context does not retain the store.
+        var emptyScopes: [UUID: ActiveScope] = [:]
+        // Build the pre-registered scope tree before spawning the task so its
+        // `cancelInFlight` sweeps happen synchronously in dispatch order.
+        let declaredNode = preRegisterScopes(
+            for: eff,
+            enclosing: [],
+            scopes: &emptyScopes,
+            send: send
+        )
+        let rootScope = declaredNode?.rootScope
         let context = EffectContext(
-            registrar: self, taskID: id, enclosingScopes: declared.map { [$0.token] } ?? [])
+            registrar: self,
+            taskID: id,
+            rootScopeToken: rootScope?.token,
+            enclosingScopes: rootScope.map { [$0.token] } ?? []
+        )
         let task = ScopeCancellation.$isDeliveringReport.withValue(false) {
-            Task { @concurrent [weak self, declared] in
+            Task { @concurrent [weak self, declaredNode] in
                 await EffectContext.$current.withValue(context) {
                     do {
-                        try await eff.run(send, declaredScope: declared)
+                        try await eff.run(send, declaredNode: declaredNode)
                     } catch is CancellationError {
                         // Expected on teardown / cancelEffects() / cancel(id:) — not an error.
                     } catch {
@@ -361,12 +386,97 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 await self?.effectFinished(id)
             }
         }
-        var handle = EffectHandle(task: task)
-        if let declared {
-            declared.scope.cancellation.attach(task)
-            handle.scopes[declared.token] = declared.scope
+        let handle = EffectHandle(task: task, scopes: emptyScopes)
+        if let rootScope {
+            rootScope.scope.cancellation.attach(task)
         }
         effectTasks[id] = handle
+    }
+
+    private func preRegisterScopes(
+        for eff: Effect<Action>,
+        enclosing: Set<UUID>,
+        scopes: inout [UUID: ActiveScope],
+        send: @escaping Send<Action>
+    ) -> DeclaredScopeNode? {
+        switch eff.kind {
+        case .single(_, let cancellation, let onCancel):
+            guard case .scope(let key, let cancelInFlight) = cancellation else { return nil }
+            if cancelInFlight {
+                cancelInFlightMatches(for: key, sparing: enclosing, localScopes: &scopes)
+            }
+            let token = UUID()
+            let scope = Effect<Action>.makeActiveScope(
+                id: key,
+                onCancel: onCancel,
+                send: send,
+                enclosedBy: enclosing
+            )
+            scopes[token] = scope
+            return .single(token: token, scope: scope)
+
+        case .scoped(let inner, let key, let cancelInFlight, let onCancel):
+            if cancelInFlight {
+                cancelInFlightMatches(for: key, sparing: enclosing, localScopes: &scopes)
+            }
+            let token = UUID()
+            let scope = Effect<Action>.makeActiveScope(
+                id: key,
+                onCancel: onCancel,
+                send: send,
+                enclosedBy: enclosing
+            )
+            scopes[token] = scope
+            var nextEnclosing = enclosing
+            nextEnclosing.insert(token)
+            let childNode = preRegisterScopes(
+                for: inner,
+                enclosing: nextEnclosing,
+                scopes: &scopes,
+                send: send
+            )
+            return .scoped(token: token, scope: scope, child: childNode)
+
+        case .merged(let children):
+            var nodes: [DeclaredScopeNode?] = []
+            nodes.reserveCapacity(children.count)
+            for child in children {
+                nodes.append(
+                    preRegisterScopes(
+                        for: child,
+                        enclosing: enclosing,
+                        scopes: &scopes,
+                        send: send
+                    )
+                )
+            }
+            return .merged(nodes)
+
+        case .concatenated:
+            return nil
+        }
+    }
+
+    private func cancelInFlightMatches(
+        for key: AnyHashableSendable,
+        sparing: Set<UUID>,
+        localScopes: inout [UUID: ActiveScope]
+    ) {
+        cancelScopes(reporting: false) { scope, token in
+            scope.id == key && !sparing.contains(token)
+        }
+        let matched = Set(localScopes.filter { $0.value.id == key && !sparing.contains($0.key) }.keys)
+        guard !matched.isEmpty else { return }
+        let cancelled =
+            localScopes
+            .filter { matched.contains($0.key) || !$0.value.enclosingScopes.isDisjoint(with: matched) }
+            .map(\.value)
+            .sorted { $0.enclosingScopes.count < $1.enclosingScopes.count }
+        for scope in cancelled {
+            if let cancel = scope.cancellation.prepareCancellation() {
+                cancel()
+            }
+        }
     }
 
     private func effectFinished(_ id: UUID) {
@@ -407,23 +517,31 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 
     deinit {
         for handle in effectTasks.values { handle.task.cancel() }
+        for task in idleTimeoutTasks.values { task.cancel() }
+        let waiters = Array(idleWaiters.values)
+        for waiter in waiters {
+            waiter.resume(returning: false)
+        }
         // Take the store's steps out of the Edit menu and cancel plugin tasks.
         // `UndoManager` belongs to the main thread; plugin cancellation hops to
         // `@MainActor` if a store is released on a background thread.
+        let undoPlugin = self.undoPlugin
+        let plugins = self.plugins
         if Thread.isMainThread {
-            let target = undoTarget
-            let plugins = self.plugins
+            let manager = undoManager
             MainActor.assumeIsolated {
                 for plugin in plugins { plugin.cancel() }
-                undoManager?.removeAllActions(withTarget: target)
+                for target in undoPlugin?.activeTargets ?? [] {
+                    manager?.removeAllActions(withTarget: target)
+                }
             }
         } else {
-            let target = undoTarget
-            let plugins = self.plugins
             let undoBox = WeakUndoManagerBox(manager: undoManager)
             Task { @MainActor in
                 for plugin in plugins { plugin.cancel() }
-                undoBox.manager?.removeAllActions(withTarget: target)
+                for target in undoPlugin?.activeTargets ?? [] {
+                    undoBox.manager?.removeAllActions(withTarget: target)
+                }
             }
         }
     }
@@ -446,7 +564,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             routesThroughUndoManager(undoManager, canStep: undoManager.canUndo || hasPendingPlatformStep)
         {
             if isDispatching {
-                pendingPostDispatch.append { [weak self] in self?.undo() }
+                pendingPlatformUndoSteps += 1
+                pendingPostDispatch.append { [weak self] in
+                    guard let self else { return }
+                    self.pendingPlatformUndoSteps -= 1
+                    self.undo()
+                }
             } else {
                 undoManager.undo()
             }
@@ -454,13 +577,13 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
         perform {
             guard let undoPlugin = self.undoPlugin else { return }
-            guard let restored = undoPlugin.undo(current: self.state) else { return }
-            self.applyRestored(restored)
+            guard let step = undoPlugin.undoStep(current: self.state) else { return }
+            self.applyRestored(step.state)
             // Only an undo the manager is running files the inverse on its redo
             // stack. Registered from anywhere else it becomes a new *undo*, and
             // the next system Undo would redo what the user just undid.
             if self.undoManager?.isUndoing == true {
-                self.registerPlatformStep { $0.redo() }
+                self.registerPlatformStep(target: step.target) { $0.redo() }
             }
         }
     }
@@ -471,7 +594,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// Routed through an attached ``undoManager`` exactly as ``undo()`` is,
     /// with the same one-history contract.
     public func redo() {
-        if let undoManager, routesThroughUndoManager(undoManager, canStep: undoManager.canRedo) {
+        if let undoManager,
+            routesThroughUndoManager(
+                undoManager,
+                canStep: undoManager.canRedo || pendingPlatformUndoSteps > 0
+            )
+        {
             if isDispatching {
                 pendingPostDispatch.append { [weak self] in self?.redo() }
             } else {
@@ -481,31 +609,68 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
         perform {
             guard let undoPlugin = self.undoPlugin else { return }
-            guard let restored = undoPlugin.redo(current: self.state) else { return }
-            self.applyRestored(restored)
+            guard let step = undoPlugin.redoStep(current: self.state) else { return }
+            if let evicted = step.evicted {
+                self.undoManager?.removeAllActions(withTarget: evicted)
+            }
+            self.applyRestored(step.state)
             if self.undoManager?.isRedoing == true {
-                self.registerPlatformStep { $0.undo() }
+                self.registerPlatformStep(target: step.target) { $0.undo() }
             }
         }
     }
 
-    /// Clears all recorded undo and redo history on ``undoPlugin``
+    /// Clears all recorded undo and redo history on the undo controller
     /// and removes this store's steps from the attached ``undoManager``.
     public func clearUndoHistory() {
         perform {
+            let targets = self.undoPlugin?.activeTargets ?? []
             self.undoPlugin?.clear()
-            self.undoManager?.removeAllActions(withTarget: self.undoTarget)
+            for target in targets {
+                self.undoManager?.removeAllActions(withTarget: target)
+            }
             self.syncUndoState()
         }
     }
 
-    /// Registers `step` on the platform manager against ``undoTarget``, which
-    /// the handler keeps alive, calling into the store only while it lives.
+    package func bindEnvironmentUndoManager(_ manager: UndoManager?, token: UUID) {
+        environmentUndoBinders.removeAll { $0.token == token || $0.box.manager == nil }
+        if let manager {
+            environmentUndoBinders.append((token: token, box: WeakUndoManagerBox(manager: manager)))
+            undoManager = manager
+            activeEnvironmentUndoManager = manager
+        } else if let surviving = environmentUndoBinders.last?.box.manager {
+            if undoManager == nil || undoManager === activeEnvironmentUndoManager {
+                undoManager = surviving
+            }
+            activeEnvironmentUndoManager = surviving
+        } else if undoManager === activeEnvironmentUndoManager {
+            undoManager = nil
+            activeEnvironmentUndoManager = nil
+        }
+    }
+
+    package func unbindEnvironmentUndoManager(token: UUID) {
+        environmentUndoBinders.removeAll { $0.token == token || $0.box.manager == nil }
+        if let surviving = environmentUndoBinders.last?.box.manager {
+            if undoManager == nil || undoManager === activeEnvironmentUndoManager {
+                undoManager = surviving
+            }
+            activeEnvironmentUndoManager = surviving
+        } else if undoManager === activeEnvironmentUndoManager {
+            undoManager = nil
+            activeEnvironmentUndoManager = nil
+        }
+    }
+
+    /// Registers `step` on the platform manager against a per-step `target` token
+    /// so evicted steps can be pruned individually and lingering closures never
+    /// keep `State` or `Store` alive.
     private func registerPlatformStep(
+        target: UndoPlugin<State, Action>.UndoStepTarget,
         actionName: String? = nil,
         _ step: @escaping @MainActor (Store) -> Void
     ) {
-        let target = undoTarget
         undoManager?.registerUndo(withTarget: target) { [weak self] _ in
             withExtendedLifetime(target) {
                 if let self { step(self) }
@@ -652,9 +817,6 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     }
 }
 
-/// The target the store's platform undo steps are registered against.
-private final class UndoTarget: Sendable {}
-
 /// Weak wrapper carrying `UndoManager` across `Store.deinit`'s off-main-thread
 /// teardown hop to `@MainActor`.
 private struct WeakUndoManagerBox: @unchecked Sendable {
@@ -670,6 +832,8 @@ private struct EffectHandle {
 }
 
 extension Store: EffectCancellationRegistrar {
+    func syncDispatch() {}
+
     func register(_ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>) {
         guard let handle = effectTasks[taskID],
             !handle.task.isCancelled,

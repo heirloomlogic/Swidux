@@ -12,12 +12,11 @@ func generateConformanceExtension(
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
 
     let makeArgs = properties.map { prop -> String in
-        let label = unquotedIdentifier(prop.name)
         switch prop.kind {
         case .nested:
-            return "            \(label): Swift.type(of: state.\(prop.name)).makeObserver(from: state.\(prop.name))"
+            return "            Swift.type(of: state.\(prop.name)).makeObserver(from: state.\(prop.name))"
         case .leaf:
-            return "            \(label): state.\(prop.name)"
+            return "            state.\(prop.name)"
         }
     }.joined(separator: ",\n")
 
