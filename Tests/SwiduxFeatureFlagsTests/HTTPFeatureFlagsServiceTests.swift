@@ -87,11 +87,12 @@ struct HTTPFeatureFlagsServiceTests {
             data: Data(#"{ "version": 1, "flags": {} }"#.utf8),
             response: .ok(url: url)
         )
-        let service = HTTPFeatureFlagsService(url: url, session: session, fetchTimeout: 5)
+        let service = HTTPFeatureFlagsService(url: url, session: session, fetchTimeout: .seconds(5))
 
         _ = try await service.fetch()
 
         #expect(URLProtocolStub.lastRequest?.timeoutInterval == 5)
+        #expect(service.cacheScope == FeatureFlagsState.endpointDigest(for: url))
     }
 
     @Test("endpoint allowance is case-insensitive and permits IPv6 loopback")

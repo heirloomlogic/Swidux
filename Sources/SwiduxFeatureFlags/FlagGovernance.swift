@@ -36,7 +36,7 @@ import Foundation
 /// - Note: The manifest is the single declaration site, so a typed flag key that
 ///   is never added to it escapes governance. Closing that gap fully would need a
 ///   macro; until then, convention plus code review covers it.
-public struct FlagDescriptor: Sendable, Equatable {
+public struct FlagDescriptor: Sendable, Equatable, Hashable {
     /// Wire-format key, copied from the typed flag key.
     public let key: String
     /// The person or team responsible for retiring this flag.
@@ -148,6 +148,10 @@ public enum FlagGovernance {
         asOf now: Date = Date()
     ) -> [String] {
         var issues: [String] = []
+        for descriptor in manifest
+        where descriptor.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            issues.append("Empty or whitespace-only flag key in manifest (owner: \(descriptor.owner)).")
+        }
         for key in duplicateKeys(in: manifest) {
             issues.append("Duplicate flag key '\(key)' in manifest.")
         }

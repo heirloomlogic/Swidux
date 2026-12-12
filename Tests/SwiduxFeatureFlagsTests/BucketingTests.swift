@@ -18,18 +18,36 @@ struct BucketingTests {
 
     /// Changing the hash re-buckets every existing user and silently
     /// reshuffles running experiments, so it may only change in a major
-    /// release. These values were computed outside Swift, from the algorithm
-    /// as written in the `Bucketing` doc comment.
+    /// release. These values were computed outside Swift from the 64-bit
+    /// FNV-1a + fmix64 algorithm over length-prefixed UTF-8 bytes.
     @Test("buckets are pinned to the shipped hash")
     func goldenBuckets() {
-        #expect(Bucketing.bucket(id: "user-123", flagKey: "checkout") == 2577)
+        #expect(Bucketing.bucket(id: "user-123", flagKey: "checkout") == 2184)
         #expect(
             Bucketing.bucket(id: "11111111-1111-1111-1111-111111111111", flagKey: "new_onboarding")
-                == 9032
+                == 3547
         )
-        #expect(Bucketing.bucket(id: "device-1", flagKey: "k") == 8905)
-        #expect(Bucketing.bucket(id: "", flagKey: "") == 9405)
-        #expect(Bucketing.bucket(id: "ünïcødé", flagKey: "🚩") == 657)
+        #expect(Bucketing.bucket(id: "device-1", flagKey: "k") == 3301)
+        #expect(Bucketing.bucket(id: "", flagKey: "") == 6410)
+        #expect(Bucketing.bucket(id: "ünïcødé", flagKey: "🚩") == 4008)
+    }
+
+    @Test("length-prefixed framing prevents delimiter collisions across id and flagKey")
+    func lengthPrefixedFramingPreventsCollisions() {
+        #expect(Bucketing.bucket(id: "a:b", flagKey: "c") == 6832)
+        #expect(Bucketing.bucket(id: "a", flagKey: "b:c") == 4893)
+        #expect(Bucketing.bucket(id: "a:b", flagKey: "c") != Bucketing.bucket(id: "a", flagKey: "b:c"))
+
+        #expect(Bucketing.bucket(id: "a\0b", flagKey: "c") == 4421)
+        #expect(Bucketing.bucket(id: "a", flagKey: "b\0c") == 1595)
+        #expect(Bucketing.bucket(id: "a\0b", flagKey: "c") != Bucketing.bucket(id: "a", flagKey: "b\0c"))
+
+        let boundaries = [
+            Bucketing.bucket(id: "", flagKey: "ab"),
+            Bucketing.bucket(id: "a", flagKey: "b"),
+            Bucketing.bucket(id: "ab", flagKey: ""),
+        ]
+        #expect(Set(boundaries).count == 3)
     }
 
     @Test("bucket is in [0, 10_000)")
@@ -93,7 +111,9 @@ struct BucketingTests {
         #expect(Bucketing.variantIndex(bucket: 5_000, weights: [10, .max]) == 1)
         #expect(Bucketing.variantIndex(bucket: 0, weights: [-50, 100]) == 1)
         #expect(Bucketing.variantIndex(bucket: 0, weights: [.min, 100]) == 1)
-        #expect(Bucketing.variantIndex(bucket: 0, weights: []) == -1)
+        #expect(Bucketing.variantIndex(bucket: 0, weights: []) == nil)
+        #expect(Bucketing.variantIndex(bucket: 0, weights: [0, 0]) == nil)
+        #expect(Bucketing.variantIndex(bucket: -1, weights: [100]) == nil)
         #expect(Bucketing.variantIndex(bucket: 0, variantWeights: [25, 75].lazy.map { $0 }) == 0)
         #expect(Bucketing.variantIndex(bucket: 2_500, variantWeights: [25, 75].lazy.map { $0 }) == 1)
     }

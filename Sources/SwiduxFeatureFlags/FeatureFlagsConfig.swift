@@ -14,7 +14,7 @@ private let logger = Logger(subsystem: "swidux", category: "featureflags")
 /// Apps host the JSON wherever they like (CDN, Worker, file server) and
 /// point the ``HTTPFeatureFlagsService`` at the URL. The plugin caches the
 /// last successful fetch in `KeyValueStore` and falls back to it on failure.
-public struct FeatureFlagsConfig: Sendable, Equatable, Codable {
+public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
     /// Schema version. Currently `1`. Plugin rejects unknown versions.
     public let version: Int
 
@@ -87,7 +87,7 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Codable {
 ///
 /// Three shapes: boolean rollout, weighted variants, and remote-config
 /// scalar values.
-public enum FlagDefinition: Sendable, Equatable, Codable {
+public enum FlagDefinition: Sendable, Equatable, Hashable, Codable {
     /// Boolean flag with rollout percentage (0–100). 0 = off everyone,
     /// 100 = on everyone, in between = stable rollout bucket.
     case boolean(rollout: Int)
@@ -97,7 +97,7 @@ public enum FlagDefinition: Sendable, Equatable, Codable {
     case value(FlagValue)
 
     /// One weighted choice in a variant flag.
-    public struct Variant: Sendable, Equatable, Codable {
+    public struct Variant: Sendable, Equatable, Hashable, Codable {
         /// Raw string value decoded into the host's variant enum.
         public let value: String
         /// Weight in `0...100`. Sum of variants must equal `100`.

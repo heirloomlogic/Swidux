@@ -27,11 +27,12 @@ struct FeatureFlagsReadTests {
 
     // MARK: - Boolean
 
-    @Test("isEnabled returns Swift default when flag missing")
+    @Test("isEnabled returns BoolFlag defaultValue or per-call override when flag missing")
     func boolMissing() {
         let state = makeState(flags: [:])
-        #expect(state.isEnabled(BoolFlag("nope"), default: false) == false)
-        #expect(state.isEnabled(BoolFlag("nope"), default: true) == true)
+        #expect(state.isEnabled(BoolFlag("nope")) == false)
+        #expect(state.isEnabled(BoolFlag("nope", default: true)) == true)
+        #expect(state.isEnabled(BoolFlag("nope", default: false), default: true) == true)
     }
 
     @Test("isEnabled rollout=100 always true")

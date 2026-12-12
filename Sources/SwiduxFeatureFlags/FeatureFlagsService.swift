@@ -14,7 +14,21 @@ import Swidux
 /// adapters (LaunchDarkly, GrowthBook, Statsig) conform without changing
 /// the plugin.
 public protocol FeatureFlagsService: Sendable {
+    /// Fetches the latest wire-format feature-flags config.
     func fetch() async throws -> FeatureFlagsConfig
+
+    /// Cache isolation scope for persisting and hydrating configs across
+    /// launches, or `nil` when unscoped.
+    ///
+    /// ``HTTPFeatureFlagsService`` returns a SHA-256 digest of its endpoint URL
+    /// so repointing endpoints invalidates stale caches without storing URL
+    /// credentials or query tokens in `KeyValueStore`.
+    var cacheScope: String? { get }
+}
+
+extension FeatureFlagsService {
+    /// Default unscoped cache key (`nil`).
+    public var cacheScope: String? { nil }
 }
 
 /// Static feature-flags service returning a fixed config.
@@ -51,7 +65,10 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     public let url: URL
     private let session: URLSession
     private let decoder: JSONDecoder
-    private let fetchTimeout: TimeInterval
+    private let fetchTimeout: Duration
+
+    /// Endpoint digest isolating cached configs per endpoint URL.
+    public var cacheScope: String? { FeatureFlagsState.endpointDigest(for: url) }
 
     /// Creates a service that fetches the feature-flags JSON from `url`.
     ///
@@ -64,17 +81,17 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     ///   - url: The JSON config endpoint; must be HTTPS.
     ///   - session: The URL session to fetch with.
     ///   - decoder: The decoder for the wire-format config.
-    ///   - fetchTimeout: How long the whole fetch may take, in seconds —
-    ///     headers and body together, not just the gap between packets, so a
-    ///     response trickled in a byte at a time still fails on schedule.
-    ///     Flags are a small control channel; a stalled request shouldn't hold
-    ///     `isFetching` and keep every later refresh from running. A value
-    ///     that isn't finite and positive (`.infinity`, say) sets no deadline.
+    ///   - fetchTimeout: How long the whole fetch may take — headers and body
+    ///     together, not just the gap between packets, so a response trickled
+    ///     in a byte at a time still fails on schedule. Flags are a small
+    ///     control channel; a stalled request shouldn't hold `isFetching` and
+    ///     keep every later refresh from running. A non-positive duration sets
+    ///     no deadline.
     public init(
         url: URL,
         session: URLSession? = nil,
         decoder: JSONDecoder = .init(),
-        fetchTimeout: TimeInterval = 10
+        fetchTimeout: Duration = .seconds(10)
     ) {
         precondition(
             Self.isAllowedEndpoint(url),
@@ -99,11 +116,14 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     public func fetch() async throws -> FeatureFlagsConfig {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = fetchTimeout
+        let deadline = BoundedResponse.deadline(forTimeout: fetchTimeout.timeInterval)
+        if let deadline {
+            request.timeoutInterval = deadline.timeInterval
+        }
 
         let data = try await BoundedResponse.data(
             for: request, session: session, limit: Self.maxResponseBytes,
-            deadline: BoundedResponse.deadline(forTimeout: fetchTimeout)
+            deadline: deadline
         )
 
         return try decoder.decode(FeatureFlagsConfig.self, from: data)

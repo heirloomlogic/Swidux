@@ -12,8 +12,14 @@ import Foundation
 public struct BoolFlag: Sendable, Hashable {
     /// Wire-format key matching a `boolean` entry in the JSON config.
     public let key: String
-    /// Creates a typed boolean-flag key.
-    public init(_ key: String) { self.key = key }
+    /// Returned when the flag is missing from remote config and has no local override.
+    public let defaultValue: Bool
+
+    /// Creates a typed boolean-flag key with an optional fail-safe default (`false`).
+    public init(_ key: String, default defaultValue: Bool = false) {
+        self.key = key
+        self.defaultValue = defaultValue
+    }
 }
 
 /// Typed key for a variant (A/B) flag.
@@ -34,12 +40,13 @@ where Variant: RawRepresentable & Sendable, Variant.RawValue == String {
     }
 }
 
+extension VariantFlag: Equatable where Variant: Equatable {}
+extension VariantFlag: Hashable where Variant: Hashable {}
+
 /// Typed key for a remote-tunable scalar value flag.
 ///
-/// `Value` must be one of the four ``FlagValue`` payload types (`Bool`,
-/// `Int`, `Double`, `String`). The plugin's read API enforces this via
-/// overloads on ``FeatureFlagsState``.
-public struct ValueFlag<Value: Sendable>: Sendable {
+/// `Value` must conform to ``FlagScalar`` (`Bool`, `Int`, `Double`, or `String`).
+public struct ValueFlag<Value: FlagScalar>: Sendable, Equatable, Hashable {
     /// Wire-format key matching a `value` entry in the JSON config.
     public let key: String
     /// Returned when the flag is missing or its type doesn't match `Value`.

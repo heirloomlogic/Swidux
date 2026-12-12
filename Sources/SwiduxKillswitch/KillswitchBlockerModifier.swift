@@ -5,13 +5,14 @@
 //  View modifier that enforces killswitch blocking at the UI layer.
 //
 
+import Swidux
 import SwiftUI
 
 extension View {
     /// Overlays a non-dismissible blocker when the killswitch verdict is `.blocked`.
     public func killswitchBlocker(
         verdict: KillswitchVerdict,
-        onUpdate: (() -> Void)? = nil
+        onUpdate: (() -> Void)?
     ) -> some View {
         modifier(
             KillswitchBlockerModifier(verdict: verdict) { title, message, hasUpdateURL in
@@ -30,6 +31,45 @@ extension View {
         @ViewBuilder blocker: @escaping (_ title: String?, _ message: String?, _ hasUpdateURL: Bool) -> Blocker
     ) -> some View {
         modifier(KillswitchBlockerModifier(verdict: verdict, blocker: blocker))
+    }
+
+    /// Overlays a non-dismissible blocker driven by a ``/Swidux/Store``'s
+    /// observed `KillswitchStateObserver` slice, wiring the Update action to
+    /// ``KillswitchAction/openUpdateURL``.
+    public func killswitchBlocker<RootState, RootAction: Sendable>(
+        store: Store<RootState, RootAction>,
+        state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
+        action: @escaping (KillswitchAction) -> RootAction
+    ) -> some View {
+        let verdict = store.observer[keyPath: killswitch].verdict
+        return killswitchBlocker(verdict: verdict) {
+            store.send(action(.openUpdateURL))
+        }
+    }
+
+    /// Overlays a custom non-dismissible blocker driven by a
+    /// ``/Swidux/Store``'s observed `KillswitchStateObserver` slice.
+    public func killswitchBlocker<RootState, RootAction: Sendable, Blocker: View>(
+        store: Store<RootState, RootAction>,
+        state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
+        action: @escaping (KillswitchAction) -> RootAction,
+        @ViewBuilder blocker:
+            @escaping (
+                _ title: String?,
+                _ message: String?,
+                _ onUpdate: (() -> Void)?
+            ) -> Blocker
+    ) -> some View {
+        let verdict = store.observer[keyPath: killswitch].verdict
+        return modifier(
+            KillswitchBlockerModifier(verdict: verdict) { title, message, hasUpdateURL in
+                blocker(
+                    title,
+                    message,
+                    hasUpdateURL ? { store.send(action(.openUpdateURL)) } : nil
+                )
+            }
+        )
     }
 }
 

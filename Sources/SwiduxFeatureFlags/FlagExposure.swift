@@ -92,42 +92,15 @@ extension FeatureFlagsAction {
         )
     }
 
-    /// Records that the user was shown a `Bool` value flag's value.
-    public static func recordExposure(of flag: ValueFlag<Bool>) -> FeatureFlagsAction {
+    /// Records that the user was shown a scalar value flag's value.
+    public static func recordExposure<Value: FlagScalar>(
+        of flag: ValueFlag<Value>
+    ) -> FeatureFlagsAction {
         .recordFlagExposure(
-            FlagExposure(key: flag.key, bucketingID: nil, flagType: ValueFlag<Bool>.self) {
+            FlagExposure(key: flag.key, bucketingID: nil, flagType: ValueFlag<Value>.self) {
                 config, overrides, _ in
-                FlagEvaluator.value(of: flag, config: config, localOverrides: overrides).map(FlagValue.bool)
-            }
-        )
-    }
-
-    /// Records that the user was shown an `Int` value flag's value.
-    public static func recordExposure(of flag: ValueFlag<Int>) -> FeatureFlagsAction {
-        .recordFlagExposure(
-            FlagExposure(key: flag.key, bucketingID: nil, flagType: ValueFlag<Int>.self) {
-                config, overrides, _ in
-                FlagEvaluator.value(of: flag, config: config, localOverrides: overrides).map(FlagValue.int)
-            }
-        )
-    }
-
-    /// Records that the user was shown a `Double` value flag's value.
-    public static func recordExposure(of flag: ValueFlag<Double>) -> FeatureFlagsAction {
-        .recordFlagExposure(
-            FlagExposure(key: flag.key, bucketingID: nil, flagType: ValueFlag<Double>.self) {
-                config, overrides, _ in
-                FlagEvaluator.value(of: flag, config: config, localOverrides: overrides).map(FlagValue.double)
-            }
-        )
-    }
-
-    /// Records that the user was shown a `String` value flag's value.
-    public static func recordExposure(of flag: ValueFlag<String>) -> FeatureFlagsAction {
-        .recordFlagExposure(
-            FlagExposure(key: flag.key, bucketingID: nil, flagType: ValueFlag<String>.self) {
-                config, overrides, _ in
-                FlagEvaluator.value(of: flag, config: config, localOverrides: overrides).map(FlagValue.string)
+                FlagEvaluator.value(of: flag, config: config, localOverrides: overrides)
+                    .flatMap { FlagValue(scalar: $0) }
             }
         )
     }

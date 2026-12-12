@@ -72,7 +72,7 @@ func reduce(
 
 ## Step 3: Wire the plugin
 
-Inside `Store.configured()`, build a `KillswitchPlugin` and register it on the plugin host. Use `KillswitchService.live(endpoint:fetchTimeout:cacheLifetime:session:)` for the production service:
+Inside `Store.configured()`, build a `KillswitchService` and `KillswitchPlugin`, hydrate the initial `KillswitchState` so cached blocks take effect synchronously on Frame 1, and register the plugin with `Store`:
 
 ```swift
 // App/AppStore.swift
@@ -82,6 +82,9 @@ extension Store where State == AppState, Action == AppAction {
     static func configured(environment: AppEnvironment = .live()) -> AppStore {
         // ... existing reducer / undo setup
 
+        let killswitchService = KillswitchService.live(
+            endpoint: URL(static: "https://example.com/killswitch.json")
+        )
         let killswitchPlugin = KillswitchPlugin<AppState, AppAction>(
             state: \.killswitch,
             action: AppAction.killswitch,
@@ -89,34 +92,27 @@ extension Store where State == AppState, Action == AppAction {
                 if case .killswitch(let a) = $0 { return a }
                 return nil
             },
-            service: KillswitchService.live(
-                endpoint: URL(static: "https://example.com/killswitch.json")
-            ),
-            appVersion: {
-                Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
-            }
+            service: killswitchService
         )
 
-        let plugins = PluginHost<AppState, AppAction>()
-        plugins.register(undoPlugin)
-        plugins.register(killswitchPlugin)
-
         return Store(
-            initialState: AppState(),
-            reducer: { state, action in
-                reducer.reduce(state: &state, action: action, environment: environment)
-            },
-            plugins: plugins
+            initialState: AppState(
+                killswitch: .hydrated(from: killswitchService)
+            ),
+            reducer: reducer,
+            environment: environment,
+            undo: undoPlugin,
+            plugins: [killswitchPlugin]
         )
     }
 }
 ```
 
-The `appVersion` closure runs every time `.fetch` evaluates, so it reflects the build that's actually running. The plugin's default `openURL` argument opens URLs through `UIApplication` or `NSWorkspace`; pass your own closure if you route URLs through a coordinator.
+The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication`, `NSWorkspace`, or `WKExtension`).
 
 ## Step 4: Trigger fetch on launch
 
-Dispatch `.killswitch(.fetch)` from your root view's `.task`, so the verdict is decided as early in the launch as possible:
+Dispatch `.killswitch(.fetch)` from your root view's `.task`, so the verdict is refreshed as early in the launch as possible:
 
 ```swift
 struct RootView: View {
@@ -131,15 +127,15 @@ struct RootView: View {
 
 `.fetch` is cache-aware: if a network fetch succeeded within `cacheLifetime` this session and a cached config is on disk, the plugin evaluates the cached config and skips the network. For a manual refresh — pull-to-refresh, a "Check for updates" button, or a post-purchase health check — dispatch `.killswitch(.forceFetch)` instead, which bypasses the freshness gate.
 
-The freshness window is session state, so a cold launch always goes to the network. It doesn't wait on it, though: while the verdict is still `.unknown`, the plugin first evaluates the config cached by a previous launch and dispatches that verdict (`fromNetwork: false`), then asks the network. A build that the device already knows is blocked is blocked as soon as that file is read, not after the request returns. On a first-ever launch there is no cache, so the verdict stays `.unknown` — which renders nothing — until the network answers, for at most `fetchTimeout`.
+`KillswitchState.hydrated(from:)` and `.fetch`/`.forceFetch` both evaluate any cached config synchronously before waiting on the network, so a build that the device already knows is blocked never flashes usable UI while the request is in flight.
 
-If the network call fails and a cached config is available, the plugin dispatches `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)`. Your UI keeps a usable verdict and can still surface the error.
+If the network call fails and a cached config was not already previewed on launch, the plugin dispatches `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)`. Your UI keeps a usable verdict and can still surface the error.
 
 Only one network fetch runs at a time. A `.fetch` or `.forceFetch` dispatched while one is in flight (`isFetching`) is dropped, so dispatching both at launch — `.fetch` from `.task` and `.forceFetch` on foreground — costs one request, and a slow response can never land after, and overwrite, a newer one.
 
 ## Step 5: Render the verdict
 
-The simplest path is the bundled `killswitchBlocker(verdict:onUpdate:)` view modifier. It overlays a non-dismissible blocker when the verdict is `.blocked` and disables the underlying content while it is:
+The simplest path is the store-wired `killswitchBlocker(store:state:action:)` view modifier. It overlays a non-dismissible blocker when the verdict is `.blocked` and disables the underlying content while it is:
 
 ```swift
 struct RootView: View {
@@ -148,29 +144,34 @@ struct RootView: View {
     var body: some View {
         ContentView()
             .task { store.send(.killswitch(.fetch)) }
-            .killswitchBlocker(verdict: store.killswitch.verdict) {
-                store.send(.killswitch(.openUpdateURL))
-            }
+            .killswitchBlocker(
+                store: store,
+                state: \.killswitch,
+                action: AppAction.killswitch
+            )
     }
 }
 ```
 
-`.unknown` and `.allowed` render nothing — the blocker only appears once the verdict comes back as `.blocked(...)`. The Update button calls the `onUpdate` closure, which dispatches `.killswitch(.openUpdateURL)`. The plugin checks `canOpenUpdateURL` and opens the URL through `UIApplication` / `NSWorkspace`.
+`.unknown` and `.allowed` render nothing — the blocker only appears once the verdict becomes `.blocked(...)`. Tapping Update dispatches `.killswitch(.openUpdateURL)`, which checks `canOpenUpdateURL` and opens the URL through the plugin's `openURL` closure.
 
-If the default blocker styling doesn't match your design, use the second overload with a custom view builder:
+If the default blocker styling doesn't match your design, use the custom view builder overload:
 
 ```swift
-.killswitchBlocker(verdict: store.killswitch.verdict) { title, message, hasUpdateURL in
+.killswitchBlocker(
+    store: store,
+    state: \.killswitch,
+    action: AppAction.killswitch
+) { title, message, onUpdate in
     MyBlockerView(
         title: title ?? "Update required",
         message: message,
-        showsUpdateButton: hasUpdateURL,
-        onUpdate: { store.send(.killswitch(.openUpdateURL)) }
+        onUpdate: onUpdate
     )
 }
 ```
 
-The closure receives the verdict's `title`, `message`, and a `hasUpdateURL` flag derived from `canOpenUpdateURL`, so your custom view doesn't have to pattern-match the verdict itself.
+The closure receives the verdict's `title`, `message`, and an optional `onUpdate` action (`nil` whenever there is no openable URL), so your custom view doesn't have to pattern-match the verdict itself.
 
 ### What the blocker covers
 
@@ -188,9 +189,11 @@ struct MyApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .killswitchBlocker(verdict: store.killswitch.verdict) {
-                    store.send(.killswitch(.openUpdateURL))
-                }
+                .killswitchBlocker(
+                    store: store,
+                    state: \.killswitch,
+                    action: AppAction.killswitch
+                )
                 .environment(store)
         }
         .commands {
@@ -203,7 +206,11 @@ struct MyApp: App {
 
         Settings {
             SettingsView()
-                .killswitchBlocker(verdict: store.killswitch.verdict)
+                .killswitchBlocker(
+                    store: store,
+                    state: \.killswitch,
+                    action: AppAction.killswitch
+                )
                 .environment(store)
         }
     }
@@ -295,13 +302,13 @@ However fast your endpoint changes, an app sees the new config only when it asks
 - A cold launch always goes to the network, because the freshness window is session state (see Step 4).
 - A running app goes back to the network only when something dispatches `.forceFetch`, or `.fetch` once `cacheLifetime` has passed. Wired as in Step 4, with one `.fetch` in the root view's `.task`, nothing dispatches either while that view stays on screen, so a running app doesn't re-check however long it runs.
 - Dispatch `.killswitch(.forceFetch)` when the app returns to the foreground. That is what gets an emergency block to apps that are already running.
-- `cacheLifetime` (**default 3600s**) only decides whether a repeated `.fetch` goes to the network or reuses the cached config. Lower it (300–900s, say) in `KillswitchService.live(endpoint:fetchTimeout:cacheLifetime:session:)` if you re-dispatch `.fetch` on a timer or on foreground instead of `.forceFetch`.
+- `cacheLifetime` (**default `.seconds(3600)`**) only decides whether a repeated `.fetch` goes to the network or reuses the cached config. Lower it (for example `.seconds(300)`) in `KillswitchService.live(endpoint:fetchTimeout:cacheLifetime:session:)` if you re-dispatch `.fetch` on a timer or on foreground instead of `.forceFetch`.
 
 Your endpoint's `Cache-Control` header doesn't affect Swidux clients: `KillswitchService.live` requests with `reloadIgnoringLocalCacheData`, so the local URL cache is never consulted. The header does control any cache between the app and your origin, such as the CDN in front of a static object, and those caches can hold an old config for up to its `max-age`.
 
 ## Testing
 
-Use `KillswitchService.mock(result:cached:cacheLifetime:)` to drive the plugin from a test without hitting the network:
+Use `KillswitchService.mock(result:cached:cacheLifetime:fetchTimeout:)` to drive the plugin from a test without hitting the network:
 
 ```swift
 @MainActor

@@ -40,8 +40,8 @@ struct FeatureFlagsUndoRestoreTests {
             extractAction: { if case .featureFlags(let a) = $0 { a } else { nil } },
             service: service,
             deviceIDKeyPath: \.deviceID,
-            refreshPolicy: .manual,
-            keyValueStore: InMemoryKeyValueStore()
+            keyValueStore: InMemoryKeyValueStore(),
+            refreshPolicy: .manual
         )
         let store = Store(
             initialState: FlagsUndoRoot(),

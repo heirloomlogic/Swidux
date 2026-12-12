@@ -37,7 +37,6 @@ struct FeatureFlagsSliceWiringTests {
                 lastFetchError: "timeout",
                 isFetching: true,
                 localOverrides: ["newEditor": .bool(false)],
-                exposedValues: ["newEditor": [.bool(false)]],
                 resolvedDeviceID: "device-1",
                 resolvedUserID: "user-1"
             ),
@@ -57,7 +56,6 @@ struct FeatureFlagsSliceWiringTests {
         #expect(observer.featureFlags.lastFetchError == "timeout")
         #expect(observer.featureFlags.isFetching == true)
         #expect(observer.featureFlags.localOverrides == ["newEditor": .bool(false)])
-        #expect(observer.featureFlags.exposedValues == ["newEditor": [.bool(false)]])
         #expect(observer.featureFlags.resolvedDeviceID == "device-1")
         #expect(observer.featureFlags.resolvedUserID == "user-1")
     }

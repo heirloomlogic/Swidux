@@ -99,4 +99,16 @@ struct FlagGovernanceTests {
         #expect(issues.contains { $0.contains("Expired") && $0.contains("layout") })
         #expect(issues.contains { $0.contains("shadow_key") })
     }
+
+    @Test("audit reports empty and whitespace-only flag keys")
+    func auditRejectsEmptyOrWhitespaceKeys() {
+        let blankManifest = [
+            FlagDescriptor(key: "", owner: "core", expires: Self.days(30), purpose: "blank"),
+            FlagDescriptor(key: "   \n ", owner: "ui", expires: Self.days(30), purpose: "spaces"),
+        ]
+        let issues = FlagGovernance.audit(blankManifest, asOf: Self.now)
+        #expect(issues.count == 2)
+        #expect(issues.contains { $0.contains("core") && $0.contains("Empty") })
+        #expect(issues.contains { $0.contains("ui") && $0.contains("Empty") })
+    }
 }

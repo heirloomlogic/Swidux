@@ -13,7 +13,9 @@ import Foundation
 /// SemVer — `"2.0"` is rejected. Only the *app's own* version is parsed
 /// leniently at evaluation time (see `SemanticVersion.init(tolerant:)`),
 /// because `CFBundleShortVersionString` may carry fewer components.
-public struct KillswitchConfig: Codable, Sendable, Equatable {
+public struct KillswitchConfig: Codable, Sendable, Equatable, Hashable {
+    /// Schema version. Currently `1`. Decoding rejects any other version.
+    public var version: Int
     /// Versions below this SemVer string are blocked.
     public var minimumSupportedVersion: String?
     /// Exact version strings to block.
@@ -27,8 +29,10 @@ public struct KillswitchConfig: Codable, Sendable, Equatable {
     /// URL presented as an "Update" action on the blocker.
     public var updateURL: String?
 
-    /// Creates a config; all fields default to `nil`.
+    /// Creates a config; optional rule and copy fields default to `nil` and
+    /// `version` defaults to `1`.
     public init(
+        version: Int = 1,
         minimumSupportedVersion: String? = nil,
         blockedVersions: [String]? = nil,
         blockedRanges: [String]? = nil,
@@ -36,12 +40,45 @@ public struct KillswitchConfig: Codable, Sendable, Equatable {
         blockedMessage: String? = nil,
         updateURL: String? = nil
     ) {
+        self.version = version
         self.minimumSupportedVersion = minimumSupportedVersion
         self.blockedVersions = blockedVersions
         self.blockedRanges = blockedRanges
         self.blockedTitle = blockedTitle
         self.blockedMessage = blockedMessage
         self.updateURL = updateURL
+    }
+
+    /// Decodes a killswitch config, defaulting an omitted `version` to `1` and
+    /// throwing `DecodingError.dataCorrupted` if `version != 1`.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        guard decodedVersion == 1 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version,
+                in: container,
+                debugDescription: "unsupported killswitch config version \(decodedVersion)"
+            )
+        }
+        self.version = decodedVersion
+        self.minimumSupportedVersion = try container.decodeIfPresent(
+            String.self, forKey: .minimumSupportedVersion)
+        self.blockedVersions = try container.decodeIfPresent([String].self, forKey: .blockedVersions)
+        self.blockedRanges = try container.decodeIfPresent([String].self, forKey: .blockedRanges)
+        self.blockedTitle = try container.decodeIfPresent(String.self, forKey: .blockedTitle)
+        self.blockedMessage = try container.decodeIfPresent(String.self, forKey: .blockedMessage)
+        self.updateURL = try container.decodeIfPresent(String.self, forKey: .updateURL)
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case version
+        case minimumSupportedVersion
+        case blockedVersions
+        case blockedRanges
+        case blockedTitle
+        case blockedMessage
+        case updateURL
     }
 
     /// The top-level keys in `data` that this type doesn't declare, sorted.
@@ -52,8 +89,7 @@ public struct KillswitchConfig: Codable, Sendable, Equatable {
     /// when `data` isn't a JSON object.
     static func unknownKeys(in data: Data) -> [String] {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        // The synthesized coding keys are the stored property names.
-        let known = Set(Mirror(reflecting: KillswitchConfig()).children.compactMap(\.label))
+        let known = Set(CodingKeys.allCases.map(\.rawValue))
         return object.keys.filter { !known.contains($0) }.sorted()
     }
 

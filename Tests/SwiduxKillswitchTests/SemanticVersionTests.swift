@@ -60,10 +60,34 @@ struct SemanticVersionTests {
 
     @Test(
         "tolerant parse still rejects malformed",
-        arguments: ["", "a.b", "1.2.3.4", "1.", "1..2"]
+        arguments: ["", "a.b", "1.", "1..2", "1.2.3.4.5", "1.2.3.beta"]
     )
     func tolerantRejectsMalformed(input: String) {
         #expect(SemanticVersion(tolerant: input) == nil)
+    }
+
+    @Test("tolerant parse drops a valid 4th build component while strict parse rejects 4 parts")
+    func tolerantFourComponentAppleVersion() {
+        #expect(SemanticVersion("2.1.0.4") == nil)
+        #expect(SemanticVersion(tolerant: "2.1.0.4") == SemanticVersion(major: 2, minor: 1, patch: 0))
+        #expect(
+            SemanticVersion(tolerant: "2.1.0.4-beta.1")
+                == SemanticVersion(major: 2, minor: 1, patch: 0, prerelease: [.alphanumeric("beta"), .numeric(1)])
+        )
+    }
+
+    @Test("CustomStringConvertible formats SemanticVersion and VersionRange canonically")
+    func stringDescriptions() throws {
+        #expect(String(describing: SemanticVersion(major: 1, minor: 2, patch: 3)) == "1.2.3")
+        #expect(
+            String(
+                describing: SemanticVersion(
+                    major: 1, minor: 2, patch: 3, prerelease: [.alphanumeric("rc"), .numeric(2)]
+                )
+            ) == "1.2.3-rc.2"
+        )
+        let range = try #require(VersionRange("1.0.0..<2.0.0-beta.1"))
+        #expect(String(describing: range) == "1.0.0..<2.0.0-beta.1")
     }
 
     @Test("strips build metadata")
