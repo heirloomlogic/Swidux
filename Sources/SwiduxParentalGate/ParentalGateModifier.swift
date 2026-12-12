@@ -107,94 +107,141 @@ private struct ParentalGateStoreSheet<RootState: SwiduxObservable, RootAction: S
     }
 }
 
+func parseParentalAnswer(_ raw: String) -> Int? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    var normalized = ""
+    var scalars = trimmed.unicodeScalars[...]
+    if let first = scalars.first, first == "-" || first == "\u{2212}" {
+        normalized.append("-")
+        scalars = scalars.dropFirst()
+    }
+    guard !scalars.isEmpty else { return nil }
+    for scalar in scalars {
+        guard scalar.properties.numericType == .decimal,
+            let numeric = scalar.properties.numericValue,
+            let digit = Int(exactly: numeric),
+            (0...9).contains(digit)
+        else { return nil }
+        normalized.append(String(digit))
+    }
+    return Int(normalized)
+}
+
 private struct ParentalGateSheetContent: View {
     let gate: ParentalGateStateObserver
     let onAction: (ParentalGateAction) -> Void
 
     @State private var answerText = ""
 
+    #if os(watchOS)
+    private let sheetPadding: CGFloat = 12
+    private let sectionSpacing: CGFloat = 10
+    #else
+    private let sheetPadding: CGFloat = 24
+    private let sectionSpacing: CGFloat = 16
+    #endif
+
     private var parsedAnswer: Int? {
-        Int(answerText.trimmingCharacters(in: .whitespacesAndNewlines))
+        parseParentalAnswer(answerText)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Ask a Parent")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+        ScrollView {
+            VStack(alignment: .leading, spacing: sectionSpacing) {
+                Text("Ask a Parent")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
 
-            if let challenge = gate.challenge {
-                Text("What is \(challenge.prompt)?")
-                    .font(.title2.monospacedDigit())
-                    .fontWeight(.semibold)
-            }
-
-            if gate.isInCooldown, let cooldownUntil = gate.cooldownUntil {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let seconds = max(0, Int(ceil(cooldownUntil.timeIntervalSince(context.date))))
-                    Text("Too many incorrect attempts. Try again in \(seconds)s.")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                if let challenge = gate.challenge {
+                    Text("What is \(challenge.prompt)?")
+                        .font(.title2.monospacedDigit())
+                        .fontWeight(.semibold)
                 }
-            }
 
-            HStack(spacing: 8) {
-                TextField("Answer", text: $answerText)
-                    #if !os(tvOS) && !os(watchOS)
-                .textFieldStyle(.roundedBorder)
+                if gate.isInCooldown, let cooldownUntil = gate.cooldownUntil {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let rawSeconds = ceil(cooldownUntil.timeIntervalSince(context.date))
+                        let seconds =
+                            rawSeconds.isFinite
+                            ? Int(min(max(0, rawSeconds), Double(Int.max))) : 0
+                        Text("Too many incorrect attempts. Try again in \(seconds)s.")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Answer", text: $answerText)
+                        #if !os(tvOS) && !os(watchOS)
+                    .textFieldStyle(.roundedBorder)
+                        #endif
+                        #if os(iOS) || os(tvOS) || os(visionOS)
+                    .keyboardType(.numberPad)
                     #endif
-                    #if os(iOS) || os(tvOS) || os(visionOS)
-                .keyboardType(.numberPad)
-                #endif
-                .disabled(gate.isInCooldown)
-                .onSubmit(submitAnswer)
-                .accessibilityLabel("Answer")
-                .accessibilityHint("Enter the number that solves the math problem.")
+                    .disabled(gate.isInCooldown)
+                    .onSubmit(submitAnswer)
+                    .accessibilityLabel("Answer")
+                    .accessibilityHint("Enter the number that solves the math problem.")
 
-                Button(action: regenerate) {
-                    Label("New problem", systemImage: "arrow.clockwise")
-                        .labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
+                    Button(action: regenerate) {
+                        Label("New problem", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(gate.isInCooldown)
+                    .accessibilityLabel("New problem")
+                    .accessibilityHint("Generates a different math problem.")
                 }
-                .disabled(gate.isInCooldown)
-                .accessibilityLabel("New problem")
-                .accessibilityHint("Generates a different math problem.")
+
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        cancelButton(fillsWidth: false)
+                        Spacer()
+                        submitButton(fillsWidth: false)
+                    }
+
+                    VStack(spacing: 8) {
+                        submitButton(fillsWidth: true)
+                        cancelButton(fillsWidth: true)
+                    }
+                }
             }
-
-            HStack {
-                Button(action: dismiss) {
-                    Text("Cancel")
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                #if !os(tvOS) && !os(watchOS)
-                .keyboardShortcut(.cancelAction)
-                #endif
-                .accessibilityLabel("Cancel")
-                .accessibilityHint("Dismisses the parental gate without continuing.")
-
-                Spacer()
-
-                Button(action: submitAnswer) {
-                    Text("Submit")
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(gate.isInCooldown || parsedAnswer == nil)
-                #if !os(tvOS) && !os(watchOS)
-                .keyboardShortcut(.defaultAction)
-                #endif
-                .accessibilityLabel("Submit answer")
-                .accessibilityHint("Checks your answer and continues if correct.")
-            }
+            .padding(sheetPadding)
         }
-        .padding(24)
         #if os(macOS)
         .frame(minWidth: 320)
         #endif
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .onChange(of: gate.challenge) { _, _ in
             answerText = ""
         }
+    }
+
+    private func cancelButton(fillsWidth: Bool) -> some View {
+        Button(action: dismiss) {
+            Text("Cancel")
+                .frame(minWidth: 44, maxWidth: fillsWidth ? .infinity : nil, minHeight: 44)
+        }
+        #if !os(tvOS) && !os(watchOS)
+        .keyboardShortcut(.cancelAction)
+        #endif
+        .accessibilityLabel("Cancel")
+        .accessibilityHint("Dismisses the parental gate without continuing.")
+    }
+
+    private func submitButton(fillsWidth: Bool) -> some View {
+        Button(action: submitAnswer) {
+            Text("Submit")
+                .frame(minWidth: 44, maxWidth: fillsWidth ? .infinity : nil, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(gate.isInCooldown || parsedAnswer == nil)
+        #if !os(tvOS) && !os(watchOS)
+        .keyboardShortcut(.defaultAction)
+        #endif
+        .accessibilityLabel("Submit answer")
+        .accessibilityHint("Checks your answer and continues if correct.")
     }
 
     private func submitAnswer() {

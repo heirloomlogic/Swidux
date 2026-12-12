@@ -419,7 +419,7 @@ struct ParentalGatePluginTests {
         #expect(reqState.parental.cooldownUntil == nil)
         #expect(reqState.parental.pendingReason == "export")
         #expect(reqState.parental.challenge != nil)
-        #expect(reqEffect == nil)
+        #expect(reqEffect != nil)
     }
 
     @Test("onAccepted dispatches follow-up action in TestStore")

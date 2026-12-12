@@ -36,6 +36,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     private let onExposure: (@MainActor (String, FlagValue) -> RootAction?)?
     private let fetchTimeout: Duration
     private let now: @MainActor () -> Date
+    private let refreshID = UUID()
     private var exposedByIdentity: Set<ExposureKey> = []
     /// Logs failed refreshes. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Feature flags", category: "featureflags")
@@ -151,21 +152,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             return startRefresh(state: &state)
 
         case .refreshSucceeded(let config, let fetchedAt):
-            guard config.version == 1 else {
-                logger.error(
-                    "Refusing feature-flags config with unsupported version \(config.version)."
-                )
+            if let errorMessage = config.validationErrorMessage() {
+                logger.error("\(errorMessage, privacy: .public)")
                 state.isFetching = false
-                state.lastFetchError = "Unsupported feature-flags config version \(config.version)."
+                state.lastFetchError = errorMessage
                 return nil
             }
-            guard config.hasOnlyFiniteDoubles else {
-                logger.error("Refusing feature-flags config containing a non-finite Double.")
-                state.isFetching = false
-                state.lastFetchError = "Feature-flags config contains a non-finite Double."
-                return nil
-            }
-            let isRedundant = state.lastFetchedAt != nil && state.config == config
+            let isRedundant =
+                state.lastFetchedAt != nil
+                && state.config == config
+                && configWriter.isPersisted(config)
             state.config = config
             state.lastFetchedAt = fetchedAt
             state.lastFetchError = nil
@@ -217,12 +213,15 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         let endpoint = self.endpoint
         let now = self.now
         return Effect<FeatureFlagsAction>.cancellable(
-            id: FeatureFlagsRefreshID(),
+            id: FeatureFlagsRefreshID(id: refreshID),
             cancelInFlight: true,
             onCancel: .refreshCancelled
         ) { send in
             do {
                 let config = try await Self.fetch(from: service, timeout: timeout)
+                if let errorMessage = config.validationErrorMessage() {
+                    throw InvalidFeatureFlagsConfig(message: errorMessage)
+                }
                 failureLog.succeeded()
                 let fetchedAt = await now()
                 await send(.refreshSucceeded(config, fetchedAt: fetchedAt))
@@ -255,20 +254,36 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         bucketingID: String,
         value: FlagValue?
     ) -> Effect<RootAction>? {
-        guard let value,
-            exposedByIdentity.insert(
-                ExposureKey(bucketingID: bucketingID, key: key, value: value)
-            ).inserted
-        else {
+        guard let value else { return nil }
+        let exposureKey = ExposureKey(bucketingID: bucketingID, key: key, value: value)
+        guard exposedByIdentity.insert(exposureKey).inserted else {
             return nil
         }
         guard let onExposure = self.onExposure else { return nil }
+        let token = ExposureDispatchToken<RootAction>(
+            fire: { onExposure(key, value) },
+            rollback: { [weak self] in
+                self?.exposedByIdentity.remove(exposureKey)
+            }
+        )
         return Effect { send in
-            try Task.checkCancellation()
-            await MainActor.run {
-                guard !Task.isCancelled else { return }
-                if let action = onExposure(key, value) {
-                    send(action)
+            await withTaskCancellationHandler {
+                guard !Task.isCancelled else {
+                    await token.rollbackIfNeeded()
+                    return
+                }
+                await MainActor.run {
+                    guard !Task.isCancelled else {
+                        token.rollbackIfNeeded()
+                        return
+                    }
+                    if let action = token.fireIfNeeded() {
+                        send(action)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    token.rollbackIfNeeded()
                 }
             }
         }
@@ -288,7 +303,9 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     ) async throws -> FeatureFlagsConfig {
         try Task.checkCancellation()
         guard timeout > .zero else {
-            return try await service.fetch()
+            let config = try await service.fetch()
+            try Task.checkCancellation()
+            return config
         }
         let clampedTimeout = min(timeout, .seconds(31_536_000))
         let (outcomes, outcome) = AsyncStream<Result<FeatureFlagsConfig, any Error>>.makeStream()
@@ -333,12 +350,46 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     }
 }
 
-private struct FeatureFlagsRefreshID: Hashable, Sendable {}
+private struct FeatureFlagsRefreshID: Hashable, Sendable {
+    let id: UUID
+}
 
-private struct ExposureKey: Hashable {
+private struct InvalidFeatureFlagsConfig: Error, LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+private struct ExposureKey: Hashable, Sendable {
     let bucketingID: String
     let key: String
     let value: FlagValue
+}
+
+@MainActor
+private final class ExposureDispatchToken<RootAction: Sendable> {
+    private var didSettle = false
+    private let fire: @MainActor () -> RootAction?
+    private let rollback: @MainActor () -> Void
+
+    init(
+        fire: @escaping @MainActor () -> RootAction?,
+        rollback: @escaping @MainActor () -> Void
+    ) {
+        self.fire = fire
+        self.rollback = rollback
+    }
+
+    func fireIfNeeded() -> RootAction? {
+        guard !didSettle else { return nil }
+        didSettle = true
+        return fire()
+    }
+
+    func rollbackIfNeeded() {
+        guard !didSettle else { return }
+        didSettle = true
+        rollback()
+    }
 }
 
 /// Serializes config persistence so concurrent `.refreshSucceeded` writes
@@ -346,7 +397,9 @@ private struct ExposureKey: Hashable {
 private actor ConfigWriter {
     private let store: any KeyValueStore
     private let cacheScope: String?
-    private let latest = Mutex<FeatureFlagsConfig?>(nil)
+    private let state = Mutex<(staged: FeatureFlagsConfig?, lastPersisted: FeatureFlagsConfig?)>(
+        (nil, nil)
+    )
 
     init(_ store: any KeyValueStore, cacheScope: String?) {
         self.store = store
@@ -354,14 +407,25 @@ private actor ConfigWriter {
     }
 
     nonisolated func stage(_ config: FeatureFlagsConfig) {
-        latest.withLock { $0 = config }
+        state.withLock { $0.staged = config }
+    }
+
+    nonisolated func isPersisted(_ config: FeatureFlagsConfig) -> Bool {
+        state.withLock { $0.lastPersisted == config && $0.staged == nil }
     }
 
     func flush() {
-        guard let config = latest.withLock({ $0.take() }) else { return }
+        guard let config = state.withLock({ $0.staged.take() }) else { return }
         let envelope = CachedFeatureFlagsConfig(cacheScope: cacheScope, config: config)
         if store.setValue(envelope, for: .featureFlagsConfigV3) {
+            state.withLock { $0.lastPersisted = config }
             FeatureFlagsState.clearLegacyCaches(in: store)
+        } else {
+            state.withLock {
+                if $0.staged == nil {
+                    $0.staged = config
+                }
+            }
         }
     }
 }

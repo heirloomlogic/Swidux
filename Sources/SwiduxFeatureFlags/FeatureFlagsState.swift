@@ -90,9 +90,7 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         service: any FeatureFlagsService,
         defaultConfig: FeatureFlagsConfig? = nil
     ) -> FeatureFlagsState {
-        let isValidConfig: (FeatureFlagsConfig) -> Bool = { config in
-            config.version == 1 && config.hasOnlyFiniteDoubles
-        }
+        let isValidConfig: (FeatureFlagsConfig) -> Bool = { $0.isValid }
         let v3Lookup = store.lookup(.featureFlagsConfigV3)
         let config: FeatureFlagsConfig
         if case .found(let cached) = v3Lookup,
@@ -109,6 +107,7 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
             config = legacyV2.config
         } else if case .missing = v3Lookup,
             service.cacheScope == nil,
+            case .missing = store.lookup(.legacyFeatureFlagsConfigV2),
             let legacyV1 = store.value(.legacyFeatureFlagsConfigV1),
             isValidConfig(legacyV1)
         {

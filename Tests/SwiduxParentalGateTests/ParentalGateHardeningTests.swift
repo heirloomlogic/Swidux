@@ -324,4 +324,104 @@ struct ParentalGateHardeningTests {
         }
         #expect(store.parentalGate.cooldownUntil == nil)
     }
+
+    @Test("parseParentalAnswer normalizes Unicode decimal digits and rejects non-decimal strings")
+    func parseParentalAnswerUnicodeAndValidation() {
+        #expect(parseParentalAnswer("25") == 25)
+        #expect(parseParentalAnswer("  25 \n") == 25)
+        #expect(parseParentalAnswer("٢٥") == 25)
+        #expect(parseParentalAnswer("۲۵") == 25)
+        #expect(parseParentalAnswer("२५") == 25)
+        #expect(parseParentalAnswer("２５") == 25)
+        #expect(parseParentalAnswer("\u{2212}12") == -12)
+        #expect(parseParentalAnswer("-12") == -12)
+        #expect(parseParentalAnswer("5️⃣") == nil)
+        #expect(parseParentalAnswer("12a") == nil)
+        #expect(parseParentalAnswer("-") == nil)
+        #expect(parseParentalAnswer("") == nil)
+    }
+
+    @Test("zero cooldown clears hydrated cooldownUntil synchronously on regenerate and request")
+    func zeroCooldownClearsHydratedLockoutSynchronously() async throws {
+        let fixedChallenge = MathChallenge(left: 2, right: 3, op: .plus)
+        let alternateChallenge = MathChallenge(left: 4, right: 5, op: .plus)
+        let callIndex = Mutex(0)
+        let source = ParentalChallengeSource {
+            let idx = callIndex.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            return idx == 1 ? alternateChallenge : fixedChallenge
+        }
+        let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
+            challengeSource: source,
+            attemptLimit: 1,
+            cooldown: .zero
+        )
+
+        var regenState = GateHostState(
+            parentalGate: ParentalGateState(
+                pendingReason: "buy",
+                challenge: fixedChallenge,
+                cooldownUntil: Date().addingTimeInterval(600)
+            )
+        )
+        let regenEffect = plugin.reduce(state: &regenState, action: .parentalGate(.regenerateChallenge))
+        #expect(regenState.parentalGate.cooldownUntil == nil)
+        #expect(regenState.parentalGate.challenge == alternateChallenge)
+        var regenActions: [GateHostAction] = []
+        try await regenEffect? { regenActions.append($0) }
+        #expect(regenActions.isEmpty)
+
+        var reqState = GateHostState(
+            parentalGate: ParentalGateState(cooldownUntil: Date().addingTimeInterval(600))
+        )
+        let reqEffect = plugin.reduce(state: &reqState, action: .parentalGate(.request(reason: "export")))
+        #expect(reqState.parentalGate.cooldownUntil == nil)
+        #expect(reqState.parentalGate.pendingReason == "export")
+        #expect(reqState.parentalGate.challenge != nil)
+        #expect(reqEffect == nil)
+    }
+
+    @Test("elapsed pinned cooldown cancels stale expiry timer cleanly in TestStore")
+    func elapsedPinnedCooldownCancelsCleanlyInTestStore() async throws {
+        let fixedChallenge = MathChallenge(left: 2, right: 3, op: .plus)
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
+            challengeSource: .fixed(fixedChallenge),
+            attemptLimit: 1,
+            cooldown: .milliseconds(25),
+            now: { fixedNow }
+        )
+        let testStore = TestStore(
+            initialState: GateHostState(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        try testStore.send(.parentalGate(.request(reason: "buy"))) {
+            $0.parentalGate.pendingReason = "buy"
+            $0.parentalGate.challenge = fixedChallenge
+        }
+        try testStore.send(.parentalGate(.submitAnswer(999))) {
+            $0.parentalGate.cooldownUntil = fixedNow.addingTimeInterval(0.025)
+        }
+        try await testStore.receive(.parentalGate(.answerRejected))
+
+        // Simulate scene cancellation before cooldown expires, then let the pinned deadline elapse.
+        testStore.cancelEffects()
+        try await Task.sleep(for: .milliseconds(45))
+
+        try testStore.send(.parentalGate(.request(reason: "export"))) {
+            $0.parentalGate.pendingReason = "export"
+            $0.parentalGate.cooldownUntil = nil
+        }
+        try await testStore.finish()
+    }
 }

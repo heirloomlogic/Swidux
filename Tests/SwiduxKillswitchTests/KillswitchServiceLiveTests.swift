@@ -228,6 +228,18 @@ struct KillswitchServiceLiveTests {
         #expect(service.loadCached() == config)
     }
 
+    @Test("live saveCached ignores unsupported config version")
+    func liveSaveCachedIgnoresUnsupportedVersion() async throws {
+        defer { Self.removeCacheFile() }
+        Self.removeCacheFile()
+        let endpoint = URL(static: "https://example.test/killswitch-bad-version.json")
+        let session = StubURLSession.with(data: Data(), response: .ok(url: endpoint))
+        let service = KillswitchService.live(endpoint: endpoint, session: session)
+
+        service.saveCached(KillswitchConfig(version: 2, minimumSupportedVersion: "9.9.9"))
+        #expect(service.loadCached() == nil)
+    }
+
     /// Removes the whole scoped cache directory so a round-trip test leaves no
     /// residue for other tests or runs.
     private static func removeCacheFile() {

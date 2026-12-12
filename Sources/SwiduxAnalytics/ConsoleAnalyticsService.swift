@@ -113,12 +113,15 @@ func sanitizeConsoleText(_ text: String) -> String {
     }
 
     for character in text {
-        if character.unicodeScalars.allSatisfy({ controlScalarReplacement($0) == nil }) {
-            if let truncated = push(String(character), width: 1) { return truncated }
+        let boundedScalars = character.unicodeScalars.prefix(32)
+        if boundedScalars.allSatisfy({ controlScalarReplacement($0) == nil }) {
+            let token =
+                character.unicodeScalars.count > 32 ? String(boundedScalars) : String(character)
+            if let truncated = push(token, width: 1) { return truncated }
             continue
         }
         var nonControlScalars = String.UnicodeScalarView()
-        for scalar in character.unicodeScalars {
+        for scalar in boundedScalars {
             if let replacement = controlScalarReplacement(scalar) {
                 if !nonControlScalars.isEmpty {
                     for ch in String(nonControlScalars) {
@@ -149,7 +152,8 @@ private func controlScalarReplacement(_ scalar: UnicodeScalar) -> String? {
         "\\r"
     case 0x09:
         "\\t"
-    case 0x00..<0x20, 0x7F, 0x80...0x9F, 0x2028, 0x2029:
+    case 0x00..<0x20, 0x7F, 0x80...0x9F, 0x061C, 0x200E, 0x200F, 0x2028, 0x2029,
+        0x202A...0x202E, 0x2066...0x2069:
         " "
     default:
         nil

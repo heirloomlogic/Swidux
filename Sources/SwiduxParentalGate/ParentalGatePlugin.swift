@@ -124,6 +124,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             await MainActor.run {
                 guard !Task.isCancelled else { return }
                 send(lift(.answerAccepted(reason: reason)))
+                guard !Task.isCancelled else { return }
                 if let followUp = onAccepted?(reason) {
                     send(followUp)
                 }
@@ -144,11 +145,14 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 state.pendingReason = reason
                 state.challenge = challengeSource.generate()
             }
+            let wasPinned = state.cooldownUntil.flatMap({ cooldownClock.deadline(for: $0) }) != nil
             // A cooldown may have nothing counting it down: hydrated from a
             // previous launch, or its effect cancelled with the scene. Re-arm
             // it, so a host that disables Submit until `.cooldownExpired`
             // can't wait forever.
-            guard let deadline = cooldownDeadline(&state) else { return nil }
+            guard let deadline = cooldownDeadline(&state) else {
+                return wasPinned ? Effect.cancel(id: expiryID).map(toRootAction) : nil
+            }
             return expiry(at: deadline).map(toRootAction)
 
         case .dismiss:
@@ -165,13 +169,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             guard state.pendingReason != nil, activeDeadline == nil else {
                 return cancelStaleExpiry
             }
-            let previous = state.challenge
-            var next = challengeSource.generate()
-            for _ in 0..<8 {
-                guard next == previous else { break }
-                next = challengeSource.generate()
-            }
-            state.challenge = next
+            state.challenge = nextDistinctChallenge(from: state.challenge)
             return cancelStaleExpiry
 
         case .submitAnswer(let answer):
@@ -202,7 +200,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             // Commit the attempt synchronously. A delayed notification must
             // neither validate a different challenge nor bypass the limit.
             state.attempts = state.attempts == .max ? .max : state.attempts + 1
-            state.challenge = challengeSource.generate()
+            state.challenge = nextDistinctChallenge(from: challenge)
             var deadline: ContinuousClock.Instant?
             if state.attempts >= attemptLimit {
                 state.attempts = 0
@@ -233,12 +231,24 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             }
             state.cooldownUntil = nil
             cooldownClock.clear()
-            if state.pendingReason != nil { state.challenge = challengeSource.generate() }
+            if state.pendingReason != nil {
+                state.challenge = nextDistinctChallenge(from: state.challenge)
+            }
 
         case .clearPassedReasons:
             state.passedReasons.removeAll()
         }
         return nil
+    }
+
+    private func nextDistinctChallenge(from previous: MathChallenge?) -> MathChallenge {
+        var next = challengeSource.generate()
+        guard let previous else { return next }
+        for _ in 0..<8 {
+            guard next == previous else { break }
+            next = challengeSource.generate()
+        }
+        return next
     }
 
     /// The cooldown's deadline on the monotonic clock, or `nil` when there is
@@ -252,6 +262,11 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// store) can't lock the gate for longer.
     private func cooldownDeadline(_ state: inout ParentalGateState) -> ContinuousClock.Instant? {
         guard var until = state.cooldownUntil else { return nil }
+        guard cooldown > .zero else {
+            state.cooldownUntil = nil
+            cooldownClock.clear()
+            return nil
+        }
         if let pinned = cooldownClock.deadline(for: until) {
             if ContinuousClock.now >= pinned {
                 state.cooldownUntil = nil

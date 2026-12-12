@@ -39,6 +39,12 @@ public enum KillswitchVerdict: Sendable, Equatable, Hashable {
         _ config: KillswitchConfig,
         against currentVersionString: String
     ) -> KillswitchVerdict {
+        guard config.version == 1 else {
+            logger.error(
+                "Unsupported killswitch config version \(config.version) — killswitch fails open, verdict .allowed."
+            )
+            return .allowed
+        }
         let rules = config.parsedRules()
         for rule in rules.malformed {
             logger.error(
