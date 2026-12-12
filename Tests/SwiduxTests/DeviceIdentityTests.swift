@@ -112,6 +112,39 @@ struct DeviceIdentityTests {
         #expect(first == second)
         #expect(DeviceIdentitySessionCache.retainedObjectEntryCount == 1)
     }
+
+    @Test("failed write returns a consistent session-cached identity across calls")
+    func unpersistableStoreReturnsStableSessionIdentity() {
+        let store = UnpersistableKeyValueStore()
+
+        let first = store.deviceIdentity()
+        let second = store.deviceIdentity()
+
+        #expect(UUID(uuidString: first) != nil)
+        #expect(first == second)
+        #expect(store.readCount == 2)
+    }
+
+    @Test("deinit calling deviceIdentity during cache pruning does not deadlock")
+    func deinitCallingDeviceIdentityDoesNotDeadlockDuringPruning() async {
+        let companion = InMemoryKeyValueStore()
+        companion.setUnreadable(true, for: .deviceID)
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<40 {
+                let target = DeinitReentrantKeyValueStore {
+                    _ = companion.deviceIdentity()
+                }
+                _ = target.deviceIdentity()
+                group.addTask {
+                    // Concurrent lookup prunes/retains surviving objects while `target` drops.
+                    _ = companion.deviceIdentity()
+                    _ = target.contains(.deviceID)
+                }
+            }
+        }
+        #expect(UUID(uuidString: companion.deviceIdentity()) != nil)
+    }
 }
 
 /// A store whose reads return a fixed winner once anything has been written —
@@ -162,5 +195,22 @@ private final class UnpersistableKeyValueStore: KeyValueStore, @unchecked Sendab
     @discardableResult
     func removeValue<Value>(for key: KVKey<Value>) -> Bool { false }
 
+    func contains<Value>(_ key: KVKey<Value>) -> Bool { false }
+}
+
+private final class DeinitReentrantKeyValueStore: KeyValueStore, @unchecked Sendable {
+    private let onDeinit: @Sendable () -> Void
+
+    init(onDeinit: @escaping @Sendable () -> Void) {
+        self.onDeinit = onDeinit
+    }
+
+    deinit {
+        onDeinit()
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { .unreadable }
+    @discardableResult func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool { false }
+    @discardableResult func removeValue<Value>(for key: KVKey<Value>) -> Bool { false }
     func contains<Value>(_ key: KVKey<Value>) -> Bool { false }
 }

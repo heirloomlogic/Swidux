@@ -382,7 +382,7 @@ This closes the unidirectional loop in one tour: slider → `setAsyncDelay` acti
 Two cases that still want raw `Binding(get:set:)`:
 
 - **Transformed reads:** `counter?.name ?? ""`, `!store.analytics.isOptedOut`, array lookups by ID.
-- **Setter side effects:** wrapping the dispatch in `withAnimation`, branching, or guard logic.
+- **Setter side effects:** branching or guard logic beyond an animation (for animated setters, use `store.binding(_:animation:sending:)`).
 
 ## Step 9: Wire the app entry
 

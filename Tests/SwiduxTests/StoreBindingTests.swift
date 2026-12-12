@@ -283,4 +283,38 @@ struct StoreBindingTests {
         tracker.detach(store: storeA, undoManager: manager1)
         #expect(storeA.undoManager == nil)
     }
+
+    @Test("bind does not clear another view's UndoManager on nil transition or store swap")
+    @MainActor
+    func bindDoesNotClobberAnotherViewsUndoManager() {
+        let storeA = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let storeB = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let manager1 = UndoManager()
+        let manager2 = UndoManager()
+        let tracker1 = BoundStoreTracker<BindingTestState, BindingTestAction>()
+        let tracker2 = BoundStoreTracker<BindingTestState, BindingTestAction>()
+
+        // View 1 binds manager1, then View 2 takes over storeA with manager2.
+        tracker1.bind(store: storeA, undoManager: manager1)
+        tracker2.bind(store: storeA, undoManager: manager2)
+        #expect(storeA.undoManager === manager2)
+
+        // View 1's environment undoManager transitioning to nil during teardown must not clear manager2.
+        tracker1.bind(store: storeA, undoManager: nil)
+        #expect(storeA.undoManager === manager2)
+
+        // Swapping tracker1 from storeA (manager1) to storeB (manager2) after tracker2 took storeA
+        // with manager2 must not clear storeA.undoManager either.
+        tracker1.bind(store: storeA, undoManager: manager1)
+        tracker2.bind(store: storeA, undoManager: manager2)
+        tracker1.bind(store: storeB, undoManager: manager2)
+        #expect(storeA.undoManager === manager2)
+        #expect(storeB.undoManager === manager2)
+    }
 }

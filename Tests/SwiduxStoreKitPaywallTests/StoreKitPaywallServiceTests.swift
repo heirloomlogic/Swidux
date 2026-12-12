@@ -1943,6 +1943,301 @@ struct StoreKitPaywallServiceTests {
         #expect(expired.trial == .expired(endedAt: expectedExpiry))
         #expect(expired.isGateSatisfied == false)
     }
+
+    @Test("per-platform Grandfather fails closed when AppTransaction.originalPlatform is unknown")
+    func platformGrandfatherFailsClosedOnUnknownPlatform() async throws {
+        let backend = FakeStoreKitBackend(
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
+                originalAppVersion: "1.0",
+                environment: .production,
+                originalPlatform: .unknown
+            )
+        )
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                grandfather: Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
+            ),
+            backend: backend
+        )
+
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.hasPermanentLicense == false)
+    }
+
+    @Test("inFlightPurchasedTransactions evicts refunds after TTL, expired subs, and renewals")
+    func inFlightPurchaseEvictionAndRevocationSafety() async throws {
+        #if !os(visionOS)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(start)
+
+        // 1. Absent refunded lifetime purchase expires after 30s TTL instead of resurrecting forever.
+        let refundBackend = FakeStoreKitBackend(entitlements: [])
+        let lifetimeTx = StoreKitTransactionRecord(
+            id: 901,
+            productID: "com.example.life",
+            purchaseDate: start
+        )
+        await refundBackend.setNextPurchaseOutcome(.success(lifetimeTx))
+        let refundService = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: refundBackend,
+            now: { clock.withLock { $0 } }
+        )
+        _ = try await refundService.purchase("com.example.life")
+        // Within TTL, lagging currentEntitlements() still preserves purchase.
+        clock.withLock { $0 = start.addingTimeInterval(15) }
+        #expect(try await refundService.customerInfo().hasPermanentLicense == true)
+        // Past 30s TTL with no active entitlement returned by StoreKit, access clears.
+        clock.withLock { $0 = start.addingTimeInterval(31) }
+        #expect(try await refundService.customerInfo().hasPermanentLicense == false)
+
+        // 2. Expired in-flight subscription does not poison expiredSubscriptionGroupIDs offline.
+        clock.withLock { $0 = start }
+        let subBackend = FakeStoreKitBackend(entitlements: [])
+        await subBackend.setGracePeriodError(URLError(.notConnectedToInternet))
+        let shortSub = StoreKitTransactionRecord(
+            id: 902,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "g1",
+            purchaseDate: start,
+            expirationDate: start.addingTimeInterval(10)
+        )
+        await subBackend.setNextPurchaseOutcome(.success(shortSub))
+        let subService = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: subBackend,
+            now: { clock.withLock { $0 } }
+        )
+        _ = try await subService.purchase("com.example.monthly")
+        clock.withLock { $0 = start.addingTimeInterval(11) }
+        let postExpiry = try await subService.customerInfo()
+        #expect(postExpiry.isPro == false)
+        #expect(await subBackend.gracePeriodCheckCount == 0)
+
+        // 3. Newer active renewal supersedes in-flight tx even within TTL, preventing later resurrection.
+        clock.withLock { $0 = start }
+        let renewBackend = FakeStoreKitBackend(entitlements: [])
+        let originalSub = StoreKitTransactionRecord(
+            id: 903,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "g1",
+            purchaseDate: start,
+            expirationDate: start.addingTimeInterval(3600)
+        )
+        await renewBackend.setNextPurchaseOutcome(.success(originalSub))
+        let renewService = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly", "com.example.annual"]),
+            backend: renewBackend,
+            now: { clock.withLock { $0 } }
+        )
+        _ = try await renewService.purchase("com.example.monthly")
+        let renewalSub = StoreKitTransactionRecord(
+            id: 904,
+            productID: "com.example.annual",
+            subscriptionGroupID: "g1",
+            purchaseDate: start.addingTimeInterval(5),
+            expirationDate: start.addingTimeInterval(86_400)
+        )
+        await renewBackend.setEntitlements([renewalSub])
+        #expect(try await renewService.customerInfo().isPro == true)
+        // Renewal is later refunded (within 30s of original purchase); original tx 903 must NOT resurrect.
+        await renewBackend.setEntitlements([])
+        clock.withLock { $0 = start.addingTimeInterval(10) }
+        #expect(try await renewService.customerInfo().isPro == false)
+
+        // 4. Revocation delivered while `await transaction.finish()` is suspended is not wiped out.
+        clock.withLock { $0 = start }
+        let finishGate = SleepGate()
+        let revokedTx = StoreKitTransactionRecord(
+            id: 905,
+            productID: "com.example.life",
+            purchaseDate: start,
+            finish: {
+                try? await finishGate.wait()
+            }
+        )
+        let concurrentRevokeBackend = FakeStoreKitBackend(entitlements: [])
+        await concurrentRevokeBackend.setNextPurchaseOutcome(.success(revokedTx))
+        let concurrentService = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: concurrentRevokeBackend,
+            now: { clock.withLock { $0 } }
+        )
+        var iterator = concurrentService.customerInfoStream().makeAsyncIterator()
+        _ = try #require(await iterator.next())
+        let purchaseTask = Task { try await concurrentService.purchase("com.example.life") }
+        await finishGate.waitUntilSleeping()
+        await concurrentRevokeBackend.emitTransactionUpdate(
+            StoreKitTransactionRecord(
+                id: 905,
+                productID: "com.example.life",
+                purchaseDate: start,
+                revocationDate: start.addingTimeInterval(1)
+            )
+        )
+        // Let update handler record the invalidation before purchase resumes.
+        try await Task.sleep(for: .milliseconds(25))
+        await finishGate.release()
+        let result = try await purchaseTask.value
+        guard case .purchased(let snapshot) = result else {
+            Issue.record("Expected .purchased result")
+            return
+        }
+        #expect(snapshot.hasPermanentLicense == false)
+        #expect(try await concurrentService.customerInfo().hasPermanentLicense == false)
+        #endif
+    }
+
+    @Test("resolvedAppTransaction does not cache pre-clear receipt across clearCache() or sync()")
+    func resolvedAppTransactionGuardsAgainstClearAndSyncReentrancy() async throws {
+        let appTxGate = SleepGate()
+        let callCount = Mutex(0)
+        let accountAReceipt = StoreKitAppTransactionInfo(
+            originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
+            originalAppVersion: "1.0",
+            environment: .production,
+            originalPlatform: .iOS
+        )
+        let accountBReceipt = StoreKitAppTransactionInfo(
+            originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
+            originalAppVersion: "5.0",
+            environment: .production,
+            originalPlatform: .iOS
+        )
+        let receiptBox = Mutex(accountAReceipt)
+        let backend = FakeStoreKitBackend(
+            onAppTransaction: {
+                let n = callCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if n == 1 {
+                    try? await appTxGate.wait()
+                }
+            },
+            appTransactionProvider: {
+                receiptBox.withLock { $0 }
+            }
+        )
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                grandfather: Grandfather(iOSBuildBefore: "2.0")
+            ),
+            backend: backend
+        )
+
+        let taskA = Task { try await service.customerInfo() }
+        await appTxGate.waitUntilSleeping()
+
+        // Account A signs out and Account B updates the receipt.
+        receiptBox.withLock { $0 = accountBReceipt }
+        _ = service.clearCache()
+        let taskB = Task { try await service.customerInfo() }
+        // Let taskA finish first so it attempts to write Account A's receipt into cachedAppTransaction.
+        await appTxGate.release()
+        _ = try await taskA.value
+        let accountBSnapshot = try await taskB.value
+        #expect(accountBSnapshot.hasPermanentLicense == false)
+
+        // Subsequent reads for Account B also stay false (cachedAppTransaction was not poisoned).
+        let nextB = try await service.customerInfo()
+        #expect(nextB.hasPermanentLicense == false)
+    }
+
+    @Test("customerInfo retries when clearCache fires mid-evaluation instead of returning Account A snapshot")
+    func customerInfoRetriesAcrossClearCache() async throws {
+        let entitlementsGate = SleepGate()
+        let callCount = Mutex(0)
+        let accountAReceipt = StoreKitAppTransactionInfo(
+            originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
+            originalAppVersion: "1.0",
+            environment: .production,
+            originalPlatform: .iOS
+        )
+        let accountBReceipt = StoreKitAppTransactionInfo(
+            originalPurchaseDate: Date(timeIntervalSince1970: 1_700_000_000),
+            originalAppVersion: "5.0",
+            environment: .production,
+            originalPlatform: .iOS
+        )
+        let backend = FakeStoreKitBackend(
+            appTransaction: accountAReceipt,
+            onCurrentEntitlements: {
+                let n = callCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if n == 1 {
+                    try? await entitlementsGate.wait()
+                }
+            }
+        )
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                grandfather: Grandfather(iOSBuildBefore: "2.0")
+            ),
+            backend: backend
+        )
+
+        let infoTask = Task { try await service.customerInfo() }
+        await entitlementsGate.waitUntilSleeping()
+        await backend.setAppTransaction(accountBReceipt)
+        _ = service.clearCache()
+        await entitlementsGate.release()
+
+        let snapshot = try await infoTask.value
+        #expect(snapshot.hasPermanentLicense == false)
+    }
+
+    @Test("register retries when pre-clear initial evaluation fails and clearCache fires mid-flight")
+    func registerRetriesAfterPreClearFailure() async throws {
+        let graceGate = SleepGate()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiredSub = StoreKitTransactionRecord(
+            id: 1,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "g1",
+            purchaseDate: start.addingTimeInterval(-31 * 86_400),
+            expirationDate: start.addingTimeInterval(-60)
+        )
+        let backend = FakeStoreKitBackend(
+            entitlements: [expiredSub],
+            onGracePeriodCheck: {
+                try? await graceGate.wait()
+            }
+        )
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                grandfather: Grandfather(iOSBuildBefore: "2.0")
+            ),
+            backend: backend,
+            now: { start }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        await graceGate.waitUntilSleeping()
+
+        // Switch to a grandfathered Account B and clear cache before Account A's offline failure returns.
+        await backend.setAppTransaction(
+            StoreKitAppTransactionInfo(
+                originalPurchaseDate: start,
+                originalAppVersion: "1.0",
+                environment: .production,
+                originalPlatform: .iOS
+            )
+        )
+        _ = service.clearCache()
+        await graceGate.release()
+
+        let initial = try #require(await iterator.next())
+        #expect(initial.hasPermanentLicense == true)
+    }
 }
 
 @Swidux
@@ -1964,6 +2259,9 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     private var gracePeriodGroupIDs: Set<String>
     private var gracePeriodError: (any Error)?
     private var onCurrentEntitlements: (@Sendable () async -> Void)?
+    private var onAppTransaction: (@Sendable () async -> Void)?
+    private var appTransactionProvider: (@Sendable () -> StoreKitAppTransactionInfo?)?
+    private var onGracePeriodCheck: (@Sendable () async -> Void)?
     private var nextPurchaseOutcome: StoreKitBackendPurchaseOutcome = .userCancelled
     private let updateContinuations = Mutex<[UUID: AsyncStream<StoreKitTransactionRecord>.Continuation]>([:])
     private let statusContinuations = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
@@ -1978,7 +2276,10 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         products: [StoreKitProductMetadata] = [],
         gracePeriodProductIDs: Set<String> = [],
         gracePeriodGroupIDs: Set<String> = [],
-        onCurrentEntitlements: (@Sendable () async -> Void)? = nil
+        onCurrentEntitlements: (@Sendable () async -> Void)? = nil,
+        onAppTransaction: (@Sendable () async -> Void)? = nil,
+        appTransactionProvider: (@Sendable () -> StoreKitAppTransactionInfo?)? = nil,
+        onGracePeriodCheck: (@Sendable () async -> Void)? = nil
     ) {
         self.entitlements = entitlements
         self.appTx = appTransaction
@@ -1986,6 +2287,9 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         self.gracePeriodProductIDs = gracePeriodProductIDs
         self.gracePeriodGroupIDs = gracePeriodGroupIDs
         self.onCurrentEntitlements = onCurrentEntitlements
+        self.onAppTransaction = onAppTransaction
+        self.appTransactionProvider = appTransactionProvider
+        self.onGracePeriodCheck = onGracePeriodCheck
     }
 
     func setEntitlements(_ records: [StoreKitTransactionRecord]) {
@@ -2048,7 +2352,8 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     }
 
     func appTransaction() async -> StoreKitAppTransactionInfo? {
-        appTx
+        await onAppTransaction?()
+        return appTransactionProvider?() ?? appTx
     }
 
     func isInBillingGracePeriod(
@@ -2056,6 +2361,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         groupIDs: Set<String>,
         now _: Date
     ) async throws -> Bool {
+        await onGracePeriodCheck?()
         gracePeriodCheckCount += 1
         lastGracePeriodGroupIDs = groupIDs
         if let gracePeriodError {

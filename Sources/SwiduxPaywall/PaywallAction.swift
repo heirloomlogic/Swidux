@@ -38,5 +38,9 @@ public enum PaywallAction: Sendable, Equatable, Hashable {
     case openManageSubscriptions
     /// Reset paywall state, cancel active customer-info observation, and clear
     /// any cached entitlement on the underlying service (e.g. on sign-out).
+    ///
+    /// When using ``ResilientPaywallService``, stream cache writes remain fenced
+    /// after `.reset` until a subsequent `.refreshCustomerInfo` or
+    /// `.restorePurchases` completes.
     case reset
 }

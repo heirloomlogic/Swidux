@@ -18,7 +18,9 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     public internal(set) var pendingReason: String? = nil
     /// Currently-presented math challenge, or `nil`.
     public internal(set) var challenge: MathChallenge? = nil
-    /// Number of incorrect attempts against the current challenge.
+    /// Number of incorrect attempts accumulated since the last accepted answer
+    /// or cooldown (persists across `.dismiss`, `.request`, and challenge
+    /// rotations).
     public internal(set) var attempts: Int = 0
     /// Reasons already passed this session (populated under
     /// ``ParentalGatePassPolicy/perSession``).
@@ -35,7 +37,8 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// - Parameters:
     ///   - pendingReason: Reason currently gating, or `nil`.
     ///   - challenge: Currently-presented challenge, or `nil`.
-    ///   - attempts: Incorrect attempts against the current challenge.
+    ///   - attempts: Incorrect attempts accumulated since the last accepted
+    ///     answer or cooldown.
     ///   - passedReasons: Reasons already passed this session.
     ///   - cooldownUntil: Time until which answers are refused, or `nil`.
     public init(

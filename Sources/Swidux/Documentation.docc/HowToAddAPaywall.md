@@ -76,6 +76,8 @@ Add the [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxReven
 .package(url: "https://github.com/heirloomlogic/SwiduxRevenueCatPaywall", from: "1.0.0"),
 ```
 
+> Note: Swidux 3.0 requires a Swidux-3.0-compatible release of `SwiduxRevenueCatPaywall`.
+
 ```swift
 import SwiduxRevenueCatPaywall
 

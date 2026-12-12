@@ -38,6 +38,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     private let now: @MainActor () -> Date
     private let refreshID = UUID()
     private var exposedByIdentity: Set<ExposureKey> = []
+    private var pendingExposureTokens: [UUID: ExposureDispatchToken<RootAction>] = [:]
     /// Logs failed refreshes. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Feature flags", category: "featureflags")
 
@@ -244,28 +245,45 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         await configWriter.flush()
     }
 
-    /// Fires `onExposure` unless `value` is `nil` (the read rendered its default)
-    /// or this `(bucketingID, key, value)` already reported this session. Deduping
-    /// per bucketing identity and rendered value ensures sign-in or account switching
-    /// records an exposure for the new identity even when it lands in the same arm,
-    /// while alternating between already-exposed identities does not re-fire.
+    /// Rolls back any unsettled exposure-deduplication tokens synchronously so
+    /// re-dispatches after `Store.cancelEffects()` still fire `onExposure`.
+    public func cancel() {
+        let pending = Array(pendingExposureTokens.values)
+        pendingExposureTokens.removeAll()
+        for token in pending {
+            token.rollbackIfNeeded()
+        }
+    }
+
+    /// Fires `onExposure` unless `value` is `nil` (the read rendered its default),
+    /// `onExposure` is `nil`, or this `(bucketingID, key, value)` already reported
+    /// this session. Deduping per bucketing identity and rendered value ensures
+    /// sign-in or account switching records an exposure for the new identity even
+    /// when it lands in the same arm, while alternating between already-exposed
+    /// identities does not re-fire.
     private func fireExposure(
         key: String,
         bucketingID: String,
         value: FlagValue?
     ) -> Effect<RootAction>? {
         guard let value else { return nil }
+        guard let onExposure = self.onExposure else { return nil }
         let exposureKey = ExposureKey(bucketingID: bucketingID, key: key, value: value)
         guard exposedByIdentity.insert(exposureKey).inserted else {
             return nil
         }
-        guard let onExposure = self.onExposure else { return nil }
+        let tokenID = UUID()
         let token = ExposureDispatchToken<RootAction>(
-            fire: { onExposure(key, value) },
+            fire: { [weak self] in
+                self?.pendingExposureTokens.removeValue(forKey: tokenID)
+                return onExposure(key, value)
+            },
             rollback: { [weak self] in
+                self?.pendingExposureTokens.removeValue(forKey: tokenID)
                 self?.exposedByIdentity.remove(exposureKey)
             }
         )
+        pendingExposureTokens[tokenID] = token
         return Effect { send in
             await withTaskCancellationHandler {
                 guard !Task.isCancelled else {

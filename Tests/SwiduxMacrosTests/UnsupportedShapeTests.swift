@@ -669,7 +669,7 @@ final class UnsupportedShapeTests: XCTestCase {
         )
     }
 
-    func testSlicePropertyShadowingTypeNameIsDiagnosed() throws {
+    func testSlicePropertyMatchingTypeNameExpandsCleanly() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -719,9 +719,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(message: Message.sliceShadows("ChildState"), line: 3, column: 16)
-            ],
+            diagnostics: [],
             macros: swidux
         )
     }
@@ -1442,12 +1440,74 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
+            diagnostics: [],
+            macros: swidux
+        )
+    }
+
+    func testSwiftPropertyWithSliceIsDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct SwiftModuleShadowState: Equatable, Sendable {
+                var Swift: String = ""
+                @Slice var child: ChildState = .init()
+            }
+            """,
+            expandedSource: """
+                struct SwiftModuleShadowState: Equatable, Sendable {
+                    var Swift: String = ""
+                    var child: ChildState = .init()
+                }
+
+                @Observable
+                @MainActor
+                final class SwiftModuleShadowStateObserver: Sendable {
+                    fileprivate(set) var Swift: String
+                    let child: ChildState.Observer
+
+                    fileprivate init(Swift: String, child: ChildState.Observer) {
+                        self.Swift = Swift
+                        self.child = child
+                    }
+                }
+
+                extension SwiftModuleShadowState: SwiduxObservable {
+                    typealias Observer = SwiftModuleShadowStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> SwiftModuleShadowStateObserver {
+                        SwiftModuleShadowStateObserver(
+                            Swift: state.Swift,
+                            child: Swift.type(of: state.child).makeObserver(from: state.child)
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: SwiftModuleShadowStateObserver) {
+                        observer.Swift = snapshot.Swift
+                        Swift.type(of: snapshot.child).apply(snapshot.child, to: observer.child)
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.Swift = _SwiduxRestore.restored(current.Swift, from: snapshot.Swift)
+                        self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
+                    }
+                }
+                """,
             diagnostics: [
                 DiagnosticSpec(
                     message:
-                        "Property 'Feature' shadows 'Feature.ChildState' inside generated observer methods; rename 'Feature'",
+                        "Property 'Swift' shadows the 'Swift' module inside generated '@Slice' methods ('Swift.type(of:)'); rename 'Swift'",
                     line: 3,
-                    column: 16
+                    column: 9
                 )
             ],
             macros: swidux
@@ -1680,9 +1740,5 @@ private enum Message {
     static let mainActor =
         "@Swidux state structs cannot be marked @MainActor; mark the struct 'nonisolated' so it can cross the MainActor boundary in Store"
     static let sliceMisused = "@Slice can only be applied to a stored instance 'var' property"
-
-    static func sliceShadows(_ name: String) -> String {
-        "@Slice property '\(name)' cannot share the same name as its type '\(name)'; the generated methods refer to the type by name. Rename the property"
-    }
 }
 #endif

@@ -40,43 +40,26 @@ extension SwiduxMacro: PeerMacro {
             in: context
         )
 
-        let nestedSliceTypes = properties.filter { $0.kind == .nested }.map {
-            (
-                ownerName: unquotedIdentifier($0.name),
-                root: rootIdentifier(of: $0.baseTypeName),
-                full: $0.baseTypeName
-            )
-        }
+        let hasNestedSlices = properties.contains { $0.kind == .nested }
         var seenPropNames: Set<String> = []
         for property in properties {
             let propIdentifier = unquotedIdentifier(property.name)
             seenPropNames.insert(propIdentifier)
-            if property.isMarkedSlice && !property.isConstant {
-                if property.kind != .nested {
-                    context.diagnose(
-                        Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
-                } else if propIdentifier == unquotedIdentifier(property.baseTypeName) {
-                    context.diagnose(
-                        Diagnostic(
-                            node: property.binding,
-                            message: SwiduxDiagnostic.slicePropertyShadowsType(name: propIdentifier)
-                        ))
-                } else if propIdentifier == rootIdentifier(of: property.baseTypeName) {
-                    context.diagnose(
-                        Diagnostic(
-                            node: property.binding,
-                            message: SwiduxDiagnostic.propertyShadowsSliceType(
-                                propertyName: propIdentifier,
-                                typeName: property.baseTypeName
-                            )
-                        ))
-                }
+            if property.isMarkedSlice && !property.isConstant && property.kind != .nested {
+                context.diagnose(
+                    Diagnostic(node: property.typeSyntax, message: SwiduxDiagnostic.sliceRequiresNamedType))
             }
             if propIdentifier == "_$observationRegistrar" || propIdentifier == "_SwiduxRestore" {
                 context.diagnose(
                     Diagnostic(
                         node: property.binding,
                         message: SwiduxDiagnostic.observationStorageCollision(name: propIdentifier)
+                    ))
+            } else if hasNestedSlices && propIdentifier == "Swift" {
+                context.diagnose(
+                    Diagnostic(
+                        node: property.binding,
+                        message: SwiduxDiagnostic.swiftModuleShadowedByProperty
                     ))
             }
         }
@@ -88,18 +71,6 @@ extension SwiduxMacro: PeerMacro {
                     Diagnostic(
                         node: property.binding,
                         message: SwiduxDiagnostic.observationStorageCollision(name: "_\(propIdentifier)")
-                    ))
-            }
-            if let collided = nestedSliceTypes.first(where: {
-                $0.ownerName != propIdentifier && $0.root == propIdentifier
-            }) {
-                context.diagnose(
-                    Diagnostic(
-                        node: property.binding,
-                        message: SwiduxDiagnostic.propertyShadowsSliceType(
-                            propertyName: propIdentifier,
-                            typeName: collided.full
-                        )
                     ))
             }
         }

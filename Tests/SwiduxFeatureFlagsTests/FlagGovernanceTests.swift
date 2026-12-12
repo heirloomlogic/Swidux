@@ -127,4 +127,27 @@ struct FlagGovernanceTests {
         #expect(issues.contains { $0.contains("missing_owner") && $0.contains("owner") })
         #expect(issues.contains { $0.contains("missing_purpose") && $0.contains("purpose") })
     }
+
+    @Test("audit reports invalid knownConfig invariants")
+    func auditReportsInvalidKnownConfig() {
+        let manifest = [Self.current]
+        let badVersion = FeatureFlagsConfig(version: 2, flags: ["current": .boolean(rollout: 100)])
+        #expect(
+            FlagGovernance.audit(manifest, knownConfig: badVersion, asOf: Self.now).contains {
+                $0.contains("Unsupported feature-flags config version 2")
+            }
+        )
+
+        let badFlags = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "current": .boolean(rollout: 150),
+                "ab": .variant(variants: [.init(value: "a", weight: 40), .init(value: "b", weight: 40)]),
+            ]
+        )
+        let issues = FlagGovernance.audit(manifest, knownConfig: badFlags, asOf: Self.now)
+        #expect(issues.contains { $0.contains("invalid boolean rollout 150") })
+        #expect(issues.contains { $0.contains("variant weights must sum to 100") })
+        #expect(issues.contains { $0.contains("Remote config key 'ab' is missing") })
+    }
 }

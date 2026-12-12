@@ -427,35 +427,30 @@ struct KeychainUnentitledHostTests {
         #expect(store.contains(.deviceID) == false)
     }
 
-    @Test("deviceIdentity mints independently per call when the item is genuinely missing")
-    func deviceIdentityMintsIndependentlyWhenMissing() {
-        // On this host, `SecItemCopyMatching` reports `errSecItemNotFound`
-        // even without the write entitlement — reads aren't gated the way
-        // writes are, so this is a true `.missing`, not `.unreadable`. Since
-        // nothing can ever be persisted here either, every call mints fresh:
-        // there's nothing to remember, because there was never anything
-        // written to read back. That's the pre-existing #65 behavior for an
-        // unwritable store — unrelated to the `.unreadable` memoization
-        // fix, which `SessionIdentityTests` below covers directly, since
-        // `.unreadable` doesn't reproduce via `SecItemCopyMatching` on this
-        // particular host.
+    @Test("deviceIdentity memoizes a session identity per store location when writes fail")
+    func deviceIdentityMemoizesSessionIdentityWhenWriteFails() {
+        // On an unentitled host (or `.whenPasscodeSetThisDeviceOnly` without a
+        // passcode), `SecItemCopyMatching` reports `.missing` while `setValue`
+        // returns `false`. Repeated calls against the same store location agree
+        // on one process-scoped session UUID rather than minting a new ID each time.
         let service = "swidux.tests.\(UUID().uuidString)"
+        let otherService = "swidux.tests.\(UUID().uuidString)"
         let first = KeychainKeyValueStore(service: service).deviceIdentity()
         let second = KeychainKeyValueStore(service: service).deviceIdentity()
+        let other = KeychainKeyValueStore(service: otherService).deviceIdentity()
 
-        #expect(first != second)
+        #expect(first == second)
+        #expect(first != other)
     }
 }
 
 // MARK: - Session identity memoization
 
-/// Direct, Keychain-free coverage of the session-identity cache
-/// `DeviceIdentitySessionCache` falls back to on `.unreadable`. Bypasses
-/// `lookup(_:)` entirely — this only exercises the in-process memoization,
-/// so it runs everywhere, including where `.unreadable` itself can't be
-/// produced (this repo's unsigned `swift test`, where reads report
-/// `.missing` instead — see `deviceIdentityMintsIndependentlyWhenMissing`
-/// above).
+/// Direct, Keychain-free coverage of `DeviceIdentitySessionCache` shared by
+/// `.unreadable` and write-failure fallbacks. Bypasses `lookup(_:)` entirely —
+/// this only exercises the in-process memoization, so it runs everywhere,
+/// including where `.unreadable` itself can't be produced (this repo's unsigned
+/// `swift test`, where reads report `.missing` instead).
 @Suite("KeychainKeyValueStore session identity memoization")
 struct SessionIdentityTests {
     @Test("agrees across separate store instances at the same location")

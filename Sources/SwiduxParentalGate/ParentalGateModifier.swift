@@ -112,9 +112,13 @@ func parseParentalAnswer(_ raw: String) -> Int? {
     guard !trimmed.isEmpty else { return nil }
     var normalized = ""
     var scalars = trimmed.unicodeScalars[...]
-    if let first = scalars.first, first == "-" || first == "\u{2212}" {
-        normalized.append("-")
-        scalars = scalars.dropFirst()
+    if let first = scalars.first {
+        if first == "-" || first == "\u{2212}" || first == "\u{FF0D}" {
+            normalized.append("-")
+            scalars = scalars.dropFirst()
+        } else if first == "+" || first == "\u{FF0B}" {
+            scalars = scalars.dropFirst()
+        }
     }
     guard !scalars.isEmpty else { return nil }
     for scalar in scalars {
@@ -126,6 +130,13 @@ func parseParentalAnswer(_ raw: String) -> Int? {
         normalized.append(String(digit))
     }
     return Int(normalized)
+}
+
+func parentalGateCooldownSeconds(until cooldownUntil: Date, now: Date) -> Int {
+    let rawSeconds = ceil(cooldownUntil.timeIntervalSince(now))
+    guard rawSeconds.isFinite, rawSeconds > 0 else { return 0 }
+    if rawSeconds >= Double(Int.max) { return Int.max }
+    return Int(rawSeconds)
 }
 
 private struct ParentalGateSheetContent: View {
@@ -161,10 +172,10 @@ private struct ParentalGateSheetContent: View {
 
                 if gate.isInCooldown, let cooldownUntil = gate.cooldownUntil {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let rawSeconds = ceil(cooldownUntil.timeIntervalSince(context.date))
-                        let seconds =
-                            rawSeconds.isFinite
-                            ? Int(min(max(0, rawSeconds), Double(Int.max))) : 0
+                        let seconds = parentalGateCooldownSeconds(
+                            until: cooldownUntil,
+                            now: context.date
+                        )
                         Text("Too many incorrect attempts. Try again in \(seconds)s.")
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -177,7 +188,9 @@ private struct ParentalGateSheetContent: View {
                     .textFieldStyle(.roundedBorder)
                         #endif
                         #if os(iOS) || os(tvOS) || os(visionOS)
-                    .keyboardType(.numberPad)
+                    .keyboardType(
+                        (gate.challenge?.expected ?? 0) < 0 ? .numbersAndPunctuation : .numberPad
+                    )
                     #endif
                     .disabled(gate.isInCooldown)
                     .onSubmit(submitAnswer)

@@ -595,6 +595,45 @@ struct SwiduxMacroCompiledTests {
         store.onOptional?()
         #expect(hits.value == 1111)
     }
+
+    @Test("Generic and outer-qualified nested function typealias properties compile and run")
+    func genericAndOuterQualifiedNestedFunctionTypeAliasesCompile() {
+        let sum = SendableBox(0)
+        let store = Store<OuterAliasNamespace.State, Int>(
+            initialState: OuterAliasNamespace.State(
+                onInt: { sum.value += $0 },
+                onQualified: { sum.value += $0 * 10 }
+            ),
+            reducer: { _, _ in nil }
+        )
+
+        store.onInt(2)
+        store.onQualified(3)
+        #expect(sum.value == 32)
+    }
+
+    @Test("@Slice properties matching type or qualifier names compile and observe")
+    func sliceShadowingTypeOrQualifierCompiles() {
+        let sameNameStore = Store<SliceSameNameHostState, Int>(
+            initialState: SliceSameNameHostState(),
+            reducer: { state, delta in
+                state.SliceChildState.count += delta
+                return nil
+            }
+        )
+        sameNameStore.send(4)
+        #expect(sameNameStore.SliceChildState.count == 4)
+
+        let shadowStore = Store<SliceFeatureHostState, Int>(
+            initialState: SliceFeatureHostState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        shadowStore.send(7)
+        #expect(shadowStore.child.count == 7)
+    }
 }
 
 @Swidux
@@ -730,4 +769,44 @@ private nonisolated struct AliasClosureState: Equatable, Sendable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && (lhs.onOptional == nil) == (rhs.onOptional == nil)
     }
+}
+
+private enum OuterAliasNamespace {
+    @Swidux
+    nonisolated struct State: Equatable, Sendable {
+        typealias Handler<T> = @Sendable (T) -> Void
+
+        var id: Int = 0
+        var onInt: Handler<Int> = { _ in }
+        var onQualified: OuterAliasNamespace.State.Handler<Int> = { _ in }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.id == rhs.id
+        }
+    }
+}
+
+@Swidux
+private nonisolated struct SliceChildState: Equatable, Sendable {
+    var count: Int = 0
+}
+
+@Swidux
+private nonisolated struct SliceSameNameHostState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    @Slice var SliceChildState: SliceChildState = .init()
+}
+
+private enum SliceFeature {
+    @Swidux
+    nonisolated struct Child: Equatable, Sendable {
+        var count: Int = 0
+    }
+}
+
+@Swidux
+private nonisolated struct SliceFeatureHostState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var SliceFeature: String = "ok"
+    @Slice var child: SliceFeature.Child = .init()
 }

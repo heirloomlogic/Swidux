@@ -6,6 +6,7 @@ on:
       - main
   pull_request:
     paths:
+      - 'Sources/**/*.swift'
       - 'Sources/**/Documentation.docc/**'
       - 'Package.swift'
       - '.github/workflows/documentation.yml'

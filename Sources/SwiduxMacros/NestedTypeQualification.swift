@@ -114,6 +114,66 @@ private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> Colle
     return result
 }
 
+func isFunctionLikeType(
+    _ type: TypeSyntax,
+    structName: String,
+    stopAtEscapingAttribute: Bool,
+    isFunctionAlias: (String) -> Bool
+) -> Bool {
+    if type.is(FunctionTypeSyntax.self) {
+        return true
+    }
+    if let tuple = type.as(TupleTypeSyntax.self),
+        tuple.elements.count == 1,
+        let only = tuple.elements.first,
+        only.firstName == nil,
+        only.secondName == nil
+    {
+        return isFunctionLikeType(
+            only.type,
+            structName: structName,
+            stopAtEscapingAttribute: stopAtEscapingAttribute,
+            isFunctionAlias: isFunctionAlias
+        )
+    }
+    if let attributed = type.as(AttributedTypeSyntax.self) {
+        if stopAtEscapingAttribute {
+            let hasEscaping = attributed.attributes.contains { attr in
+                guard case .attribute(let syntax) = attr else { return false }
+                return syntax.attributeName.trimmedDescription == "escaping"
+            }
+            if hasEscaping {
+                return false
+            }
+        }
+        return isFunctionLikeType(
+            attributed.baseType,
+            structName: structName,
+            stopAtEscapingAttribute: stopAtEscapingAttribute,
+            isFunctionAlias: isFunctionAlias
+        )
+    }
+    if let identifier = type.as(IdentifierTypeSyntax.self) {
+        return isFunctionAlias(unquotedIdentifier(identifier.name.text))
+    }
+    if let member = type.as(MemberTypeSyntax.self),
+        matchesEnclosingStructBase(member.baseType, structName: structName)
+    {
+        return isFunctionAlias(unquotedIdentifier(member.name.text))
+    }
+    return false
+}
+
+private func matchesEnclosingStructBase(_ baseType: TypeSyntax, structName: String) -> Bool {
+    if let base = baseType.as(IdentifierTypeSyntax.self) {
+        return base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
+    }
+    if let base = baseType.as(MemberTypeSyntax.self) {
+        return unquotedIdentifier(base.name.text) == structName
+    }
+    return false
+}
+
 private func resolveFunctionTypeAliases(
     in typeAliases: [String: [TypeSyntax]],
     structName: String
@@ -121,34 +181,12 @@ private func resolveFunctionTypeAliases(
     var cache: [String: Bool] = [:]
 
     func isFunctionType(_ type: TypeSyntax, visiting: Set<String>) -> Bool {
-        if type.is(FunctionTypeSyntax.self) {
-            return true
-        }
-        if let tuple = type.as(TupleTypeSyntax.self),
-            tuple.elements.count == 1,
-            let only = tuple.elements.first,
-            only.firstName == nil,
-            only.secondName == nil
-        {
-            return isFunctionType(only.type, visiting: visiting)
-        }
-        if let attributed = type.as(AttributedTypeSyntax.self) {
-            return isFunctionType(attributed.baseType, visiting: visiting)
-        }
-        if let identifier = type.as(IdentifierTypeSyntax.self),
-            identifier.genericArgumentClause == nil
-        {
-            return isFunctionAlias(unquotedIdentifier(identifier.name.text), visiting: visiting)
-        }
-        if let member = type.as(MemberTypeSyntax.self),
-            member.genericArgumentClause == nil,
-            let base = member.baseType.as(IdentifierTypeSyntax.self),
-            base.genericArgumentClause == nil,
-            base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
-        {
-            return isFunctionAlias(unquotedIdentifier(member.name.text), visiting: visiting)
-        }
-        return false
+        isFunctionLikeType(
+            type,
+            structName: structName,
+            stopAtEscapingAttribute: false,
+            isFunctionAlias: { isFunctionAlias($0, visiting: visiting) }
+        )
     }
 
     func isFunctionAlias(_ name: String, visiting: Set<String>) -> Bool {
@@ -229,16 +267,10 @@ private final class PrivateNestedTypeFinder: SyntaxVisitor {
 
     override func visit(_ node: MemberTypeSyntax) -> SyntaxVisitorContinueKind {
         let name = unquotedIdentifier(node.name.text)
-        if privateTypeNames.contains(name) {
-            if let base = node.baseType.as(IdentifierTypeSyntax.self),
-                base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
-            {
-                hits.append((Syntax(node), name))
-            } else if let base = node.baseType.as(MemberTypeSyntax.self),
-                unquotedIdentifier(base.name.text) == structName
-            {
-                hits.append((Syntax(node), name))
-            }
+        if privateTypeNames.contains(name),
+            matchesEnclosingStructBase(node.baseType, structName: structName)
+        {
+            hits.append((Syntax(node), name))
         }
         return .visitChildren
     }

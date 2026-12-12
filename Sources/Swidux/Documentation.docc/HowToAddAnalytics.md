@@ -48,7 +48,7 @@ nonisolated struct AppState: Equatable, Sendable {
 // AppAction.swift
 import SwiduxAnalytics
 
-enum AppAction: Sendable, Equatable {
+nonisolated enum AppAction: Sendable, Equatable {
     case analytics(AnalyticsAction)
     // … other cases
 }
@@ -75,6 +75,8 @@ Add the [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpa
 ```swift
 .package(url: "https://github.com/heirloomlogic/SwiduxMixpanelAnalytics", from: "1.0.0"),
 ```
+
+> Note: Swidux 3.0 requires a Swidux-3.0-compatible release of `SwiduxMixpanelAnalytics`.
 
 ```swift
 import SwiduxMixpanelAnalytics

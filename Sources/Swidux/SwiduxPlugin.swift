@@ -24,7 +24,7 @@
 ///
 /// ## Built-in Plugins
 ///
-/// - ``LoggingPlugin``: Action and state-diff logging via `didReduce`.
+/// - ``LoggingPlugin``: Action logging via `willReduce` and state-diff logging via `didReduce`.
 ///
 /// ## Creating a Plugin
 ///

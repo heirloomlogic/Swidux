@@ -95,6 +95,7 @@ struct ExposureSliceKey: Equatable {
 }
 
 struct ExposureTrigger: Equatable {
+    let storeID: ObjectIdentifier
     let flagKey: String
     let slice: ExposureSliceKey
     let bucketingID: String?
@@ -131,6 +132,7 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
     ) -> ExposureTrigger {
         let observer = store.observer[keyPath: sliceKeyPath]
         return ExposureTrigger(
+            storeID: ObjectIdentifier(store),
             flagKey: flagKey,
             slice: ExposureSliceKey(
                 scopedDefinition: observer.config.flags[flagKey],
