@@ -241,4 +241,48 @@ struct StorePluginLifecycleTests {
         try await poll(until: { spy.cancelCount == 1 })
         #expect(spy.cancelCount == 1)
     }
+
+    @Test("didReduce observes committed store.state, observer, and canUndo")
+    func didReduceObservesCommittedStateAndUndo() {
+        let entity = TestEntity(name: "committed")
+
+        final class StoreReadPlugin: SwiduxPlugin {
+            typealias State = TestState
+            typealias Action = TestAction
+            weak var store: Store<TestState, TestAction>?
+            var observedStateItems: [TestEntity]?
+            var observedObserverItems: [TestEntity]?
+            var observedCanUndo: Bool?
+
+            func didReduce(before _: TestState, after _: TestState, action _: TestAction) {
+                observedStateItems = store?.state.items
+                observedObserverItems = store?.items
+                observedCanUndo = store?.canUndo
+            }
+        }
+
+        let probe = StoreReadPlugin()
+        let undo = UndoPlugin<TestState, TestAction>(isUndoable: {
+            if case .insert = $0 { return true }
+            return false
+        })
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { state, action in
+                if case .insert(let item) = action {
+                    state.items.append(item)
+                }
+                return nil
+            },
+            undo: undo,
+            plugins: [probe]
+        )
+        probe.store = store
+
+        store.send(.insert(entity))
+
+        #expect(probe.observedStateItems == [entity])
+        #expect(probe.observedObserverItems == [entity])
+        #expect(probe.observedCanUndo == true)
+    }
 }

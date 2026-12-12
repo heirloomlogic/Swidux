@@ -2346,6 +2346,119 @@ final class SwiduxMacroTests: XCTestCase {
         )
     }
 
+    func testParenthesizedAndOptionalFunctionTypedPropertiesReceiveCorrectEscaping() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct ParenHandlerState {
+                var fn: ((Int) -> Void) = { _ in }
+                var opt: (() -> Void)? = nil
+            }
+            """,
+            expandedSource: """
+                struct ParenHandlerState {
+                    var fn: ((Int) -> Void) = { _ in }
+                    var opt: (() -> Void)? = nil
+                }
+
+                @Observable
+                @MainActor
+                final class ParenHandlerStateObserver: Sendable {
+                    fileprivate(set) var fn: ((Int) -> Void)
+                    fileprivate(set) var opt: (() -> Void)?
+
+                    fileprivate init(fn: @escaping ((Int) -> Void), opt: (() -> Void)?) {
+                        self.fn = fn
+                        self.opt = opt
+                    }
+                }
+
+                extension ParenHandlerState: SwiduxObservable {
+                    typealias Observer = ParenHandlerStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> ParenHandlerStateObserver {
+                        ParenHandlerStateObserver(
+                            fn: state.fn,
+                            opt: state.opt
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: ParenHandlerStateObserver) {
+                        observer.fn = snapshot.fn
+                        observer.opt = snapshot.opt
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.fn = _SwiduxRestore.restored(current.fn, from: snapshot.fn)
+                        self.opt = _SwiduxRestore.restored(current.opt, from: snapshot.opt)
+                    }
+                }
+                """,
+            macros: macros
+        )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct ParenSendableState {
+                var cb: (@Sendable () -> Void) = {}
+            }
+            """,
+            expandedSource: """
+                struct ParenSendableState {
+                    var cb: (@Sendable () -> Void) = {}
+                }
+
+                @Observable
+                @MainActor
+                final class ParenSendableStateObserver: Sendable {
+                    fileprivate(set) var cb: (@Sendable () -> Void)
+
+                    fileprivate init(cb: @escaping (@Sendable () -> Void)) {
+                        self.cb = cb
+                    }
+                }
+
+                extension ParenSendableState: SwiduxObservable {
+                    typealias Observer = ParenSendableStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> ParenSendableStateObserver {
+                        ParenSendableStateObserver(
+                            cb: state.cb
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: ParenSendableStateObserver) {
+                        observer.cb = snapshot.cb
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.cb = _SwiduxRestore.restored(current.cb, from: snapshot.cb)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
     func testInternalStructWithFileScopeIdentifierDefaultSeparatesInits() throws {
         assertMacroExpansion(
             """
