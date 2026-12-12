@@ -23,7 +23,7 @@ Strings and enums work too — pick whatever is unambiguous in your domain.
 
 ## Cancel from inside a reducer
 
-Return `.cancellable(id:cancelInFlight:_:)` to tag the work, and `.cancel(id:)` to stop it:
+Return `.cancellable(id:cancelInFlight:onCancel:_:)` to tag the work, and `.cancel(id:)` to stop it:
 
 ```swift
 case .startSpeaking(let text):

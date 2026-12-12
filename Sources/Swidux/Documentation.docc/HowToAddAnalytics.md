@@ -332,7 +332,7 @@ struct MyApp: App {
 }
 ```
 
-`flush(timeout:)` waits for the service calls the plugin has queued, then calls `service.flush()` to drain the SDK's own buffers, and gives up once the deadline passes — nothing is cancelled, the caller just stops waiting. The no-argument `flush()`, and `store.flush()`, which flushes every registered plugin, wait without bound: one hung service call holds them until the OS watchdog steps in.
+`flush(timeout:)` waits for the service calls the plugin has queued, then calls `service.flush()` to drain the SDK's own buffers, and gives up once the deadline passes — nothing is cancelled, the caller just stops waiting (`store.flush(timeout:)` similarly supports a bounded timeout across all registered plugins). Calling `analytics.flush()` or `store.flush()` with no timeout waits without bound: one hung service call holds them until the OS watchdog steps in.
 
 ## Testing
 

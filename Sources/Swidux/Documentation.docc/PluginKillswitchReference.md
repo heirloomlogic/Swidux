@@ -10,7 +10,7 @@ Public API surface for the `SwiduxKillswitch` library — the plugin, its state 
 import SwiduxKillswitch
 ```
 
-The target depends on `Swidux` and links against `UIKit` on iOS / `AppKit` on macOS for the default URL-opening behavior.
+The target depends on `Swidux` and links against `UIKit` (iOS, tvOS, visionOS, Mac Catalyst), `AppKit` (macOS), or `WatchKit` (watchOS) for the default URL-opening behavior.
 
 ## Types
 
@@ -26,14 +26,14 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
 
     public init(
         state: WritableKeyPath<RootState, KillswitchState>,
-        action toRootAction: @escaping @Sendable (KillswitchAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> KillswitchAction?,
+        action toRootAction: @escaping @MainActor (KillswitchAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> KillswitchAction?,
         service: KillswitchService,
-        appVersion: @escaping @Sendable () -> String = {
+        appVersion: @escaping @MainActor () -> String = {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         },
         openURL: (@Sendable (URL) async -> Void)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() }
     )
 }
 ```
@@ -230,7 +230,7 @@ Both initializers fail and return `nil` if the lower bound is not strictly less 
 | Action | Effect on state | Returned effect |
 |---|---|---|
 | `.fetch` | ignored while `isFetching`. If the window is fresh (`0 <= now() - lastFetchedAt < cacheLifetime`) and `loadCached()` returns a config, sets `verdict` from it and clears `lastFetchError` right there in the reducer, leaving `lastFetchedAt` alone; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | none for a fresh-window cache hit — the verdict is already applied, so no later action can land after, and overwrite, a newer network verdict. Otherwise behaves like `.forceFetch`. `lastFetchedAt` is session state, so every cold launch goes to the network |
-| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On `CancellationError` (or effect cancellation), dispatches `.fetchCancelled` without logging or cache fallback. On any other error, falls back to `service.loadCached()` if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
+| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, rejects any config with `version != 1`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On `CancellationError`, `URLError.cancelled`, or task cancellation, dispatches `.fetchCancelled` without logging or cache fallback. On any other error, falls back to `service.loadCached()` (also validating `version == 1`) if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
 | `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `lastFetchError`; sets `lastFetchedAt = now()` and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window | none |
 | `.fetchFailed(message)` | sets `lastFetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetchedAt`) | none |
 | `.fetchCancelled` | clears `isFetching` without changing `verdict`, `lastFetchedAt`, or `lastFetchError` | none |
@@ -333,7 +333,7 @@ extension View {
 }
 ```
 
-Both overloads apply `.disabled(verdict.isBlocked)` to the modified content, so the underlying view tree stops responding to touches while blocked. The blocker layer is rendered as an overlay; supply your own to match the host app's design system.
+All four overloads apply `.disabled(verdict.isBlocked)` to the modified content, so the underlying view tree stops responding to touches while blocked. The blocker layer is rendered as an overlay; supply your own to match the host app's design system.
 
 The modifier is view-local. It covers only the view it is applied to, and the plugin does not gate dispatch while blocked: other scenes, presentations already on screen (drawn above the overlay), menu commands, keyboard shortcuts, App Intents, and URL handlers all keep working unless you gate them. Apply the modifier to every scene's root, dismiss presentations when `isBlocked` becomes true, and disable commands on `isBlocked`. See <doc:HowToAddAVersionKillswitch#What-the-blocker-covers>.
 

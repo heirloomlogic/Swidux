@@ -4,7 +4,7 @@ Extend the dispatch cycle with lifecycle hooks — from invisible infrastructure
 
 ## Overview
 
-Swidux's plugin system centers on ``SwiduxPlugin`` with five lifecycle hooks passed in order to ``Store``. All store extensibility flows through this contract, while undo/redo is handled directly by ``UndoPlugin`` via `Store`'s `undo:` parameter.
+Swidux's plugin system centers on ``SwiduxPlugin`` with six lifecycle hooks (`willReduce`, `reduce`, `afterReduce`, `didReduce`, `flush`, and `cancel`) called in order by ``Store``. All store extensibility flows through this contract, while undo/redo is handled directly by ``UndoPlugin`` via `Store`'s `undo:` parameter.
 
 ## The Dispatch Lifecycle
 
@@ -19,7 +19,7 @@ plugins.afterReduce(state:action:)        // 5. Post-reduce hooks (e.g. identity
 plugins.didReduce(before:after:action:)   // 6. Final diff & observation (after == final state)
 ```
 
-The generic ``Store`` implements this lifecycle internally. You don't write `send()` by hand — `Store.send()` handles packing, reducing, plugin hooks, unpacking, and effect dispatch.
+The generic ``Store`` implements this lifecycle internally. You don't write `send()` by hand — `Store.send()` handles reducing, plugin hooks, projecting changed fields onto the observer, and effect dispatch.
 
 Two additional lifecycle methods — `flush()` and `cancel()` — drain async buffers at shutdown and tear down background tasks when `Store` cancels effects or deinitializes.
 
@@ -45,8 +45,8 @@ Each domain plugin stores three wiring pieces:
 
 ```swift
 private let stateKeyPath: WritableKeyPath<RootState, FeatureState>
-private let toRootAction: @Sendable (FeatureAction) -> RootAction
-private let extractAction: @Sendable (RootAction) -> FeatureAction?
+private let toRootAction: @MainActor (FeatureAction) -> RootAction
+private let extractAction: @MainActor (RootAction) -> FeatureAction?
 ```
 
 The host app provides these at init — the plugin never assumes a specific root type.
@@ -124,8 +124,8 @@ it fires duplicates by design. Observe the **state slice** — or a value
 derived from it — instead.
 
 State observation is already deduplicated by the framework. `Store.send`
-packs the observer into a value-type snapshot, lets reducers mutate the
-snapshot, then writes back via `State.apply`. For a leaf slice that write
+runs reducers against the canonical value-type snapshot, then projects it
+back via `State.apply`. For a leaf slice that write
 is a plain assignment whose `@Observable` setter equality-gates `Equatable`
 values, so a slice whose value did not change emits no notification — and a
 value-diffing consumer such as `AnalyticsIdentity.userProperties` (which

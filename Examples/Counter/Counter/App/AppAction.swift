@@ -10,7 +10,7 @@ nonisolated enum AppAction: Sendable, Equatable {
     case selectCounter(UUID?)
 
     /// Update the delay used by ``CounterAction/incrementAsync(_:)``.
-    /// Dispatched from the toolbar slider in ``ContentView``.
+    /// Dispatched from the footer slider in ``ContentView``.
     case setAsyncDelay(TimeInterval)
 
     /// Feature flags refresh / overrides / exposure actions.
@@ -31,7 +31,7 @@ nonisolated enum CounterAction: Sendable, Equatable {
     /// Decrement a counter's value by 1 (floors at 0).
     case decrement(UUID)
 
-    /// Increment after a 1-second delay. Demonstrates the async effect system.
+    /// Increment after the configured `ui.asyncDelay`. Demonstrates the async effect system.
     case incrementAsync(UUID)
 
     /// Rename a counter. Used by the controlled `TextField` binding.

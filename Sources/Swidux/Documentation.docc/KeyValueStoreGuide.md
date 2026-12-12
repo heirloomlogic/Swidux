@@ -82,7 +82,7 @@ Touch ID / Face ID challenge.
 >
 > Without it, the first `setValue` fails with `errSecMissingEntitlement`
 > (`OSStatus` −34018). This is a build/signing condition, not a runtime
-> prompt. iOS / iPadOS / tvOS / watchOS need no extra entitlement.
+> prompt. iOS / iPadOS / tvOS / watchOS / visionOS need no extra entitlement.
 
 ### Unsigned builds and test hosts
 
@@ -147,8 +147,10 @@ Then in the analytics plugin wiring:
 
 ```swift
 AnalyticsPlugin(
+    state: \.analytics,
+    extractAction: { if case .analytics(let a) = $0 { return a }; return nil },
     service: analytics,
-    identity: AnalyticsIdentity(userID: \.deviceID, properties: { _ in [:] }),
+    identity: AnalyticsIdentity(userID: \.deviceID, userProperties: { _ in [:] })
     // …
 )
 ```
@@ -304,7 +306,7 @@ effects — that's the discipline.
   Production builds log and continue; the in-memory state is unchanged. The
   API does not throw — there is no useful runtime recovery from inside an
   effect, and `try?` would just hide the problem.
-- **Keychain unreachable** — an unsigned build, a locked device, or a missing entitlement makes ``KeychainKeyValueStore`` writes fail for reasons no caller can fix. These log and return `false`; they do **not** trap, because a test host built without code signing would otherwise crash on its first write. Malformed queries still assert in DEBUG. ``KeychainKeyValueStore/deviceIdentity(key:)`` additionally distinguishes an unreadable item (locked keychain before first unlock, or an existing item that fails to decode) from a genuinely missing one: it only mints and persists a new identity when the item is confirmed absent, never when it merely couldn't be read — reading an existing identity right after a reboot must not look like reinstalling the app. An unreadable item yields an unpersisted, session-only identity instead.
+- **Keychain unreachable** — an unsigned build, a locked device, or a missing entitlement makes ``KeychainKeyValueStore`` writes fail for reasons no caller can fix. These log and return `false`; they do **not** trap, because a test host built without code signing would otherwise crash on its first write. Malformed queries still assert in DEBUG. ``KeychainKeyValueStore/deviceIdentity(key:)`` additionally distinguishes an unreadable item (such as a locked keychain before first unlock) from a genuinely missing or corrupt one: on `.unreadable`, it falls back to a process-scoped session UUID without overwriting the stored item; on `.undecodable`, it recovers a valid raw UTF-8 UUID string if possible (re-saving it as JSON), or mints and persists a new identity when corrupt; and on `.missing`, it mints and persists a fresh identity.
 
 `setValue` and `removeValue` return `@discardableResult Bool` — `true` when the
 store holds the intended state. Ignore it for `UserDefaults`, which has no

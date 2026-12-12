@@ -48,7 +48,7 @@ For other backends (Amplitude, PostHog, Segment, custom), implement `AnalyticsSe
 ```swift
 public init(
     state: WritableKeyPath<RootState, AnalyticsState>,
-    extractAction: @escaping @Sendable (RootAction) -> AnalyticsAction?,
+    extractAction: @escaping @MainActor (RootAction) -> AnalyticsAction?,
     service: any AnalyticsService,
     mapper: AnalyticsMapper<RootState, RootAction> = .none,
     identity: AnalyticsIdentity<RootState>? = nil,
@@ -303,7 +303,7 @@ Empty or whitespace-only `userID` values are ignored cleanly without mutating st
 
 ### `alias(newID:, previousID:)`
 
-Empty or whitespace-only `newID` values are ignored cleanly without queueing `service.alias`. For valid non-blank IDs, does not mutate state and queues `service.alias`. Skipped when opted out. Call once when an anonymous user signs up to link the anonymous distinct ID to the new user ID.
+Empty or whitespace-only `newID` values are ignored cleanly without queueing `service.alias`, and blank `previousID` values normalize to `nil`. For valid non-blank IDs, does not mutate state and queues `service.alias`. Skipped when opted out. Call once when an anonymous user signs up to link the anonymous distinct ID to the new user ID.
 
 ### `reset`
 
@@ -384,7 +384,7 @@ An explicit `.identify` naming the same user the identity derives is recorded li
 }
 ```
 
-`store.flush()` also reaches the plugin — it flushes every registered plugin in order — but through the unbounded `flush()`. That makes it the right sync point in tests and the wrong one on shutdown.
+`store.flush()` also reaches the plugin — it flushes every registered plugin in order — and `store.flush(timeout:)` accepts the same bounded deadline across all plugins (via ``Store/flush(timeout:)`` or plugin `flush()`). Note that calling `analytics.flush(timeout:)` directly lets you flush with a tight deadline while leaving other plugins untouched; omitting `timeout:` on either waits without bound, which makes it the right sync point in tests and the wrong one on shutdown.
 
 ## Implementing an `AnalyticsService`
 

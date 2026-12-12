@@ -108,7 +108,7 @@ let hybridStoreKit = StoreKitPaywallService {
 }
 ```
 
-Inject `storeKit` into SwiftUI with `.storeKitPaywallService(storeKit)` (read back via `@Environment(\.storeKitPaywallService)`) so your custom paywall view can load localized prices via `try await storeKit.products()` and trigger purchases via `try await storeKit.purchase(productID)`. Verified purchases finish automatically and broadcast through `customerInfoStream()`. See <doc:PluginStoreKitPaywallReference>.
+Inject `storeKit` into SwiftUI with `.storeKitPaywallService(storeKit)` (read back via `@Environment(\.storeKitPaywallService)`) so your custom paywall view can load localized prices via `try await storeKit.products()` and trigger purchases via `try await storeKit.purchase(productID)` (or `purchase(_:confirmIn:)` on UIKit scenes; required on visionOS where `purchase(_:)` is unavailable). Verified purchases finish automatically and broadcast through `customerInfoStream()`. See <doc:PluginStoreKitPaywallReference>.
 
 ### Path C: Custom backend
 
@@ -168,7 +168,7 @@ let store = Store(
 )
 ```
 
-> Tip: In production, wrap the service in `ResilientPaywallService` so a transient entitlement-read failure at cold launch never gates a paid user as free. Back its cache with `KeychainKeyValueStore` (not `UserDefaults`, whose plist a user can edit to spoof entitlements):
+> Tip: In production, wrap the service in `ResilientPaywallService` so a transient entitlement-read failure at cold launch never gates a paid user as free. `ResilientPaywallService` enforces ``SecureKeyValueStore`` at compile time, so pass `KeychainKeyValueStore` in production (`InMemoryKeyValueStore` in tests) rather than `UserDefaults`:
 >
 > ```swift
 > service: ResilientPaywallService(
@@ -177,7 +177,7 @@ let store = Store(
 > )
 > ```
 >
-> The cache is not scoped to an account: if your app signs users in and out, call `clearCache()` on the resilient service at sign-out and account switch. See the `SwiduxPaywall` reference (<doc:PluginPaywallReference>) for the staleness policy, threat model, and sign-out sequence.
+> The cache is not scoped to an account: if your app signs users in and out, dispatch `.paywall(.reset)` on sign-out and account switch (which resets `PaywallState`, cancels active stream observation, and clears the resilient cache) before restarting `.observeCustomerInfo` / `.refreshCustomerInfo`. See the `SwiduxPaywall` reference (<doc:PluginPaywallReference>) for the staleness policy, threat model, and sign-out sequence.
 
 If your app can launch in the background before the first unlock after a restart, the keychain can't be read yet, and `KeychainKeyValueStore` returns `nil` for the cached entitlement just as it does when nothing is cached. `ResilientPaywallService` then treats the cache as empty. The entitlement stream yields no cached seed, so `store.paywall` stays free until some snapshot arrives, and a refresh whose live reads all fail sets `store.paywall.error` instead of returning the cached entitlement. The miss doesn't erase anything, because the service writes the cache only when a live snapshot arrives or `clearCache()` runs. The service also doesn't watch for the keychain becoming readable, so dispatch `.refreshCustomerInfo` when a scene becomes active. Step 5 below builds the root view; add the scene-phase property and modifier to it:
 

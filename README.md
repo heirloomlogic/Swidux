@@ -134,8 +134,7 @@ let killswitch = KillswitchPlugin(
     state: \.killswitch,
     action: AppAction.killswitch,
     extractAction: { if case .killswitch(let a) = $0 { return a }; return nil },
-    service: .live(endpoint: configURL),
-    appVersion: { Bundle.main.shortVersion }
+    service: .live(endpoint: configURL)
 )
 ```
 
@@ -223,7 +222,7 @@ Vendor-specific adapters live in their own repositories so the SDK dependency st
 
 ```swift
 // Before — you'd hand-write an @Observable class mirroring AppState plus
-// a SwiduxObservable conformance with pack/unpack/restore methods.
+// a SwiduxObservable conformance with makeObserver, apply, and applyRestore methods.
 
 // After:
 @Swidux
@@ -242,7 +241,7 @@ The macros emit an `AppStateObserver` class and a `SwiduxObservable` extension. 
 Full DocC reference at https://heirloomlogic.github.io/Swidux/documentation/swidux/. Starting points by intent:
 
 - **I want to learn** — [Build Your First Swidux App](https://heirloomlogic.github.io/Swidux/documentation/swidux/buildingyourfirstapp)
-- **I am upgrading from 2.x** — [Migrating to Swidux 3](Sources/Swidux/Documentation.docc/MigratingToSwidux3.md)
+- **I am upgrading from 2.x** — [Migrating to Swidux 3](https://heirloomlogic.github.io/Swidux/documentation/swidux/migratingtoswidux3)
 - **I want to add a paywall / killswitch / parental gate / analytics / feature flags / persistence** — the per-plugin how-tos linked above and [Add Persistence](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddpersistence)
 - **I want the API** — [Macros Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/macrosreference), [StoreKit Paywall Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginstorekitpaywallreference), [KeyValueStore Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/keyvaluestoreguide), [Undo / Redo](https://heirloomlogic.github.io/Swidux/documentation/swidux/undoredo)
 - **I want to understand the design** — [Architecture Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/architectureguide), [Plugin Architecture](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginarchitecture), [Design Principles](https://heirloomlogic.github.io/Swidux/documentation/swidux/designprinciples)

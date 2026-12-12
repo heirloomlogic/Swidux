@@ -1,6 +1,6 @@
 # ``Swidux``
 
-Redux-style state management for SwiftUI, with macros for observability and ready-made plugins for undo, paywalls, version killswitches, and parental gates.
+Redux-style state management for SwiftUI across macOS, iOS, tvOS, watchOS, visionOS, and Mac Catalyst, with macros for observability and ready-made plugins for undo, paywalls, version killswitches, parental gates, analytics, and feature flags.
 
 @Metadata {
     @DisplayName("Swidux")
@@ -22,7 +22,7 @@ View → store.send(.action)
   → plugin reducers handle their own actions
   → afterReduce / didReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
   → observer tree projects only changed properties (per-property observation)
-  → effects run on a background actor; results dispatch back via @MainActor send
+  → effects run on Swift concurrency’s cooperative thread pool; results dispatch back via @MainActor send
 ```
 
 Your domain types and database stay in your app. Swidux provides the contracts, observability, and dispatch loop.

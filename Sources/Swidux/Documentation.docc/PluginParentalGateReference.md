@@ -30,15 +30,15 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
 
     public init(
         state: WritableKeyPath<RootState, ParentalGateState>,
-        action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> ParentalGateAction?,
+        action toRootAction: @escaping @MainActor (ParentalGateAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> ParentalGateAction?,
         challengeSource: ParentalChallengeSource = .standard,
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
         passPolicy: ParentalGatePassPolicy = .everyRequest,
-        now: @escaping @Sendable () -> Date = { Date() },
+        now: @escaping @MainActor () -> Date = { Date() },
         keyValueStore: (any KeyValueStore)? = nil,
-        onAccepted: (@Sendable (String) -> RootAction?)? = nil
+        onAccepted: (@MainActor (String) -> RootAction?)? = nil
     )
 
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>?
@@ -166,6 +166,9 @@ Each `ParentalGateAction` case mutates the state slice as follows:
 - **`.regenerateChallenge`** — Replaces `challenge` with a freshly generated distinct one (retrying up to 8 times) while a prompt is active and not in cooldown; ignored during cooldown.
 - **`.submitAnswer(Int)`** — Validates against `challenge.expected` synchronously. A correct answer clears the prompt and attempts (and adds `pendingReason` to `passedReasons` when `passPolicy == .perSession`), then dispatches `.answerAccepted(reason:)` and optional `onAccepted?(reason)`. A wrong answer increments attempts, generates a new challenge, and (when `cooldown > .zero`) starts a cooldown at the limit (when `cooldown == .zero`, `attempts` resets without setting `cooldownUntil`). The returned effect dispatches `.answerRejected` (and merges the cooldown timer if one started). No-op during cooldown or when no challenge is pending.
 - **`.clearPassedReasons`** — Removes all cached entries from `passedReasons`.
+- **`.answerAccepted(reason:)`** — Notifies the host of an already-granted reason; does not mutate gate state.
+- **`.answerRejected`** — Notifies the host of an already-counted wrong answer; does not mutate gate state.
+- **`.cooldownExpired`** — Clears the cooldown and issues a fresh challenge if the deadline has elapsed. Early (a stale timer from an earlier cooldown), it re-arms for the time remaining instead, so it cannot clear a newer cooldown and cannot be lost.
 
 ## SwiftUI modifier
 
@@ -186,9 +189,6 @@ RootContent()
         CustomGateSheet()
     }
 ```
-- **`.answerAccepted(reason:)`** — Notifies the host of an already-granted reason; does not mutate gate state.
-- **`.answerRejected`** — Notifies the host of an already-counted wrong answer; does not mutate gate state.
-- **`.cooldownExpired`** — Clears the cooldown and issues a fresh challenge if the deadline has elapsed. Early (a stale timer from an earlier cooldown), it re-arms for the time remaining instead, so it cannot clear a newer cooldown and cannot be lost.
 
 ### Rate limit
 

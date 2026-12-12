@@ -21,7 +21,7 @@ Swidux ships three in-repo conformers, all free of third-party dependencies:
 
 - `MockPaywallService` — fixed snapshot, stream finishes immediately; for previews and tests.
 - `SimulatedPaywallService` — a stateful, fully driveable service. Paired with the `SwiduxDevPaywallUI` debug sheet, it lets a developer or QA tester grant Pro/Trial/Permanent, expire trials, restore, and simulate failure/latency — all flowing through the real plugin pipeline, with no SDK and no vendor commitment. Use it as the `service:` while the paywall vendor decision is still open.
-- `StoreKitPaywallService` (in the opt-in `SwiduxStoreKitPaywall` product) — native StoreKit 2 conformer with zero bundled UI and a declarative configuration DSL supporting lifetime unlocks, auto-renewable subscriptions, app-level free trials (anchored to Apple-signed `AppTransaction.shared` or a `KeyValueStore`), native StoreKit introductory trials, and version-based grandfathering.
+- `StoreKitPaywallService` (in the opt-in `SwiduxStoreKitPaywall` product) — native StoreKit 2 conformer with zero bundled UI and a declarative configuration DSL supporting lifetime unlocks, auto-renewable subscriptions, app-level free trials (anchored to Apple-signed `AppTransaction.shared` or a ``SecureKeyValueStore``), native StoreKit introductory trials, and version-based grandfathering.
 
 For production RevenueCat integrations, the [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall) companion package provides:
 
@@ -35,7 +35,7 @@ For custom server backends, implement `PaywallService` directly — see <doc:How
 
 ### Resilient last-known-good decorator
 
-`ResilientPaywallService` wraps any `PaywallService` so a transient failure to read entitlements at cold launch never presents a previously-seen paid user as free. It retries with backoff, then falls back to a last-known-good snapshot persisted through an injected `KeyValueStore`. Because that cache vouches for a paid entitlement while offline, back it with `KeychainKeyValueStore` — not `UserDefaults`, whose plist a user can edit or restore from a doctored backup:
+`ResilientPaywallService` wraps any `PaywallService` so a transient failure to read entitlements at cold launch never presents a previously-seen paid user as free. It retries with backoff, then falls back to a last-known-good snapshot persisted through an injected ``SecureKeyValueStore``. Because that cache vouches for a paid entitlement while offline, pass ``KeychainKeyValueStore`` in production (``InMemoryKeyValueStore`` in tests) — `UserDefaultsKeyValueStore` is rejected at compile time because a user can edit or restore its plist from a doctored backup:
 
 ```swift
 let resilient = ResilientPaywallService(
@@ -46,14 +46,14 @@ let resilient = ResilientPaywallService(
 
 Feed the wrapped instance to both `PaywallPlugin(..., service:)` and any app-side entitlement reader. The live provider stays authoritative: successful live snapshots overwrite the cache unless a newer successful read, restore, or live stream update has superseded them. A restore is ordered by when it completes, not when it started, so a read that began during a restore cannot discard the restored entitlement. A base-stream event persisted after the restore began does outrank it: the restore then returns the cached (streamed) entitlement instead of writing its own. Starting or failing an independent read does not discard another caller's successful response. Cached values preserve their original freshness window. See the type's own documentation for the staleness policy and threat model.
 
-The cache holds a single entitlement and is not scoped to an account. If your app signs users in and out, call `clearCache()` when the user signs out or switches accounts; otherwise an offline launch hands the previous user's entitlement to the next one. Clearing also discards any read or restore still in flight, so a result for the previous account cannot write itself back. Stream events carry no account, and one produced before the sign-out can arrive after it, so the stream keeps updating `PaywallState` but stops writing the cache until a refresh or restore begun after the clear succeeds.
+The cache holds a single entitlement and is not scoped to an account. If your app signs users in and out, dispatch `.paywall(.reset)` (which cancels active stream observation, resets `PaywallState` to free defaults, and forwards `clearCache()` to the service) so an offline launch never hands the previous user's entitlement to the next one. Clearing also discards any read or restore still in flight, so a result for the previous account cannot write itself back. Stream events carry no account, and one produced before the sign-out can arrive after it, so the stream keeps updating `PaywallState` until cancelled or replaced.
 
-Clearing the cache does not touch `PaywallState`, and a refresh that fails (the likely outcome offline) leaves `isPro` as it was. So reset the gate explicitly, then refresh:
+Calling `clearCache()` directly does not touch `PaywallState`, so prefer `.paywall(.reset)`, then re-subscribe and refresh for the new account:
 
 ```swift
 try? await RevenueCatPaywall.logOut()   // or your backend's sign-out
-resilient.clearCache()
-store.send(.paywall(.customerInfoUpdated(EntitlementSnapshot())))   // free until the new account is read
+store.send(.paywall(.reset))
+store.send(.paywall(.observeCustomerInfo))
 store.send(.paywall(.refreshCustomerInfo))
 ```
 
@@ -84,8 +84,8 @@ See "Failure Modes" in <doc:KeyValueStoreGuide> for how `KeychainKeyValueStore` 
 ```swift
 public init(
     state: WritableKeyPath<RootState, PaywallState>,
-    action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
-    extractAction: @escaping @Sendable (RootAction) -> PaywallAction?,
+    action toRootAction: @escaping @MainActor (PaywallAction) -> RootAction,
+    extractAction: @escaping @MainActor (RootAction) -> PaywallAction?,
     service: any PaywallService,
     openURL: (@Sendable (URL) async -> Void)? = nil
 )
@@ -141,7 +141,7 @@ public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
 ### `PaywallAction`
 
 ```swift
-public enum PaywallAction: Sendable, Equatable {
+public enum PaywallAction: Sendable, Equatable, Hashable {
     case request(reason: String)
     case dismiss
     case observeCustomerInfo
@@ -209,7 +209,7 @@ public protocol PaywallService: Sendable {
 Test/preview conformer that returns a fixed snapshot and yields it on its stream before finishing.
 
 ```swift
-public struct MockPaywallService: PaywallService {
+public struct MockPaywallService: PaywallService, Equatable, Hashable {
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
@@ -290,7 +290,7 @@ let service = StoreKitPaywallService {
 }
 ```
 
-For custom paywall views, `StoreKitPaywallService` exposes `products() async throws -> [StoreKitProduct]`, `product(for:) async throws -> StoreKitProduct`, and `purchase(_:) async throws -> StoreKitPurchaseResult`, plus `.storeKitPaywallService(_:)` for SwiftUI environment injection. Active app-level trials automatically emit `.expired(endedAt:)` on `customerInfoStream()` when `expiresAt` passes while the app is open, and clear to `.none` once a lifetime unlock is purchased. See <doc:PluginStoreKitPaywallReference> for the complete StoreKit 2 API reference.
+For custom paywall views, `StoreKitPaywallService` exposes `products() async throws -> [StoreKitProduct]`, `product(for:) async throws -> StoreKitProduct`, `purchase(_:) async throws -> StoreKitPurchaseResult`, and UIKit-scene-anchored `purchase(_:confirmIn:)` (required on visionOS where `purchase(_:)` is unavailable), plus `.storeKitPaywallService(_:)` for SwiftUI environment injection. Active app-level trials automatically emit `.expired(endedAt:)` on `customerInfoStream()` when `expiresAt` passes while the app is open, and clear to `.none` once a lifetime unlock is purchased. See <doc:PluginStoreKitPaywallReference> for the complete StoreKit 2 API reference.
 
 ### `SwiduxDevPaywallUI`
 
@@ -368,7 +368,7 @@ Sets `isLoading = true`. Returns a one-shot effect that calls `PaywallService.cu
 
 ### `customerInfoUpdated(EntitlementSnapshot)`
 
-Sets `isPro` and `hasPermanentLicense` from the snapshot, clears `isLoading`, and clears `error`. Returns no effect. The plugin emits this internally; your code rarely dispatches it directly. Note that the plugin emits this on **every** snapshot (each `customerInfoStream()` value, every `refreshCustomerInfo`/`restorePurchases`), not only on entitlement changes — observe `PaywallState` (or a value derived from it) for transitions rather than mapping this action directly. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
+Sets `isPro`, `hasPermanentLicense`, `isInBillingGracePeriod`, and `trial` from the snapshot, clears `isLoading`, and clears `error`. Returns no effect. The plugin emits this internally; your code rarely dispatches it directly. Note that the plugin emits this on **every** snapshot (each `customerInfoStream()` value, every `refreshCustomerInfo`/`restorePurchases`), not only on entitlement changes — observe `PaywallState` (or a value derived from it) for transitions rather than mapping this action directly. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
 
 ### `refreshFailed(String)`
 
@@ -396,11 +396,12 @@ Resets `PaywallState` back to its free defaults, cancels any active `customerInf
 
 The plugin is purchase-agnostic. It does not know about products, prices, transactions, or vendor SDKs. Your conformer is responsible for translating whatever a backend reports into an `EntitlementSnapshot`.
 
-The protocol has three methods:
+The protocol has three required methods and one defaulted cache-clearing hook:
 
 - **`customerInfo() async throws -> EntitlementSnapshot`** — One-shot fetch of the current entitlement. The plugin calls this from `.refreshCustomerInfo`.
 - **`customerInfoStream() -> AsyncStream<EntitlementSnapshot>`** — Long-lived stream that yields every time the entitlement changes (purchase completes, subscription expires, family sharing update, etc.). The plugin consumes it from `.observeCustomerInfo`.
 - **`restorePurchases() async throws -> EntitlementSnapshot`** — Performs a restore against the user's account and returns the resulting entitlement.
+- **`clearCache() -> Bool`** — Optional `@discardableResult` hook (defaults to returning `true`) called when `.paywall(.reset)` runs so caching decorators such as `ResilientPaywallService` drop account-specific snapshots on sign-out.
 
 Note what the protocol does **not** require: no product list, no purchase method, no receipt validation. Purchases happen inside whichever paywall UI you present (a RevenueCat paywall view, your own StoreKit-backed sheet, etc.). The plugin only cares about the entitlement that results.
 
