@@ -42,6 +42,7 @@ struct ParentalGateUndoRestoreTests {
             challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
             attemptLimit: 3,
             cooldown: .seconds(3600),
+            passPolicy: .perSession,
             now: { now }
         )
         let undo = UndoPlugin<GateUndoRoot, GateUndoAction>(isUndoable: isUndoable)
@@ -50,8 +51,7 @@ struct ParentalGateUndoRestoreTests {
             reducer: { state, action in
                 switch action {
                 case .draw: state.strokes += 1
-                // HowToAddAParentalGate's re-lock recipe.
-                case .didEnterBackground: state.parentalGate.passedReasons.removeAll()
+                case .didEnterBackground: return Effect.send(.parental(.clearPassedReasons))
                 case .parental: break
                 }
                 return nil
@@ -85,7 +85,7 @@ struct ParentalGateUndoRestoreTests {
     }
 
     @Test("Undo does not restore a pass the app re-locked")
-    func undoKeepsRelock() {
+    func undoKeepsRelock() async throws {
         let store = makeStore(isUndoable: Self.onlyDrawing)
         defer { store.cancelEffects() }
 
@@ -94,6 +94,7 @@ struct ParentalGateUndoRestoreTests {
         #expect(store.parentalGate.passedReasons == ["purchase"])
         store.send(.draw)
         store.send(.didEnterBackground)
+        try await store.waitForEffects()
 
         store.undo()
 

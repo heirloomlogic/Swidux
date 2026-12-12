@@ -28,8 +28,10 @@ struct ParentalGatePluginTests {
     func makePlugin(
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
+        passPolicy: ParentalGatePassPolicy = .everyRequest,
         now: @escaping @Sendable () -> Date = { Date() },
-        keyValueStore: (any KeyValueStore)? = nil
+        keyValueStore: (any KeyValueStore)? = nil,
+        onAccepted: (@Sendable (String) -> TestAction?)? = nil
     ) -> ParentalGatePlugin<TestState, TestAction> {
         ParentalGatePlugin(
             state: \.parental,
@@ -41,8 +43,10 @@ struct ParentalGatePluginTests {
             challengeSource: .fixed(fixedChallenge),
             attemptLimit: attemptLimit,
             cooldown: cooldown,
+            passPolicy: passPolicy,
             now: now,
-            keyValueStore: keyValueStore
+            keyValueStore: keyValueStore,
+            onAccepted: onAccepted
         )
     }
 
@@ -106,9 +110,9 @@ struct ParentalGatePluginTests {
         #expect(effect != nil)
     }
 
-    @Test("a correct submission marks the reason as passed synchronously")
+    @Test("a correct submission under perSession marks the reason as passed synchronously")
     func correctSubmissionMarksReasonPassed() {
-        let plugin = makePlugin()
+        let plugin = makePlugin(passPolicy: .perSession)
         var state = TestState()
         state.parental.pendingReason = "settings"
         state.parental.challenge = fixedChallenge
@@ -123,9 +127,9 @@ struct ParentalGatePluginTests {
         #expect(state.parental.challenge == nil)
     }
 
-    @Test("already-passed reason dispatches immediate accept")
+    @Test("already-passed reason under perSession dispatches immediate accept")
     func alreadyPassedReasonDispatchesImmediateAccept() {
-        let plugin = makePlugin()
+        let plugin = makePlugin(passPolicy: .perSession)
         var state = TestState()
         state.parental.passedReasons = ["settings"]
 
@@ -136,6 +140,42 @@ struct ParentalGatePluginTests {
         #expect(effect != nil)
         // State should not have been set to pending since it's already passed
         #expect(state.parental.pendingReason == nil)
+    }
+
+    @Test("default everyRequest policy does not cache passedReasons and re-prompts on next request")
+    func everyRequestPolicyRePrompts() async throws {
+        var acceptedReasons: [String] = []
+        let plugin = makePlugin(
+            onAccepted: { reason in
+                .parental(.answerAccepted(reason: reason))
+            }
+        )
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "settings")))
+
+        let effect = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(5))))
+        var dispatched: [TestAction] = []
+        try await effect { action in
+            if case .parental(.answerAccepted(let r)) = action { acceptedReasons.append(r) }
+            dispatched.append(action)
+        }
+        #expect(acceptedReasons == ["settings", "settings"])
+        #expect(state.parental.passedReasons.isEmpty)
+
+        // Second request still presents a fresh challenge.
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "settings")))
+        #expect(state.parental.isPresented)
+        #expect(state.parental.pendingReason == "settings")
+    }
+
+    @Test("clearPassedReasons removes cached perSession passes")
+    func clearPassedReasonsClearsCache() {
+        let plugin = makePlugin(passPolicy: .perSession)
+        var state = TestState(parental: ParentalGateState(passedReasons: ["settings", "purchase"]))
+
+        let effect = plugin.reduce(state: &state, action: .parental(.clearPassedReasons))
+        #expect(effect == nil)
+        #expect(state.parental.passedReasons.isEmpty)
     }
 
     // MARK: - Cooldown
@@ -285,5 +325,12 @@ struct ParentalGatePluginTests {
 
         #expect(state.parental.attempts == 0)
         #expect(state.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
+    }
+
+    @Test("MathChallenge Hashable allows use in Sets")
+    func mathChallengeHashable() {
+        let a = MathChallenge(left: 2, right: 3, op: .plus)
+        let b = MathChallenge(left: 2, right: 3, op: .plus)
+        #expect(Set([a, b]).count == 1)
     }
 }

@@ -28,7 +28,7 @@ struct AnalyticsPluginTests {
     }
 
     func makePlugin(
-        service: any AnalyticsService = MockAnalyticsService(),
+        service: any AnalyticsService = NoOpAnalyticsService(),
         mapper: AnalyticsMapper<TestState, TestAction> = .none,
         identity: AnalyticsIdentity<TestState>? = nil,
         onConsentChange: (@Sendable (Bool) async -> Void)? = nil
@@ -52,9 +52,9 @@ struct AnalyticsPluginTests {
     func mapperEmpty() async throws {
         let service = RecordingAnalyticsService()
         let plugin = makePlugin(service: service, mapper: .none)
-        var state = TestState()
+        let state = TestState()
 
-        plugin.afterReduce(state: &state, action: .incrementBy(1))
+        plugin.didReduce(before: state, after: state, action: .incrementBy(1))
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -71,9 +71,9 @@ struct AnalyticsPluginTests {
             return []
         }
         let plugin = makePlugin(service: service, mapper: mapper)
-        var state = TestState()
+        let state = TestState()
 
-        plugin.afterReduce(state: &state, action: .incrementBy(5))
+        plugin.didReduce(before: state, after: state, action: .incrementBy(5))
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -93,9 +93,9 @@ struct AnalyticsPluginTests {
             ]
         }
         let plugin = makePlugin(service: service, mapper: mapper)
-        var state = TestState()
+        let state = TestState()
 
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -112,7 +112,7 @@ struct AnalyticsPluginTests {
         var state = TestState()
         state.analytics.currentScreen = "Settings"
 
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -129,7 +129,7 @@ struct AnalyticsPluginTests {
         var state = TestState()
         state.analytics.currentScreen = "Settings"
 
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -146,7 +146,7 @@ struct AnalyticsPluginTests {
         var state = TestState()
         state.analytics.isOptedOut = true
 
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -160,12 +160,13 @@ struct AnalyticsPluginTests {
             [AnalyticsEvent("from_mapper")]
         }
         let plugin = makePlugin(service: service, mapper: mapper)
-        var state = TestState()
+        let state = TestState()
 
-        // afterReduce alone (the explicit track is handled by reduce, but we're
-        // testing afterReduce's short-circuit on analytics actions here).
-        plugin.afterReduce(
-            state: &state,
+        // didReduce alone (the explicit track is handled by reduce, but we're
+        // testing didReduce's short-circuit on analytics actions here).
+        plugin.didReduce(
+            before: state,
+            after: state,
             action: .analytics(.track(AnalyticsEvent("from_explicit")))
         )
         await plugin.flush()
@@ -847,9 +848,9 @@ struct AnalyticsPluginTests {
             [AnalyticsEvent("e")]
         }
         let plugin = makePlugin(service: service, mapper: mapper)
-        var state = TestState()
+        let state = TestState()
 
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         await plugin.flush()
 
         let events = await service.trackedEvents
@@ -878,9 +879,9 @@ struct AnalyticsPluginTests {
             [AnalyticsEvent("e")]
         }
         let plugin = makePlugin(service: service, mapper: mapper)
-        var state = TestState()
+        let state = TestState()
 
-        plugin.afterReduce(state: &state, action: .unrelated)  // spawns a hung track
+        plugin.didReduce(before: state, after: state, action: .unrelated)  // spawns a hung track
         let clock = ContinuousClock()
         let elapsed = await clock.measure {
             await plugin.flush(timeout: .milliseconds(50))
@@ -896,8 +897,8 @@ struct AnalyticsPluginTests {
             [AnalyticsEvent("e")]
         }
         let plugin = makePlugin(service: service, mapper: mapper)
-        var state = TestState()
-        plugin.afterReduce(state: &state, action: .unrelated)
+        let state = TestState()
+        plugin.didReduce(before: state, after: state, action: .unrelated)
 
         async let first: Void = plugin.flush()
         async let second: Void = plugin.flush(timeout: .seconds(10))
@@ -987,6 +988,7 @@ struct AnalyticsPluginTests {
 
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("explicit"))))
         plugin.afterReduce(state: &state, action: .incrementBy(2))
+        plugin.didReduce(before: state, after: state, action: .incrementBy(2))
         await plugin.flush()
 
         #expect(await service.log == ["identify", "track", "track", "flush"])
@@ -1099,6 +1101,38 @@ struct AnalyticsPluginTests {
 
         let nilValue: AnalyticsValue = nil
         #expect(nilValue == .null)
+    }
+
+    @Test("AnalyticsEvent Hashable, NoOpAnalyticsService.noOp, AnalyticsState init, and AnalyticsMapper.events")
+    func pr4ApiCoverage() async {
+        let first = AnalyticsEvent("tap", ["index": .int(1)])
+        let second = AnalyticsEvent("tap", ["index": .int(1)])
+        let set: Set<AnalyticsEvent> = [first, second]
+        #expect(set.count == 1)
+
+        let service: any AnalyticsService = .noOp
+        await service.track(first)
+        await service.flush()
+
+        let state = AnalyticsState(
+            isOptedOut: false,
+            currentScreen: "Home",
+            lastIdentifiedUserID: "u1",
+            lastIdentifiedProperties: ["plan": "pro"]
+        )
+        #expect(state.lastIdentifiedUserID == "u1")
+        #expect(state.lastIdentifiedProperties == ["plan": "pro"])
+
+        let actionMapper = AnalyticsMapper<TestState, TestAction> { _, action in
+            if case .incrementBy(let n) = action {
+                return [AnalyticsEvent("inc", ["n": .int(n)])]
+            }
+            return []
+        }
+        #expect(
+            actionMapper.events(oldState: TestState(), newState: TestState(), action: .incrementBy(3))
+                == [AnalyticsEvent("inc", ["n": .int(3)])]
+        )
     }
 }
 

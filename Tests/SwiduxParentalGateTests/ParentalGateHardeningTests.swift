@@ -100,6 +100,8 @@ struct ParentalGateHardeningTests {
         #expect(ParentalGateAction.answerAccepted(reason: "a") == .answerAccepted(reason: "a"))
         #expect(ParentalGateAction.answerRejected == .answerRejected)
         #expect(ParentalGateAction.cooldownExpired == .cooldownExpired)
+        #expect(ParentalGateAction.clearPassedReasons == .clearPassedReasons)
+        #expect(ParentalGatePassPolicy.everyRequest != .perSession)
     }
 
     @Test("MathChallenge.prompt formats operators cleanly and standard minus stays at least 5 apart")
@@ -269,7 +271,7 @@ struct ParentalGateHardeningTests {
             keyValueStore: kv2
         )
         let store2 = makeStore(
-            initialState: GateHostState(parentalGate: .hydrated(from: kv2)),
+            initialState: GateHostState(parentalGate: .hydrated(from: kv2, now: fixedNow)),
             plugin: plugin2
         )
         let before2 = kv2.writeCount

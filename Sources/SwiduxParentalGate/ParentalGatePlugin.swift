@@ -7,6 +7,17 @@ import Foundation
 import Swidux
 import Synchronization
 
+/// Controls whether passing a parental-gate challenge satisfies only that request
+/// or remembers the passed reason for the remainder of the app session.
+public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
+    /// Requires a fresh challenge on every `.request(reason:)` (default;
+    /// satisfies App Store Guideline 1.3 Kids Category requirements).
+    case everyRequest
+    /// Remembers passed reasons in ``ParentalGateState/passedReasons`` until
+    /// cleared by ``ParentalGateAction/clearPassedReasons``.
+    case perSession
+}
+
 /// A Swidux plugin that guards actions behind a math challenge.
 ///
 /// Wrong answers are limited: after `attemptLimit` consecutive rejections the
@@ -20,9 +31,9 @@ import Synchronization
 /// The limit is per process unless you pass a `keyValueStore`: without one,
 /// force-quitting the app starts the next launch with no attempts counted and
 /// no cooldown. With one, hydrate the slice from the same store with
-/// ``ParentalGateState/hydrated(from:)``.
+/// ``ParentalGateState/hydrated(from:now:)``.
 @MainActor
-public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
+public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.
@@ -34,8 +45,10 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     private let challengeSource: ParentalChallengeSource
     private let attemptLimit: Int
     private let cooldown: Duration
+    private let passPolicy: ParentalGatePassPolicy
     private let now: @Sendable () -> Date
     private let persister: LockoutPersister?
+    private let onAccepted: (@Sendable (String) -> RootAction?)?
     private let cooldownClock = CooldownClock()
     private let expiryID = UUID()
 
@@ -50,12 +63,16 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     ///   - challengeSource: Source of math challenges; defaults to `.standard`.
     ///   - attemptLimit: Consecutive wrong answers before a cooldown starts.
     ///   - cooldown: How long answers are refused after the limit is reached.
+    ///   - passPolicy: Whether passed reasons are re-challenged per request
+    ///     (`.everyRequest`, default) or remembered for the session (`.perSession`).
     ///   - now: Wall-clock read that stamps ``ParentalGateState/cooldownUntil``;
     ///     injectable for tests. Once this process has seen a deadline, its
     ///     expiry runs on the monotonic clock, so moving the device clock
     ///     neither skips nor extends it.
     ///   - keyValueStore: Where the attempt count and cooldown are persisted so
     ///     they survive a relaunch, or `nil` to keep them in memory only.
+    ///   - onAccepted: Optional mapping from a newly validated `reason` to a
+    ///     follow-up root action dispatched right after `.answerAccepted`.
     public init(
         state: WritableKeyPath<RootState, ParentalGateState>,
         action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction,
@@ -63,8 +80,10 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         challengeSource: ParentalChallengeSource = .standard,
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
+        passPolicy: ParentalGatePassPolicy = .everyRequest,
         now: @escaping @Sendable () -> Date = { Date() },
-        keyValueStore: (any KeyValueStore)? = nil
+        keyValueStore: (any KeyValueStore)? = nil,
+        onAccepted: (@Sendable (String) -> RootAction?)? = nil
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -72,15 +91,17 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         self.challengeSource = challengeSource
         self.attemptLimit = max(1, attemptLimit)
         self.cooldown = min(max(.zero, cooldown), .seconds(31_536_000))
+        self.passPolicy = passPolicy
         self.now = now
         self.persister = keyValueStore.map(LockoutPersister.init)
+        self.onAccepted = onAccepted
     }
 
     /// Routes parental-gate actions and returns effects for async work.
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
         guard let local = extractAction(action) else { return nil }
         let before = ParentalGateLockout(state[keyPath: stateKeyPath])
-        let lifted = reduceLocal(state: &state[keyPath: stateKeyPath], action: local)?.map(toRootAction)
+        let lifted = reduceLocal(state: &state[keyPath: stateKeyPath], action: local)
         let after = ParentalGateLockout(state[keyPath: stateKeyPath])
         guard let persister, after != before else { return lifted }
         persister.stage(after)
@@ -95,14 +116,25 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         await persister?.flush()
     }
 
+    private func acceptedEffect(for reason: String) -> Effect<RootAction> {
+        let lift = self.toRootAction
+        let onAccepted = self.onAccepted
+        return Effect { send in
+            await send(lift(.answerAccepted(reason: reason)))
+            if let followUp = onAccepted?(reason) {
+                await send(followUp)
+            }
+        }
+    }
+
     private func reduceLocal(
         state: inout ParentalGateState,
         action: ParentalGateAction
-    ) -> Effect<ParentalGateAction>? {
+    ) -> Effect<RootAction>? {
         switch action {
         case .request(let reason):
-            if state.passedReasons.contains(reason) {
-                return Effect { send in await send(.answerAccepted(reason: reason)) }
+            if passPolicy == .perSession, state.passedReasons.contains(reason) {
+                return acceptedEffect(for: reason)
             }
             if state.pendingReason != reason || state.challenge == nil {
                 state.pendingReason = reason
@@ -113,7 +145,7 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             // it, so a host that disables Submit until `.cooldownExpired`
             // can't wait forever.
             guard let deadline = cooldownDeadline(&state) else { return nil }
-            return expiry(at: deadline)
+            return expiry(at: deadline).map(toRootAction)
 
         case .dismiss:
             state.pendingReason = nil
@@ -139,11 +171,13 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             }
             guard let challenge = state.challenge, let reason = state.pendingReason else { return nil }
             if answer == challenge.expected {
-                state.passedReasons.insert(reason)
+                if passPolicy == .perSession {
+                    state.passedReasons.insert(reason)
+                }
                 state.pendingReason = nil
                 state.challenge = nil
                 state.attempts = 0
-                return Effect { send in await send(.answerAccepted(reason: reason)) }
+                return acceptedEffect(for: reason)
             }
 
             // Commit the attempt synchronously. A delayed notification must
@@ -159,11 +193,10 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                     deadline = cooldownClock.pin(until, remaining: cooldown)
                 }
             }
-            let expiryEffect = deadline.map { expiry(at: $0) }
-            return Effect { send in
-                await send(.answerRejected)
-                try await expiryEffect?(send)
-            }
+            return .merge(
+                Effect.send(toRootAction(.answerRejected)),
+                deadline.map { expiry(at: $0).map(toRootAction) }
+            )
 
         case .answerAccepted, .answerRejected:
             // Notifications for the host, not commands that can mutate a newer
@@ -176,11 +209,14 @@ public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                 // Early — a stale expiry from an earlier cooldown, or a deadline
                 // re-pinned since this timer was armed. Wait out the rest rather
                 // than drop it: nothing else may be left to send it.
-                return expiry(at: deadline)
+                return expiry(at: deadline).map(toRootAction)
             }
             state.cooldownUntil = nil
             cooldownClock.clear()
             if state.pendingReason != nil { state.challenge = challengeSource.generate() }
+
+        case .clearPassedReasons:
+            state.passedReasons.removeAll()
         }
         return nil
     }
@@ -275,7 +311,7 @@ private actor LockoutPersister {
     }
 
     func flush() {
-        guard let lockout = latest.withLock({ $0 }) else { return }
+        guard let lockout = latest.withLock({ $0.take() }) else { return }
         _ = store.setValue(lockout, for: .parentalGateLockout)
     }
 }

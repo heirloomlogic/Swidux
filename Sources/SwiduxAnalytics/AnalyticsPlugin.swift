@@ -11,8 +11,9 @@ import Swidux
 ///
 /// Two surfaces:
 ///
-/// - **Mapper** (passive): a `(State, Action) -> [AnalyticsEvent]` closure run
-///   in `afterReduce` for every non-analytics action. Apps declare it once.
+/// - **Mapper** (passive): a `(State, Action) -> [AnalyticsEvent]` (or
+///   `(State, State, Action) -> [AnalyticsEvent]`) closure run in `didReduce`
+///   for every non-analytics action. Apps declare it once.
 /// - **`AnalyticsAction`** (explicit): screen views, identify/alias/reset,
 ///   ad-hoc tracks, opt-out toggling.
 ///
@@ -122,9 +123,6 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     /// override. Auto-identify defers to the explicit identity until the
     /// derived ID moves off this value.
     private var explicitIdentityPin: String??
-    /// Pre-reduce root states captured in ``willReduce(state:action:)`` when
-    /// the mapper compares state transitions.
-    private var preReduceStates: [RootState] = []
 
     private static var maxFlushTimeout: Duration { .seconds(31_536_000) }
 
@@ -139,8 +137,8 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     ///   - extractAction: Unwraps an ``AnalyticsAction`` from the host's root
     ///     action when present, returning `nil` for unrelated actions.
     ///   - service: Backend implementation conforming to ``AnalyticsService``.
-    ///   - mapper: Optional declarative `(state, action) -> [AnalyticsEvent]`
-    ///     run in `afterReduce` for every non-analytics action.
+    ///   - mapper: Optional declarative mapper run in `didReduce` for every
+    ///     non-analytics action.
     ///   - identity: Optional identity source. When present, the plugin
     ///     auto-fires `service.identify` / `service.reset` whenever the
     ///     userID transitions across dispatches.
@@ -165,18 +163,12 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         self.onConsentChange = onConsentChange
     }
 
-    /// Captures the pre-reduce root state when the mapper needs state transitions.
-    public func willReduce(state: RootState, action: RootAction) {
-        guard mapper.needsPreviousState, extractAction(action) == nil else { return }
-        preReduceStates.append(state)
-    }
-
     // MARK: - Reduce (explicit AnalyticsAction handling)
 
     /// Routes ``AnalyticsAction`` cases and queues their service calls.
     /// Always returns `nil`: the calls run on the plugin's worker, and
     /// ``flush()`` is the way to wait for them. Non-analytics actions are
-    /// left to `afterReduce` (mapper and auto-identify).
+    /// handled by `afterReduce` (auto-identify) and `didReduce` (mapper).
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
         guard let local = extractAction(action) else { return nil }
         pinExplicitIdentity(state: state, action: local)
@@ -267,16 +259,21 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         }
     }
 
-    // MARK: - AfterReduce (passive mapper + auto-identify)
+    // MARK: - AfterReduce (auto-identify) & DidReduce (passive mapper)
 
-    /// Runs auto-identify and the mapper for every non-analytics action.
-    /// Skipped entirely when the action is an ``AnalyticsAction`` (those are
-    /// handled by `reduce`) or when the user is opted out.
+    /// Synchronizes auto-identify state for every non-analytics action.
+    /// Skipped entirely when the action is an ``AnalyticsAction`` (handled by
+    /// `reduce`) or when the user is opted out.
     public func afterReduce(state: inout RootState, action: RootAction) {
         if extractAction(action) != nil { return }
-        let oldState = preReduceStates.popLast()
         runAutoIdentify(state: &state)
-        runMapper(oldState: oldState, state: state, action: action)
+    }
+
+    /// Evaluates the passive mapper after reducers and `afterReduce` complete
+    /// for every non-analytics action while the user is opted in.
+    public func didReduce(before: RootState, after: RootState, action: RootAction) {
+        if extractAction(action) != nil { return }
+        runMapper(oldState: before, state: after, action: action)
     }
 
     private func runAutoIdentify(state: inout RootState) {
@@ -309,7 +306,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         enqueue(.identity) { await service.identify(userID: userID, properties: nextProperties) }
     }
 
-    private func runMapper(oldState: RootState?, state: RootState, action: RootAction) {
+    private func runMapper(oldState: RootState, state: RootState, action: RootAction) {
         let analyticsState = state[keyPath: stateKeyPath]
         guard !analyticsState.isOptedOut else { return }
 
@@ -375,7 +372,6 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         runningCallSeq = nil
         completedConsentSeq = enqueuedConsentSeq
         pending.removeAll { _ in true }
-        preReduceStates.removeAll()
         for task in timeoutTasks.values { task.cancel() }
         timeoutTasks.removeAll()
         for task in serviceFlushTasks.values { task.cancel() }

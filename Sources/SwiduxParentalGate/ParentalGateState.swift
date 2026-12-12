@@ -15,19 +15,20 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     public static var restoresOnUndo: Bool { false }
 
     /// Reason the sheet is currently gating, or `nil` when no gate is active.
-    public var pendingReason: String? = nil
+    public internal(set) var pendingReason: String? = nil
     /// Currently-presented math challenge, or `nil`.
-    public var challenge: MathChallenge? = nil
+    public internal(set) var challenge: MathChallenge? = nil
     /// Number of incorrect attempts against the current challenge.
-    public var attempts: Int = 0
-    /// Reasons already passed this session.
-    public var passedReasons: Set<String> = []
+    public internal(set) var attempts: Int = 0
+    /// Reasons already passed this session (populated under
+    /// ``ParentalGatePassPolicy/perSession``).
+    public internal(set) var passedReasons: Set<String> = []
     /// Answers are refused until this time; `nil` when not in cooldown.
     ///
     /// Set after too many wrong answers in a row. Survives `.dismiss` and
     /// `.request` so the gate can't be reset by reopening it. Host UIs should
     /// disable the submit control and show a countdown while non-`nil`.
-    public var cooldownUntil: Date? = nil
+    public internal(set) var cooldownUntil: Date? = nil
 
     /// Creates a parental-gate state with default values.
     ///
@@ -57,29 +58,29 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// `true` while answers are temporarily paused behind a cooldown.
     public var isInCooldown: Bool { cooldownUntil != nil }
 
-    /// Builds an initial state carrying the attempt count and cooldown that
-    /// ``ParentalGatePlugin`` persisted to `store`.
+    /// Builds an initial state carrying persisted attempt counts and cooldown,
+    /// discarding any cooldown that has already elapsed by `now`.
     ///
     /// Pass the same store to the plugin's `keyValueStore:`. Everything else —
     /// the pending gate, the challenge, `passedReasons` — starts fresh; only
-    /// the rate limit outlives the process. A persisted cooldown is re-armed
-    /// the next time the gate is requested.
-    public static func hydrated(from store: any KeyValueStore) -> ParentalGateState {
-        guard let lockout = store.value(.parentalGateLockout) else { return ParentalGateState() }
-        return ParentalGateState(attempts: max(0, lockout.attempts), cooldownUntil: lockout.cooldownUntil)
-    }
-
-    /// Builds an initial state carrying persisted attempt counts and cooldown,
-    /// discarding any cooldown that has already elapsed by `now`.
+    /// the rate limit outlives the process.
     ///
     /// - Parameters:
     ///   - store: Key-value store holding persisted lockout state.
     ///   - now: Reference wall-clock timestamp used to prune expired cooldowns.
     /// - Returns: Hydrated ``ParentalGateState``.
-    public static func hydrated(from store: any KeyValueStore, now: Date) -> ParentalGateState {
-        let base = hydrated(from: store)
-        guard let until = base.cooldownUntil, until <= now else { return base }
-        return ParentalGateState(attempts: base.attempts, cooldownUntil: nil)
+    public static func hydrated(
+        from store: any KeyValueStore,
+        now: Date = Date()
+    ) -> ParentalGateState {
+        guard let lockout = store.value(.parentalGateLockout) else {
+            return ParentalGateState()
+        }
+        let cooldown = lockout.cooldownUntil.flatMap { $0 > now ? $0 : nil }
+        return ParentalGateState(
+            attempts: max(0, lockout.attempts),
+            cooldownUntil: cooldown
+        )
     }
 }
 

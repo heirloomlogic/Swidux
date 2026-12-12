@@ -6,7 +6,7 @@
 /// Declarative mapping from `(state, action)` pairs to analytics events.
 ///
 /// Configured once at plugin registration and run by ``AnalyticsPlugin``
-/// in `afterReduce` for every non-analytics action while the user is
+/// in `didReduce` for every non-analytics action while the user is
 /// opted in. Returning an empty array is the no-op case.
 ///
 /// ```swift
@@ -25,26 +25,21 @@ public struct AnalyticsMapper<State, Action>: Sendable {
     /// Closure that produces zero or more events for a given `(state, action)` pair.
     public typealias Map = @Sendable (State, Action) -> [AnalyticsEvent]
 
-    /// The configured mapping closure.
-    public let map: Map
-    let needsPreviousState: Bool
-    private let transitionMap: (@Sendable (State, State, Action) -> [AnalyticsEvent])?
+    private enum Representation: Sendable {
+        case none
+        case action(Map)
+        case transition(@Sendable (State, State, Action) -> [AnalyticsEvent])
+    }
+
+    private let representation: Representation
 
     /// Creates a mapper from an explicit closure.
     public init(_ map: @escaping Map) {
-        self.map = map
-        self.needsPreviousState = false
-        self.transitionMap = nil
+        self.representation = .action(map)
     }
 
-    private init(
-        map: @escaping Map,
-        needsPreviousState: Bool,
-        transitionMap: (@Sendable (State, State, Action) -> [AnalyticsEvent])?
-    ) {
-        self.map = map
-        self.needsPreviousState = needsPreviousState
-        self.transitionMap = transitionMap
+    private init(representation: Representation) {
+        self.representation = representation
     }
 
     /// Creates a mapper that receives both the pre-reduction and post-reduction
@@ -56,23 +51,30 @@ public struct AnalyticsMapper<State, Action>: Sendable {
     public static func onTransition(
         _ transform: @escaping @Sendable (State, State, Action) -> [AnalyticsEvent]
     ) -> AnalyticsMapper {
-        AnalyticsMapper(
-            map: { state, action in transform(state, state, action) },
-            needsPreviousState: true,
-            transitionMap: transform
-        )
+        AnalyticsMapper(representation: .transition(transform))
     }
 
-    func events(oldState: State?, newState: State, action: Action) -> [AnalyticsEvent] {
-        if needsPreviousState, let transitionMap, let oldState {
-            return transitionMap(oldState, newState, action)
+    /// Evaluates the mapper for a state transition and dispatched action.
+    ///
+    /// - Parameters:
+    ///   - oldState: Root state prior to reduction.
+    ///   - newState: Root state after reducers and `afterReduce` complete.
+    ///   - action: Dispatched action being evaluated.
+    /// - Returns: Events emitted by this mapper (empty for ``none``).
+    public func events(oldState: State, newState: State, action: Action) -> [AnalyticsEvent] {
+        switch representation {
+        case .none:
+            []
+        case .action(let map):
+            map(newState, action)
+        case .transition(let transform):
+            transform(oldState, newState, action)
         }
-        return map(newState, action)
     }
 
     /// A mapper that emits no events. Default for plugins that only use
     /// explicit `AnalyticsAction` dispatches.
     public static var none: AnalyticsMapper {
-        AnalyticsMapper { _, _ in [] }
+        AnalyticsMapper(representation: .none)
     }
 }

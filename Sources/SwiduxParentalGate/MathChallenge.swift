@@ -4,7 +4,7 @@
 //
 
 /// A simple arithmetic problem used as a parental gate challenge.
-public struct MathChallenge: Sendable, Equatable {
+public struct MathChallenge: Sendable, Equatable, Hashable {
     /// Left-hand operand.
     public let left: Int
     /// Right-hand operand.

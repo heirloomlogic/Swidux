@@ -90,13 +90,13 @@ struct ParentalGateLockoutStoreTests {
         let live = store.parentalGate.cooldownUntil
         #expect(live != nil)
 
-        // What a relaunch would hydrate. Each change's write is its own
-        // effect; if the slow first one lands last, the store says "one wrong
-        // answer, no cooldown" and a force-quit hands back fresh guesses.
-        for _ in 0..<400 where kv.completedWrites < 2 {
+        // Wait for at least one flushed write (rapid consecutive dispatches coalesce
+        // onto `LockoutPersister`'s newest staged value, never overwriting it with an older one).
+        for _ in 0..<400 where kv.completedWrites < 1 {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(kv.completedWrites >= 2)
+        await store.flush()
+        #expect(kv.completedWrites >= 1)
         let relaunched = ParentalGateState.hydrated(from: kv)
         #expect(relaunched.cooldownUntil == live)
         #expect(relaunched.attempts == 0)
@@ -144,13 +144,13 @@ extension ParentalGatePluginTests {
         // The limit's effect sleeps out the cooldown; the write comes first.
         let limit = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         let running = Task { try await limit { _ in } }
-        for _ in 0..<400 where ParentalGateState.hydrated(from: kv).cooldownUntil == nil {
+        for _ in 0..<400 where ParentalGateState.hydrated(from: kv, now: fixedNow).cooldownUntil == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
         running.cancel()
 
         // Swiping the app away used to hand back a fresh set of guesses.
-        var relaunched = TestState(parental: .hydrated(from: kv))
+        var relaunched = TestState(parental: .hydrated(from: kv, now: fixedNow))
         #expect(relaunched.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
         let fresh = makePlugin(attemptLimit: 2, now: { fixedNow }, keyValueStore: kv)
         _ = fresh.reduce(state: &relaunched, action: .parental(.request(reason: "purchase")))
@@ -234,16 +234,16 @@ extension ParentalGatePluginTests {
         )
 
         // Without store: request clears cooldownUntil synchronously and emits no effect.
-        let memoryPlugin = makePlugin(now: { fixedNow })
-        var memoryState = TestState(parental: .hydrated(from: kv))
+        let memoryPlugin = makePlugin(passPolicy: .perSession, now: { fixedNow })
+        var memoryState = TestState(parental: .hydrated(from: kv, now: fixedNow.addingTimeInterval(-120)))
         let memoryEffect = memoryPlugin.reduce(state: &memoryState, action: .parental(.request(reason: "purchase")))
         #expect(memoryEffect == nil)
         #expect(memoryState.parental.cooldownUntil == nil)
         #expect(memoryState.parental.challenge == fixedChallenge)
 
         // With store: request clears cooldownUntil synchronously, persists nil, and dispatches no cooldownExpired.
-        let persistedPlugin = makePlugin(now: { fixedNow }, keyValueStore: kv)
-        var persistedState = TestState(parental: .hydrated(from: kv))
+        let persistedPlugin = makePlugin(passPolicy: .perSession, now: { fixedNow }, keyValueStore: kv)
+        var persistedState = TestState(parental: .hydrated(from: kv, now: fixedNow.addingTimeInterval(-120)))
         let persistedEffect = persistedPlugin.reduce(
             state: &persistedState,
             action: .parental(.request(reason: "purchase"))
@@ -252,7 +252,7 @@ extension ParentalGatePluginTests {
         var dispatched: [TestAction] = []
         try await persistedEffect? { dispatched.append($0) }
         #expect(dispatched.isEmpty)
-        #expect(ParentalGateState.hydrated(from: kv).cooldownUntil == nil)
+        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow).cooldownUntil == nil)
 
         // Correct answer succeeds right away without waiting for any expiry task.
         let acceptedEffect = persistedPlugin.reduce(state: &persistedState, action: .parental(.submitAnswer(5)))

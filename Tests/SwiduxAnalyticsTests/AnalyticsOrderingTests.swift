@@ -41,7 +41,7 @@ extension AnalyticsPluginTests {
         var state = TestState()
         // Submit without yielding so consent changes invalidate both queued paths.
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("explicit"))))
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
         await plugin.flush()
@@ -66,7 +66,7 @@ extension AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.screenView("Home")))
         _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "u1")))
         _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: "u1")))
-        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
         #expect(plugin.queuedCallCount == 5)
 
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))

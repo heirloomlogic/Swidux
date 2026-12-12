@@ -211,8 +211,17 @@ struct AnalyticsHardeningTests {
                 )
             ]
         }
-        #expect(mapper.needsPreviousState)
-        #expect(!AnalyticsMapper<HardeningAppState, HardeningAppAction>.none.needsPreviousState)
+        let before = HardeningAppState(count: 1)
+        let after = HardeningAppState(count: 2)
+        #expect(
+            mapper.events(oldState: before, newState: after, action: .setCount(2))
+                == [AnalyticsEvent("count_changed", ["from": .int(1), "to": .int(2)])]
+        )
+        #expect(
+            AnalyticsMapper<HardeningAppState, HardeningAppAction>.none
+                .events(oldState: before, newState: after, action: .setCount(2))
+                .isEmpty
+        )
 
         let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
             state: \.analytics,

@@ -10,7 +10,7 @@ import os
 /// (`os.Logger`) instead of sending to a provider.
 ///
 /// Use this as the default `service:` while the analytics vendor decision is
-/// still open. Unlike the silent ``MockAnalyticsService`` (for previews;
+/// still open. Unlike the silent ``NoOpAnalyticsService`` (for previews;
 /// tests use ``RecordingAnalyticsService``), `ConsoleAnalyticsService` behaves
 /// like a micro version of the real thing: every `track`, `identify`, `alias`,
 /// `reset`, and `flush` is printed to the Xcode console and Console.app, so
@@ -30,9 +30,9 @@ public struct ConsoleAnalyticsService: AnalyticsService {
     /// Creates a console-logging analytics service.
     ///
     /// - Parameters:
-    ///   - subsystem: OSLog subsystem. Defaults to `"Swidux"`.
-    ///   - category: OSLog category. Defaults to `"Analytics"`.
-    public init(subsystem: String = "Swidux", category: String = "Analytics") {
+    ///   - subsystem: OSLog subsystem. Defaults to `"swidux"`.
+    ///   - category: OSLog category. Defaults to `"analytics"`.
+    public init(subsystem: String = "swidux", category: String = "analytics") {
         self.logger = Logger(subsystem: subsystem, category: category)
         #if !DEBUG
         // Deliberate for TestFlight/QA, fatal for the App Store. Loud and
