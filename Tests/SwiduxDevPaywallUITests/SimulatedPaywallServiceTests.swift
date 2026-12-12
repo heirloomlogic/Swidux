@@ -266,6 +266,42 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(expiredSnapshot.isInBillingGracePeriod == false)
         #expect(expiredSnapshot.trial == .expired(endedAt: start.addingTimeInterval(600)))
     }
+
+    @Test("setters preserve elapsed trial expiration and normalize billing grace period pro entitlement")
+    func settersPreserveElapsedTrialAndNormalizeBillingGrace() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+
+        for applySetter in [
+            { @Sendable (s: SimulatedPaywallService) async in await s.setPro(false) },
+            { @Sendable (s: SimulatedPaywallService) async in await s.setPermanentLicense(false) },
+            { @Sendable (s: SimulatedPaywallService) async in await s.setBillingGracePeriod(false) },
+            { @Sendable (s: SimulatedPaywallService) async in await s.setPro(true) },
+        ] {
+            let clock = Mutex(start)
+            let service = SimulatedPaywallService(now: { clock.withLock { $0 } })
+            await service.grantTrial(duration: .seconds(600))
+            var iterator = service.customerInfoStream().makeAsyncIterator()
+            let initial = await iterator.next()
+            #expect(initial?.trial.isActive == true)
+
+            // Advance past expiry without calling customerInfo() or re-subscribing first.
+            clock.withLock { $0 = start.addingTimeInterval(601) }
+            await applySetter(service)
+            let next = await iterator.next()
+            #expect(next?.trial == .expired(endedAt: expiry))
+        }
+
+        let graceService = SimulatedPaywallService()
+        await graceService.setEntitlement(
+            isPro: false,
+            hasPermanentLicense: false,
+            isInBillingGracePeriod: true
+        )
+        let normalized = try await graceService.customerInfo()
+        #expect(normalized.isInBillingGracePeriod == true)
+        #expect(normalized.isPro == true)
+    }
 }
 
 private struct TestState: Sendable, Equatable {

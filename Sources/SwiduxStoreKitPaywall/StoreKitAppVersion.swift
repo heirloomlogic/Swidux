@@ -23,16 +23,16 @@ enum StoreKitAppVersion {
         return false
     }
 
-    private static func parse(_ raw: String) -> [Int]? {
+    private static func parse(_ raw: String) -> [UInt64]? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
         guard !parts.isEmpty else { return nil }
-        var numbers: [Int] = []
+        var numbers: [UInt64] = []
         numbers.reserveCapacity(parts.count)
         for part in parts {
             guard !part.isEmpty, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
-                let value = Int(part)
+                let value = UInt64(part)
             else {
                 return nil
             }

@@ -1604,6 +1604,354 @@ struct StoreKitPaywallServiceTests {
         #expect(snapshot.trial == .expired(endedAt: start))
         #expect(snapshot.isGateSatisfied == false)
     }
+
+    @Test("offline stream does not replay stale lastBroadcast and clearCache wipes cached state")
+    func offlineStreamDoesNotReplayStaleLastBroadcastAndClearCacheResetsState() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(start)
+        let kvStore = InMemoryKeyValueStore()
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 10,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: start,
+                    expirationDate: start.addingTimeInterval(3_600)
+                )
+            ]
+        )
+        let storeKit = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { clock.withLock { $0 } }
+        )
+        let resilient = ResilientPaywallService(
+            base: storeKit,
+            store: kvStore,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(60),
+            now: { clock.withLock { $0 } }
+        )
+
+        let initial = try await resilient.customerInfo()
+        #expect(initial.isPro == true)
+        #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
+
+        // Subscription expires and cache exceeds maxCacheAge while device goes offline.
+        clock.withLock { $0 = start.addingTimeInterval(4_000) }
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+
+        let received = Mutex<[EntitlementSnapshot]>([])
+        let streamTask = Task {
+            for await snapshot in resilient.customerInfoStream() {
+                received.withLock { $0.append(snapshot) }
+            }
+        }
+        while await backend.gracePeriodCheckCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        streamTask.cancel()
+        await streamTask.value
+
+        #expect(received.withLock { $0 }.isEmpty)
+        #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
+
+        // Verify .paywall(.reset) invokes clearCache(), clearing cachedAppTransaction and lastBroadcast.
+        let resetBackend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 11,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: start,
+                    expirationDate: start.addingTimeInterval(3_600)
+                )
+            ],
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: start,
+                originalAppVersion: "1.0",
+                environment: .production,
+                originalPlatform: .iOS
+            )
+        )
+        let resetService = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                lifetimeProductIDs: ["com.example.life"],
+                grandfather: Grandfather(iOSBuildBefore: "2.0")
+            ),
+            backend: resetBackend,
+            now: { clock.withLock { $0 } }
+        )
+        clock.withLock { $0 = start.addingTimeInterval(10) }
+        let userA = try await resetService.customerInfo()
+        #expect(userA.hasPermanentLicense == true)
+
+        // Switch underlying receipt to a non-grandfathered account with an expired subscription.
+        await resetBackend.setAppTransaction(
+            StoreKitAppTransactionInfo(
+                originalPurchaseDate: start,
+                originalAppVersion: "5.0",
+                environment: .production,
+                originalPlatform: .iOS
+            )
+        )
+        let appStore = await MainActor.run {
+            let plugin = PaywallPlugin<ResetRootState, ResetRootAction>(
+                state: \.paywall,
+                action: ResetRootAction.paywall,
+                extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
+                service: resetService,
+                openURL: { _ in }
+            )
+            return Store(
+                initialState: ResetRootState(),
+                reducer: { _, _ in nil },
+                plugins: [plugin]
+            )
+        }
+        await MainActor.run {
+            appStore.send(.paywall(.reset))
+            appStore.cancelEffects()
+        }
+
+        // Offline after reset: lastBroadcast was wiped, so stream yields nothing.
+        clock.withLock { $0 = start.addingTimeInterval(4_000) }
+        await resetBackend.setGracePeriodError(URLError(.notConnectedToInternet))
+        let postResetReceived = Mutex<[EntitlementSnapshot]>([])
+        let postResetTask = Task {
+            for await snapshot in resetService.customerInfoStream() {
+                postResetReceived.withLock { $0.append(snapshot) }
+            }
+        }
+        while await resetBackend.gracePeriodCheckCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        postResetTask.cancel()
+        await postResetTask.value
+        #expect(postResetReceived.withLock { $0 }.isEmpty)
+
+        // Online after reset: cachedAppTransaction was wiped, so User B ("5.0") is evaluated fresh.
+        await resetBackend.setGracePeriodError(nil)
+        let userB = try await resetService.customerInfo()
+        #expect(userB.hasPermanentLicense == false)
+    }
+
+    @Test("reverse completion order (purchase finishes before concurrent customerInfo resumes) preserves entitlement")
+    func reverseCompletionOrderPurchaseBeforeConcurrentReadPreservesEntitlement() async throws {
+        #if !os(visionOS)
+        let purchaseGate = SleepGate()
+        let readGate = SleepGate()
+        let callCount = Mutex(0)
+        let tx = StoreKitTransactionRecord(
+            id: 601,
+            productID: "com.example.life",
+            purchaseDate: Date()
+        )
+        let backend = FakeStoreKitBackend(
+            entitlements: [],
+            onCurrentEntitlements: {
+                let index = callCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if index == 2 {
+                    try? await purchaseGate.wait()
+                } else if index == 3 {
+                    try? await readGate.wait()
+                }
+            }
+        )
+        await backend.setNextPurchaseOutcome(.success(tx))
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        let initialFree = try #require(await iterator.next())
+        #expect(initialFree.hasPermanentLicense == false)
+
+        // G1 (`purchase`) enters `evaluateSnapshot` next and pauses at `purchaseGate`.
+        let purchaseTask = Task { try await service.purchase("com.example.life") }
+        await purchaseGate.waitUntilSleeping()
+
+        // G2 (`customerInfo`) enters `evaluateSnapshot` after G1 (`G2 > G1`) and pauses at
+        // `readGate` while `backend.currentEntitlements()` will still return `[]`.
+        let readTask = Task { try await service.customerInfo() }
+        await readGate.waitUntilSleeping()
+
+        // Let G1 complete and exit `completePurchase` BEFORE G2 resumes from `currentEntitlements()`.
+        await purchaseGate.release()
+        let purchaseResult = try await purchaseTask.value
+        guard case .purchased(let purchased) = purchaseResult else {
+            Issue.record("Expected .purchased, got \(purchaseResult)")
+            return
+        }
+        #expect(purchased.hasPermanentLicense == true)
+
+        let purchasedBroadcast = try #require(await iterator.next())
+        #expect(purchasedBroadcast.hasPermanentLicense == true)
+
+        // Now let G2 resume with `currentEntitlements() == []`.
+        await readGate.release()
+        let readSnapshot = try await readTask.value
+        #expect(readSnapshot.hasPermanentLicense == true)
+        #expect(readSnapshot.isGateSatisfied == true)
+        #endif
+    }
+
+    @Test("Grandfathered user with expired subscription succeeds offline without checking billing grace period")
+    func grandfatherWithExpiredSubscriptionSucceedsOffline() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60)
+                )
+            ],
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: now.addingTimeInterval(-365 * 86_400),
+                originalAppVersion: "42",
+                environment: .production,
+                originalPlatform: .iOS
+            )
+        )
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                grandfather: Grandfather(iOSBuildBefore: "100")
+            ),
+            backend: backend,
+            now: { now }
+        )
+
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.hasPermanentLicense == true)
+        #expect(snapshot.isGateSatisfied == true)
+        #expect(await backend.gracePeriodCheckCount == 0)
+    }
+
+    @Test("offline subscriber waiting with no initial broadcast receives live snapshot once read succeeds")
+    func offlineSubscriberReceivesLiveSnapshotOnceOnlineReadCompletes() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60)
+                )
+            ]
+        )
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                lifetimeProductIDs: ["com.example.life"]
+            ),
+            backend: backend,
+            now: { now }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        while await backend.gracePeriodCheckCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Allow `register` `catch` to attach the continuation while `lastBroadcast == nil`.
+        try await Task.sleep(for: .milliseconds(25))
+
+        await backend.setGracePeriodError(nil)
+        await backend.setEntitlements([
+            StoreKitTransactionRecord(
+                id: 99,
+                productID: "com.example.life",
+                purchaseDate: now
+            )
+        ])
+
+        let live = try await service.customerInfo()
+        #expect(live.hasPermanentLicense == true)
+
+        let streamed = try #require(await iterator.next())
+        #expect(streamed.hasPermanentLicense == true)
+    }
+
+    @Test("superseded trial expiry task cannot cancel newly scheduled expiry timer")
+    func supersededTrialExpiryTaskDoesNotClearNewTrialExpiryTask() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(start)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+
+        let gate1 = SleepGate()
+        let gate2 = SleepGate()
+        let sleepCount = Mutex(0)
+
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                let index = sleepCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if index == 1 {
+                    try await gate1.wait()
+                } else {
+                    try await gate2.wait()
+                }
+            }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        let first = try #require(await iterator.next())
+        #expect(first.trial.isActive == true)
+        await gate1.waitUntilSleeping()
+
+        // Reset and begin a later trial deadline so task 2 supersedes task 1.
+        service.clearCache()
+        let laterStart = start.addingTimeInterval(100)
+        _ = kvStore.setValue(laterStart, for: .storeKitTrialStartDate)
+        clock.withLock { $0 = laterStart }
+        _ = try await service.customerInfo()
+        let secondActive = try #require(await iterator.next())
+        #expect(secondActive.trial.isActive == true)
+        await gate2.waitUntilSleeping()
+        #expect(sleepCount.withLock { $0 } == 2)
+
+        // Advance past trial 2 expiry and release task 2's gate.
+        let expectedExpiry = laterStart.addingTimeInterval(86_400)
+        clock.withLock { $0 = expectedExpiry.addingTimeInterval(1) }
+        await gate2.release()
+
+        let expired = try #require(await iterator.next())
+        #expect(expired.trial == .expired(endedAt: expectedExpiry))
+        #expect(expired.isGateSatisfied == false)
+    }
+}
+
+@Swidux
+private nonisolated struct ResetRootState: Equatable, Sendable {
+    @Slice var paywall: PaywallState = .init()
+}
+
+private enum ResetRootAction: Sendable {
+    case paywall(PaywallAction)
 }
 
 // MARK: - Test doubles

@@ -30,8 +30,9 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     private let toRootAction: @MainActor (PaywallAction) -> RootAction
     private let extractAction: @MainActor (RootAction) -> PaywallAction?
     private let service: any PaywallService
-    private let openURL: @Sendable (URL) async -> Void
+    private let openURL: @MainActor (URL) async -> Void
     private let requests = PaywallRequestGeneration()
+    private let pluginID = UUID()
 
     /// Creates a paywall plugin wired into the host app.
     public init(
@@ -39,7 +40,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         action toRootAction: @escaping @MainActor (PaywallAction) -> RootAction,
         extractAction: @escaping @MainActor (RootAction) -> PaywallAction?,
         service: any PaywallService,
-        openURL: (@Sendable (URL) async -> Void)? = nil
+        openURL: (@MainActor (URL) async -> Void)? = nil
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -48,21 +49,19 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         self.openURL = openURL ?? Self.defaultOpenURL
     }
 
-    private nonisolated static func defaultOpenURL(_ url: URL) async {
+    private static func defaultOpenURL(_ url: URL) async {
         #if os(watchOS)
-        await MainActor.run { WKApplication.shared().openSystemURL(url) }
+        WKApplication.shared().openSystemURL(url)
         #elseif canImport(UIKit)
-        await Task { @MainActor in
-            let selector = NSSelectorFromString("sharedApplication")
-            guard
-                UIApplication.responds(to: selector),
-                let application = UIApplication.perform(selector)?.takeUnretainedValue()
-                    as? UIApplication
-            else { return }
-            _ = await application.open(url)
-        }.value
+        let selector = NSSelectorFromString("sharedApplication")
+        guard
+            UIApplication.responds(to: selector),
+            let application = UIApplication.perform(selector)?.takeUnretainedValue()
+                as? UIApplication
+        else { return }
+        _ = await application.open(url)
         #elseif canImport(AppKit)
-        await MainActor.run { _ = NSWorkspace.shared.open(url) }
+        _ = NSWorkspace.shared.open(url)
         #endif
     }
 
@@ -125,7 +124,11 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             state.isLoading = true
             state.error = nil
             let service = self.service
-            return requestEffect(requests.beginRead()) { try await service.customerInfo() }
+            return requestEffect(
+                id: PaywallRefreshEffectID(pluginID: pluginID),
+                cancelInFlight: true,
+                generation: requests.beginRead()
+            ) { try await service.customerInfo() }
 
         case .customerInfoUpdated(let snapshot):
             if snapshot.source == .cacheSeed {
@@ -161,7 +164,12 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             state.isLoading = true
             state.error = nil
             let service = self.service
-            return requestEffect(requests.beginRestore()) { try await service.restorePurchases() }
+            let requestID = requests.beginRestore()
+            return requestEffect(
+                id: PaywallRestoreEffectID(pluginID: pluginID, requestID: requestID),
+                cancelInFlight: false,
+                generation: requestID
+            ) { try await service.restorePurchases() }
 
         case .presentCustomerCenter:
             state.isCustomerCenterPresented = true
@@ -177,13 +185,20 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
 
         case .reset:
             let wasObserving = requests.isObservingStream
-            let inFlight = requests.inFlightRequestIDs
+            let restoreIDs = requests.activeRestoreIDs
             state = PaywallState()
-            requests.reset()
+            requests.reset(suppressingStreamEndReport: wasObserving)
             _ = service.clearCache()
-            var cancellations = inFlight.map {
-                Effect<PaywallAction>.cancel(id: PaywallRequestEffectID(id: $0))
-            }
+            var cancellations: [Effect<PaywallAction>] = [
+                .cancel(id: PaywallRefreshEffectID(pluginID: pluginID))
+            ]
+            cancellations.append(
+                contentsOf: restoreIDs.map {
+                    Effect<PaywallAction>.cancel(
+                        id: PaywallRestoreEffectID(pluginID: pluginID, requestID: $0)
+                    )
+                }
+            )
             if wasObserving {
                 cancellations.append(.cancel(id: ObserveCustomerInfoID()))
             }
@@ -193,12 +208,15 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     }
 
     private func requestEffect(
-        _ generation: UUID,
+        id effectID: some Hashable & Sendable,
+        cancelInFlight: Bool,
+        generation: UUID,
         _ operation: @escaping @Sendable () async throws -> EntitlementSnapshot
     ) -> Effect<PaywallAction> {
         let requests = self.requests
         return Effect.cancellable(
-            id: PaywallRequestEffectID(id: generation),
+            id: effectID,
+            cancelInFlight: cancelInFlight,
             onCancel: .refreshCancelled(requestID: generation)
         ) { send in
             await withTaskCancellationHandler {
@@ -250,9 +268,15 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     }
 }
 
-/// Effect cancellation identifier for an individual in-flight paywall request.
-private struct PaywallRequestEffectID: Hashable, Sendable {
-    let id: UUID
+/// Effect cancellation identifier for a plugin instance's in-flight reads.
+private struct PaywallRefreshEffectID: Hashable, Sendable {
+    let pluginID: UUID
+}
+
+/// Effect cancellation identifier for an individual in-flight restore request.
+private struct PaywallRestoreEffectID: Hashable, Sendable {
+    let pluginID: UUID
+    let requestID: UUID
 }
 
 /// Effect cancellation identifier for ``PaywallPlugin``'s long-lived customer-info stream.
@@ -290,6 +314,7 @@ private final class PaywallRequestGeneration {
     /// Requests cleared by `Store.cancelEffects()` whose `onCancel` `.refreshCancelled`
     /// action is about to arrive synchronously.
     private var cancelledAwaitingReport: Set<UUID> = []
+    private var suppressedStreamEndReports = 0
     private(set) var hasResolved = false
 
     private struct Restore {
@@ -311,6 +336,8 @@ private final class PaywallRequestGeneration {
         [currentRead].compactMap { $0 } + Array(restores.keys)
     }
 
+    var activeRestoreIDs: [UUID] { Array(restores.keys) }
+
     func beginStream() -> UUID {
         let id = UUID()
         activeStreamID = id
@@ -329,6 +356,10 @@ private final class PaywallRequestGeneration {
     }
 
     func clearStream() {
+        if suppressedStreamEndReports > 0 {
+            suppressedStreamEndReports -= 1
+            return
+        }
         activeStreamID = nil
     }
 
@@ -336,13 +367,19 @@ private final class PaywallRequestGeneration {
     /// while preserving `hasResolved` so delayed cache seeds cannot overwrite an
     /// already-resolved live entitlement.
     func cancelInFlight() {
-        cancelledAwaitingReport = Set(inFlightRequestIDs)
+        cancelledAwaitingReport.formUnion(inFlightRequestIDs)
+        if activeStreamID != nil {
+            suppressedStreamEndReports += 1
+        }
         currentRead = nil
         restores.removeAll()
         activeStreamID = nil
     }
 
-    func reset() {
+    func reset(suppressingStreamEndReport: Bool = false) {
+        if suppressingStreamEndReport {
+            suppressedStreamEndReports += 1
+        }
         currentRead = nil
         restores.removeAll()
         activeStreamID = nil

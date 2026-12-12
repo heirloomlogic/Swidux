@@ -135,6 +135,8 @@ struct StoreKitPaywallConfigurationTests {
         let rule = Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
         #expect(rule.iOSBuildBefore == "100")
         #expect(rule.macOSVersionBefore == "2.0")
+        #expect(rule.tvOSBuildBefore == nil)
+        #expect(rule.visionOSBuildBefore == nil)
         #if os(macOS) || targetEnvironment(macCatalyst)
         #expect(rule.originalAppVersionBefore == "2.0")
         #else
@@ -142,10 +144,25 @@ struct StoreKitPaywallConfigurationTests {
         #endif
         #expect(rule.cutoff(for: .macOS) == "2.0")
         #expect(rule.cutoff(for: .iOS) == "100")
-        #expect(rule.cutoff(for: .tvOS) == "100")
-        #expect(rule.cutoff(for: .visionOS) == "100")
+        #expect(rule.cutoff(for: .tvOS) == nil)
+        #expect(rule.cutoff(for: .visionOS) == nil)
         #expect(rule.cutoff(for: .unknown) == rule.originalAppVersionBefore)
         #expect(rule.cutoff(for: nil) == rule.originalAppVersionBefore)
+
+        let explicit = Grandfather(
+            iOSBuildBefore: "100",
+            macOSVersionBefore: "2.0",
+            tvOSBuildBefore: "200",
+            visionOSBuildBefore: "300"
+        )
+        #expect(explicit.cutoff(for: .tvOS) == "200")
+        #expect(explicit.cutoff(for: .visionOS) == "300")
+    }
+
+    @Test("Version comparison supports large 64-bit build numbers on all platforms")
+    func large64BitBuildComparison() {
+        #expect(StoreKitAppVersion.isEarlier("202604121430", than: "202604130000") == true)
+        #expect(StoreKitAppVersion.isEarlier("202604130000", than: "202604121430") == false)
     }
 
     @Test("configuration DSL supports #available blocks")

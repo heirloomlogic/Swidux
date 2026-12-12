@@ -210,12 +210,13 @@ public actor SimulatedPaywallService: PaywallService {
     /// current `hasPermanentLicense` and `trial` values, and broadcasts the
     /// result if changed. Enabling `isPro` clears any active trial to `.none`.
     public func setPro(_ isPro: Bool) {
-        let nextTrial: TrialStatus = isPro && current.trial.isActive ? .none : current.trial
+        let base = resolvedSnapshot()
+        let nextTrial: TrialStatus = isPro && base.trial.isActive ? .none : base.trial
         update(
             EntitlementSnapshot(
                 isPro: isPro,
-                hasPermanentLicense: current.hasPermanentLicense,
-                isInBillingGracePeriod: isPro ? current.isInBillingGracePeriod : false,
+                hasPermanentLicense: base.hasPermanentLicense,
+                isInBillingGracePeriod: isPro ? base.isInBillingGracePeriod : false,
                 trial: nextTrial
             ),
             label: "set pro"
@@ -226,13 +227,14 @@ public actor SimulatedPaywallService: PaywallService {
     /// the current `isPro` and `trial` values, and broadcasts the result if
     /// changed. Enabling a permanent license clears any active trial to `.none`.
     public func setPermanentLicense(_ hasPermanentLicense: Bool) {
+        let base = resolvedSnapshot()
         let nextTrial: TrialStatus =
-            hasPermanentLicense && current.trial.isActive ? .none : current.trial
+            hasPermanentLicense && base.trial.isActive ? .none : base.trial
         update(
             EntitlementSnapshot(
-                isPro: current.isPro,
+                isPro: base.isPro,
                 hasPermanentLicense: hasPermanentLicense,
-                isInBillingGracePeriod: current.isInBillingGracePeriod,
+                isInBillingGracePeriod: base.isInBillingGracePeriod,
                 trial: nextTrial
             ),
             label: "set permanent license"
@@ -243,12 +245,13 @@ public actor SimulatedPaywallService: PaywallService {
     /// and broadcasts the result if changed. Enabling grace period also sets
     /// `isPro` to `true` and clears any active trial to `.none`.
     public func setBillingGracePeriod(_ isInBillingGracePeriod: Bool) {
+        let base = resolvedSnapshot()
         let nextTrial: TrialStatus =
-            isInBillingGracePeriod && current.trial.isActive ? .none : current.trial
+            isInBillingGracePeriod && base.trial.isActive ? .none : base.trial
         update(
             EntitlementSnapshot(
-                isPro: isInBillingGracePeriod ? true : current.isPro,
-                hasPermanentLicense: current.hasPermanentLicense,
+                isPro: isInBillingGracePeriod ? true : base.isPro,
+                hasPermanentLicense: base.hasPermanentLicense,
                 isInBillingGracePeriod: isInBillingGracePeriod,
                 trial: nextTrial
             ),
@@ -259,11 +262,12 @@ public actor SimulatedPaywallService: PaywallService {
     /// Sets the trial status while preserving `isPro` and `hasPermanentLicense`,
     /// and broadcasts the result if changed.
     public func setTrial(_ trial: TrialStatus) {
+        let base = resolvedSnapshot()
         update(
             EntitlementSnapshot(
-                isPro: current.isPro,
-                hasPermanentLicense: current.hasPermanentLicense,
-                isInBillingGracePeriod: current.isInBillingGracePeriod,
+                isPro: base.isPro,
+                hasPermanentLicense: base.hasPermanentLicense,
+                isInBillingGracePeriod: base.isInBillingGracePeriod,
                 trial: trial
             ),
             label: "set trial"
@@ -288,7 +292,7 @@ public actor SimulatedPaywallService: PaywallService {
     ) {
         update(
             EntitlementSnapshot(
-                isPro: isPro,
+                isPro: isPro || isInBillingGracePeriod,
                 hasPermanentLicense: hasPermanentLicense,
                 isInBillingGracePeriod: isInBillingGracePeriod,
                 trial: trial

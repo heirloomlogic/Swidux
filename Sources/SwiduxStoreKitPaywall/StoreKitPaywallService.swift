@@ -6,6 +6,7 @@
 import Foundation
 import Swidux
 public import SwiduxPaywall
+import Synchronization
 import os
 
 #if canImport(UIKit) && !os(watchOS)
@@ -58,14 +59,19 @@ public actor StoreKitPaywallService: PaywallService {
     private var statusUpdatesTaskID: UUID?
     private var explicitlyListening = false
     private var trialExpiryTask: Task<Void, Never>?
+    private var trialExpiryTaskID: UUID?
     private var scheduledTrialExpiryDate: Date?
     private var lastBroadcast: EntitlementSnapshot?
     private var latestCommittedSnapshot: EntitlementSnapshot?
     private var evaluationGeneration: UInt64 = 0
     private var committedGeneration: UInt64 = 0
+    private var syncEpoch: UInt64 = 0
+    private nonisolated let cacheClearEpoch = Mutex<UInt64>(0)
+    private var appliedCacheClearEpoch: UInt64 = 0
     private var highestObservedClock: Date?
     private var cachedAppTransaction: StoreKitAppTransactionInfo?
     private var inFlightPurchasedTransactions: [UInt64: StoreKitTransactionRecord] = [:]
+    private var invalidatedPurchasedTransactionIDs: Set<UInt64> = []
 
     /// Creates a StoreKit 2 paywall service with an explicit configuration.
     ///
@@ -162,6 +168,11 @@ public actor StoreKitPaywallService: PaywallService {
         self.now = now
         self.sleep = sleep
         self.logger = Logger(subsystem: subsystem, category: category)
+        #if DEBUG
+        if mockBehavior == nil {
+            configuration.warnIfEmptyInDebug()
+        }
+        #endif
     }
 
     deinit {
@@ -184,18 +195,49 @@ public actor StoreKitPaywallService: PaywallService {
 
     // MARK: - PaywallService
 
+    /// Clears in-memory broadcast snapshots, cached `AppTransaction` metadata,
+    /// and pending purchase bookkeeping (for example on `.paywall(.reset)`).
+    ///
+    /// - Returns: `true`.
+    @discardableResult
+    public nonisolated func clearCache() -> Bool {
+        cacheClearEpoch.withLock { $0 &+= 1 }
+        return true
+    }
+
+    @discardableResult
+    private func reconcileCacheClearIfNeeded() -> UInt64 {
+        let epoch = cacheClearEpoch.withLock { $0 }
+        guard epoch != appliedCacheClearEpoch else { return epoch }
+        appliedCacheClearEpoch = epoch
+        lastBroadcast = nil
+        latestCommittedSnapshot = nil
+        cachedAppTransaction = nil
+        highestObservedClock = nil
+        inFlightPurchasedTransactions.removeAll()
+        invalidatedPurchasedTransactionIDs.removeAll()
+        trialExpiryTask?.cancel()
+        trialExpiryTask = nil
+        trialExpiryTaskID = nil
+        scheduledTrialExpiryDate = nil
+        committedGeneration = beginEvaluation()
+        return epoch
+    }
+
     /// Evaluates current StoreKit entitlements, grandfathering, and free-trial
     /// status.
     ///
     /// - Returns: The live ``/SwiduxPaywall/EntitlementSnapshot``.
     public func customerInfo() async throws -> EntitlementSnapshot {
         try Task.checkCancellation()
+        let startEpoch = reconcileCacheClearIfNeeded()
         let generation = beginEvaluation()
         let snapshot = try await evaluateSnapshot()
-        if generation >= committedGeneration {
+        let endEpoch = reconcileCacheClearIfNeeded()
+        if endEpoch == startEpoch, generation >= committedGeneration {
             committedGeneration = generation
             latestCommittedSnapshot = snapshot
-            if lastBroadcast != nil, snapshot != lastBroadcast {
+            if lastBroadcast != nil || !continuations.isEmpty, snapshot != lastBroadcast {
                 broadcast(snapshot)
             } else {
                 scheduleTrialExpiryIfNeeded(for: snapshot)
@@ -231,12 +273,20 @@ public actor StoreKitPaywallService: PaywallService {
     /// - Returns: The refreshed ``/SwiduxPaywall/EntitlementSnapshot``.
     public func restorePurchases() async throws -> EntitlementSnapshot {
         try Task.checkCancellation()
+        _ = reconcileCacheClearIfNeeded()
+        let preSyncTransactionIDs = Set(inFlightPurchasedTransactions.keys)
         try await backend.sync()
         try Task.checkCancellation()
+        let postSyncEpoch = reconcileCacheClearIfNeeded()
         cachedAppTransaction = nil
+        syncEpoch &+= 1
+        for id in preSyncTransactionIDs {
+            inFlightPurchasedTransactions.removeValue(forKey: id)
+        }
         let generation = beginEvaluation()
         let snapshot = try await evaluateSnapshot()
-        if generation >= committedGeneration {
+        let endEpoch = reconcileCacheClearIfNeeded()
+        if endEpoch == postSyncEpoch, generation >= committedGeneration {
             committedGeneration = generation
             latestCommittedSnapshot = snapshot
             if lastBroadcast == nil || snapshot != lastBroadcast {
@@ -451,18 +501,21 @@ public actor StoreKitPaywallService: PaywallService {
                 )
             }
             await transaction.finish()
+            _ = reconcileCacheClearIfNeeded()
+            invalidatedPurchasedTransactionIDs.remove(transaction.id)
             inFlightPurchasedTransactions[transaction.id] = transaction
-            defer { inFlightPurchasedTransactions.removeValue(forKey: transaction.id) }
+            let startEpoch = appliedCacheClearEpoch
             let generation = beginEvaluation()
             let snapshot = try await evaluateSnapshot(including: transaction)
-            if generation >= committedGeneration {
+            let endEpoch = reconcileCacheClearIfNeeded()
+            if endEpoch == startEpoch, generation >= committedGeneration {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
                 broadcast(snapshot)
                 return .purchased(snapshot)
             }
             let committed = latestCommittedSnapshot ?? lastBroadcast ?? snapshot
-            if committed != lastBroadcast {
+            if endEpoch == startEpoch, committed != lastBroadcast {
                 broadcast(committed)
             }
             return .purchased(committed)
@@ -482,40 +535,45 @@ public actor StoreKitPaywallService: PaywallService {
         _ continuation: AsyncStream<EntitlementSnapshot>.Continuation
     ) async {
         guard !Task.isCancelled else { return }
+        _ = reconcileCacheClearIfNeeded()
         pendingRegistrations.insert(id)
         ensureListenersStarted()
-        let generation = beginEvaluation()
-        let snapshot: EntitlementSnapshot
-        do {
-            snapshot = try await evaluateSnapshot()
-        } catch {
-            logger.warning(
-                "Initial entitlement evaluation failed on customerInfoStream(): \(error.localizedDescription, privacy: .public)"
-            )
+        while !Task.isCancelled {
+            let startEpoch = appliedCacheClearEpoch
+            let generation = beginEvaluation()
+            let snapshot: EntitlementSnapshot
+            do {
+                snapshot = try await evaluateSnapshot()
+            } catch {
+                _ = reconcileCacheClearIfNeeded()
+                logger.warning(
+                    "Initial entitlement evaluation failed on customerInfoStream(): \(error.localizedDescription, privacy: .public)"
+                )
+                guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
+                continuations[id] = continuation
+                return
+            }
+            let endEpoch = reconcileCacheClearIfNeeded()
+            if endEpoch != startEpoch {
+                continue
+            }
             guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
             continuations[id] = continuation
-            if let lastBroadcast {
-                continuation.yield(lastBroadcast)
-                scheduleTrialExpiryIfNeeded(for: lastBroadcast)
+            let current: EntitlementSnapshot
+            if generation >= committedGeneration {
+                committedGeneration = generation
+                latestCommittedSnapshot = snapshot
+                current = snapshot
+            } else {
+                current = latestCommittedSnapshot ?? lastBroadcast ?? snapshot
+            }
+            if lastBroadcast == nil || current != lastBroadcast {
+                broadcast(current)
+            } else {
+                continuation.yield(current)
+                scheduleTrialExpiryIfNeeded(for: current)
             }
             return
-        }
-        guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
-        continuations[id] = continuation
-        let current: EntitlementSnapshot
-        if generation >= committedGeneration {
-            committedGeneration = generation
-            latestCommittedSnapshot = snapshot
-            current = snapshot
-        } else {
-            current = latestCommittedSnapshot ?? lastBroadcast ?? snapshot
-        }
-        if let previousBroadcast = lastBroadcast, current != previousBroadcast {
-            broadcast(current)
-        } else {
-            lastBroadcast = current
-            continuation.yield(current)
-            scheduleTrialExpiryIfNeeded(for: current)
         }
     }
 
@@ -525,6 +583,7 @@ public actor StoreKitPaywallService: PaywallService {
         if continuations.isEmpty && pendingRegistrations.isEmpty {
             trialExpiryTask?.cancel()
             trialExpiryTask = nil
+            trialExpiryTaskID = nil
             scheduledTrialExpiryDate = nil
             if !explicitlyListening {
                 updatesTask?.cancel()
@@ -551,7 +610,7 @@ public actor StoreKitPaywallService: PaywallService {
                 await self?.clearUpdatesTask(id: taskID)
             }
         }
-        if statusUpdatesTask == nil {
+        if statusUpdatesTask == nil, !configuration.subscriptionProductIDs.isEmpty {
             let taskID = UUID()
             statusUpdatesTaskID = taskID
             let statusUpdates = backend.subscriptionStatusUpdates()
@@ -587,16 +646,20 @@ public actor StoreKitPaywallService: PaywallService {
             )
             return
         }
+        _ = reconcileCacheClearIfNeeded()
         if transaction.revocationDate != nil || transaction.isUpgraded {
+            invalidatedPurchasedTransactionIDs.insert(transaction.id)
             inFlightPurchasedTransactions.removeValue(forKey: transaction.id)
         }
         // Finish verified transactions for configured products — including
         // revocations — so StoreKit stops redelivering them on every launch.
         await transaction.finish()
+        let startEpoch = reconcileCacheClearIfNeeded()
         let generation = beginEvaluation()
         do {
             let snapshot = try await evaluateSnapshot()
-            guard generation >= committedGeneration else { return }
+            let endEpoch = reconcileCacheClearIfNeeded()
+            guard endEpoch == startEpoch, generation >= committedGeneration else { return }
             committedGeneration = generation
             latestCommittedSnapshot = snapshot
             if snapshot != lastBroadcast {
@@ -612,10 +675,12 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     private func handleSubscriptionStatusUpdate() async {
+        let startEpoch = reconcileCacheClearIfNeeded()
         let generation = beginEvaluation()
         do {
             let snapshot = try await evaluateSnapshot()
-            guard generation >= committedGeneration else { return }
+            let endEpoch = reconcileCacheClearIfNeeded()
+            guard endEpoch == startEpoch, generation >= committedGeneration else { return }
             committedGeneration = generation
             latestCommittedSnapshot = snapshot
             if snapshot != lastBroadcast {
@@ -646,6 +711,7 @@ public actor StoreKitPaywallService: PaywallService {
         else {
             trialExpiryTask?.cancel()
             trialExpiryTask = nil
+            trialExpiryTaskID = nil
             scheduledTrialExpiryDate = nil
             return
         }
@@ -656,8 +722,11 @@ public actor StoreKitPaywallService: PaywallService {
 
         trialExpiryTask?.cancel()
         trialExpiryTask = nil
+        trialExpiryTaskID = nil
         scheduledTrialExpiryDate = expiresAt
 
+        let taskID = UUID()
+        trialExpiryTaskID = taskID
         let now = self.now
         let sleep = self.sleep
         trialExpiryTask = Task { [weak self] in
@@ -676,18 +745,22 @@ public actor StoreKitPaywallService: PaywallService {
                 }
             }
             guard !Task.isCancelled, let self else { return }
-            await self.refreshAfterTrialExpiry()
+            await self.refreshAfterTrialExpiry(taskID: taskID)
         }
     }
 
-    private func refreshAfterTrialExpiry() async {
+    private func refreshAfterTrialExpiry(taskID: UUID) async {
+        guard trialExpiryTaskID == taskID else { return }
         trialExpiryTask = nil
+        trialExpiryTaskID = nil
         scheduledTrialExpiryDate = nil
         guard !continuations.isEmpty else { return }
+        let startEpoch = reconcileCacheClearIfNeeded()
         let generation = beginEvaluation()
         do {
             let snapshot = try await evaluateSnapshot()
-            guard generation >= committedGeneration else { return }
+            let endEpoch = reconcileCacheClearIfNeeded()
+            guard endEpoch == startEpoch, generation >= committedGeneration else { return }
             committedGeneration = generation
             latestCommittedSnapshot = snapshot
             if snapshot != lastBroadcast {
@@ -716,13 +789,39 @@ public actor StoreKitPaywallService: PaywallService {
             return mockConfiguration.snapshot
         }
         let currentTime = now()
+        let startEpoch = reconcileCacheClearIfNeeded()
+        let startSyncEpoch = syncEpoch
+        let preAwaitPending = Array(inFlightPurchasedTransactions.values)
         var records = await backend.currentEntitlements()
-        if let justPurchased, !records.contains(where: { $0.id == justPurchased.id }) {
-            records.append(justPurchased)
+        let endEpoch = reconcileCacheClearIfNeeded()
+        for record in records {
+            if record.revocationDate != nil || record.isUpgraded {
+                invalidatedPurchasedTransactionIDs.insert(record.id)
+            }
+            inFlightPurchasedTransactions.removeValue(forKey: record.id)
         }
-        for pending in inFlightPurchasedTransactions.values
-        where !records.contains(where: { $0.id == pending.id }) {
-            records.append(pending)
+        var seenIDs = Set(records.map(\.id))
+        if endEpoch == startEpoch {
+            if let justPurchased,
+                !invalidatedPurchasedTransactionIDs.contains(justPurchased.id),
+                seenIDs.insert(justPurchased.id).inserted
+            {
+                records.append(justPurchased)
+            }
+            for pending in inFlightPurchasedTransactions.values
+            where !invalidatedPurchasedTransactionIDs.contains(pending.id)
+                && seenIDs.insert(pending.id).inserted
+            {
+                records.append(pending)
+            }
+            if syncEpoch == startSyncEpoch {
+                for pending in preAwaitPending
+                where !invalidatedPurchasedTransactionIDs.contains(pending.id)
+                    && seenIDs.insert(pending.id).inserted
+                {
+                    records.append(pending)
+                }
+            }
         }
 
         var isPro = false
@@ -768,6 +867,18 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         if !hasPermanentLicense,
+            let grandfather = configuration.grandfather
+        {
+            if let appTx = await resolvedAppTransaction(),
+                appTx.environment == .production,
+                let cutoff = grandfather.cutoff(for: appTx.originalPlatform),
+                StoreKitAppVersion.isEarlier(appTx.originalAppVersion, than: cutoff)
+            {
+                hasPermanentLicense = true
+            }
+        }
+
+        if !hasPermanentLicense,
             !hasPaidSubscription,
             !configuration.subscriptionProductIDs.isEmpty,
             !expiredSubscriptionGroupIDs.isEmpty
@@ -787,20 +898,6 @@ public actor StoreKitPaywallService: PaywallService {
                 logger.warning(
                     "Billing grace period lookup failed while another subscription is active: \(error.localizedDescription, privacy: .public)"
                 )
-            }
-        }
-
-        if !hasPermanentLicense,
-            let grandfather = configuration.grandfather
-        {
-            if let appTx = await resolvedAppTransaction(),
-                appTx.environment == .production,
-                StoreKitAppVersion.isEarlier(
-                    appTx.originalAppVersion,
-                    than: grandfather.cutoff(for: appTx.originalPlatform)
-                )
-            {
-                hasPermanentLicense = true
             }
         }
 

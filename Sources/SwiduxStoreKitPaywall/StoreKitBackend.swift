@@ -180,6 +180,7 @@ extension StoreKitBackend {
 /// Production StoreKit 2 backend speaking directly to Apple's `StoreKit` APIs.
 actor LiveStoreKitBackend: StoreKitBackend {
     private var cachedProducts: [String: Product] = [:]
+    private var cachedStorefrontID: String?
 
     func currentEntitlements() async -> [StoreKitTransactionRecord] {
         var records: [StoreKitTransactionRecord] = []
@@ -350,9 +351,15 @@ actor LiveStoreKitBackend: StoreKitBackend {
     func sync() async throws {
         try await AppStore.sync()
         cachedProducts.removeAll()
+        cachedStorefrontID = nil
     }
 
     private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
+        let storefrontID = (await Storefront.current)?.id
+        if storefrontID != cachedStorefrontID {
+            cachedProducts.removeAll()
+            cachedStorefrontID = storefrontID
+        }
         let missing = ids.filter { cachedProducts[$0] == nil }
         if !missing.isEmpty {
             let fetched = try await Product.products(for: missing)
