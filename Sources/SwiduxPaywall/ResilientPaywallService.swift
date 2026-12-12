@@ -335,7 +335,7 @@ public struct ResilientPaywallService: PaywallService {
     ///   returns `false` when the keychain is unreachable.
     @discardableResult
     public func clearCache() -> Bool {
-        ordering.state.withLock { state in
+        let removed = ordering.state.withLock { state in
             state.sequence += 1
             state.accepted = state.sequence
             state.epoch += 1
@@ -344,6 +344,8 @@ public struct ResilientPaywallService: PaywallService {
             state.pendingSync = removed ? nil : .clear
             return removed
         }
+        let baseCleared = base.clearCache()
+        return removed && baseCleared
     }
 
     // MARK: - Cache

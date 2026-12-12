@@ -29,6 +29,8 @@ public struct StoreKitProduct: Sendable, Equatable, Hashable, Identifiable {
             case month
             /// Year unit.
             case year
+            /// Unrecognized future StoreKit calendar unit.
+            case unknown
         }
 
         /// Calendar unit of the period.
@@ -57,6 +59,8 @@ public struct StoreKitProduct: Sendable, Equatable, Hashable, Identifiable {
             case payAsYouGo
             /// Single discounted upfront charge covering `periodCount` periods.
             case payUpFront
+            /// Unrecognized future StoreKit payment mode.
+            case unknown
         }
 
         /// Introductory payment mode.

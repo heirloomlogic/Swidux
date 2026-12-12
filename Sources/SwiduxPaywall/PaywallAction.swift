@@ -18,7 +18,8 @@ public enum PaywallAction: Sendable, Equatable {
     case customerInfoStreamEnded
     /// Fetch the current entitlement snapshot once; sets `isLoading`.
     case refreshCustomerInfo
-    /// A new entitlement snapshot arrived; updates `isPro` / `hasPermanentLicense`.
+    /// A new entitlement snapshot arrived; updates `isPro`, `hasPermanentLicense`,
+    /// `isInBillingGracePeriod`, `trial`, and loading/error state.
     case customerInfoUpdated(EntitlementSnapshot)
     /// A refresh or restore failed; sets `error`.
     case refreshFailed(String)

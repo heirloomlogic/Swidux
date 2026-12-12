@@ -13,7 +13,7 @@
 /// struct RevenueCatPaywallService: PaywallService { ... }
 ///
 /// // Vanilla StoreKit implementation:
-/// struct StoreKitPaywallService: PaywallService { ... }
+/// actor StoreKitPaywallService: PaywallService { ... }
 /// ```
 public protocol PaywallService: Sendable {
     func customerInfo() async throws -> EntitlementSnapshot
@@ -50,7 +50,7 @@ public struct MockPaywallService: PaywallService {
         trial: TrialStatus = .none
     ) {
         self.snapshot = EntitlementSnapshot(
-            isPro: isPro,
+            isPro: isPro || isInBillingGracePeriod,
             hasPermanentLicense: hasPermanentLicense,
             isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial

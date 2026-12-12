@@ -512,6 +512,19 @@ struct PaywallPluginTests {
                 content: { Text("Paywall") }
             )
     }
+
+    @Test("MockPaywallService(isInBillingGracePeriod: true) grants isPro and streams grace period")
+    func mockPaywallServiceGracePeriod() async throws {
+        let mock = MockPaywallService(isInBillingGracePeriod: true)
+        let info = try await mock.customerInfo()
+        #expect(info.isPro == true)
+        #expect(info.isInBillingGracePeriod == true)
+        #expect(info.isPaid == true)
+        #expect(info.isGateSatisfied == true)
+
+        var iterator = mock.customerInfoStream().makeAsyncIterator()
+        #expect(await iterator.next() == info)
+    }
 }
 
 // MARK: - Test fixtures

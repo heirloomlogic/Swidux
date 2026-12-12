@@ -25,7 +25,7 @@ extension View {
         store: Store<RootState, RootAction>,
         state paywall: KeyPath<RootState.Observer, PaywallStateObserver>,
         service: SimulatedPaywallService,
-        action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction
+        action toRootAction: @escaping (PaywallAction) -> RootAction
     ) -> some View {
         let observer = store.observer[keyPath: paywall]
         return devPaywall(state: observer, service: service) { action in
@@ -117,6 +117,9 @@ public struct DevPaywallView: View {
                     Toggle("Permanent license", isOn: permanentLicenseBinding)
                         .frame(minHeight: 44)
                         .accessibilityHint("Toggles simulated lifetime unlock")
+                    Toggle("Billing grace period", isOn: billingGracePeriodBinding)
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Toggles simulated subscription billing grace period")
                     Button {
                         enqueueMutation { await $0.grantTrial() }
                     } label: {
@@ -265,6 +268,15 @@ public struct DevPaywallView: View {
             get: { state.hasPermanentLicense },
             set: { newValue in
                 enqueueMutation { await $0.setPermanentLicense(newValue) }
+            }
+        )
+    }
+
+    private var billingGracePeriodBinding: Binding<Bool> {
+        Binding(
+            get: { state.isInBillingGracePeriod },
+            set: { newValue in
+                enqueueMutation { await $0.setBillingGracePeriod(newValue) }
             }
         )
     }

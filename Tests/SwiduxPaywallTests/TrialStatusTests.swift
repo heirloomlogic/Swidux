@@ -33,7 +33,7 @@ struct TrialStatusTests {
         #expect(status.isExpired == false)
         #expect(status.startedAt == start)
         #expect(status.expiresAt == end)
-        #expect(status.timeRemaining(from: start) == TimeInterval(14 * 86_400))
+        #expect(status.timeRemaining(from: start) == .seconds(14 * 86_400))
         #expect(status.daysRemaining(from: start) == 14)
 
         // 1 second left still reads as 1 day remaining for user messaging.
@@ -43,9 +43,12 @@ struct TrialStatusTests {
         // 24h + 1s left reads as 2 days remaining.
         #expect(status.daysRemaining(from: end.addingTimeInterval(-86_401)) == 2)
         // At or past expiry clamps to 0.
-        #expect(status.timeRemaining(from: end) == 0)
+        #expect(status.timeRemaining(from: end) == .zero)
         #expect(status.daysRemaining(from: end) == 0)
         #expect(status.daysRemaining(from: end.addingTimeInterval(3600)) == 0)
+
+        let farFuture = TrialStatus.active(startedAt: Date(timeIntervalSince1970: 0), expiresAt: .distantFuture)
+        #expect(farFuture.timeRemaining(from: .distantPast) != nil)
     }
 
     @Test("expired reports endedAt and nil remaining duration")

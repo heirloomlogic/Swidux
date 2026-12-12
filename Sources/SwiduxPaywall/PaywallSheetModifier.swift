@@ -25,7 +25,7 @@ extension View {
     public func paywallSheet<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         state paywall: KeyPath<RootState.Observer, PaywallStateObserver>,
-        action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
+        action toRootAction: @escaping (PaywallAction) -> RootAction,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         sheet(

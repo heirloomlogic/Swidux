@@ -58,16 +58,18 @@ public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
         }
     }
 
-    /// Seconds remaining until an active trial expires, clamped to finite
-    /// non-negative seconds (`0` minimum), or `nil` when the trial is not active.
+    /// Duration remaining until an active trial expires, clamped to a
+    /// non-negative finite duration (`.zero` minimum), or `nil` when the trial
+    /// is not active.
     ///
     /// - Parameter now: Reference time used to compute remaining duration.
-    /// - Returns: Non-negative finite seconds remaining, or `nil` if not active.
-    public func timeRemaining(from now: Date) -> TimeInterval? {
+    /// - Returns: Non-negative remaining duration, or `nil` if not active.
+    public func timeRemaining(from now: Date) -> Duration? {
         guard case .active(_, let expiresAt) = self else { return nil }
         let interval = expiresAt.timeIntervalSince(now)
-        guard interval.isFinite else { return 0 }
-        return max(0, interval)
+        guard interval.isFinite, interval > 0 else { return .zero }
+        let clamped = min(interval, Double(Int64.max / 2))
+        return .seconds(clamped)
     }
 
     /// Whole days remaining in an active trial, rounded up so a partial final
@@ -78,8 +80,9 @@ public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
     /// - Parameter now: Reference time used to compute remaining days.
     /// - Returns: Non-negative whole days remaining, or `nil` if not active.
     public func daysRemaining(from now: Date) -> Int? {
-        guard let remaining = timeRemaining(from: now) else { return nil }
-        guard remaining > 0 else { return 0 }
+        guard case .active(_, let expiresAt) = self else { return nil }
+        let remaining = expiresAt.timeIntervalSince(now)
+        guard remaining.isFinite, remaining > 0 else { return 0 }
         let days = ceil(remaining / 86_400)
         guard days.isFinite, days < Double(Int.max) else { return Int.max }
         return Int(days)

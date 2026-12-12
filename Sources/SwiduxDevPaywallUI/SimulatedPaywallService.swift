@@ -9,7 +9,7 @@ public import SwiduxPaywall
 import os
 
 /// Errors thrown by ``SimulatedPaywallService`` when a failure is simulated.
-public enum SimulatedPaywallError: LocalizedError, Equatable {
+public enum SimulatedPaywallError: LocalizedError, Sendable, Equatable, Hashable {
     /// `restorePurchases()` failed because restore-failure simulation is on.
     case restoreFailed
     /// `customerInfo()` failed because refresh-failure simulation is on.
@@ -61,12 +61,14 @@ public actor SimulatedPaywallService: PaywallService {
     /// - Parameters:
     ///   - isPro: Initial subscription flag.
     ///   - hasPermanentLicense: Initial permanent-license flag.
+    ///   - isInBillingGracePeriod: Initial billing grace-period flag.
     ///   - trial: Initial free-trial status.
     ///   - subsystem: Unified logging subsystem.
     ///   - category: Unified logging category.
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
         subsystem: String = "Swidux",
         category: String = "Paywall"
@@ -74,6 +76,7 @@ public actor SimulatedPaywallService: PaywallService {
         self.init(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
+            isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial,
             now: { Date() },
             subsystem: subsystem,
@@ -84,6 +87,7 @@ public actor SimulatedPaywallService: PaywallService {
     init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
         now: @escaping @Sendable () -> Date,
         subsystem: String = "Swidux",
@@ -91,8 +95,9 @@ public actor SimulatedPaywallService: PaywallService {
     ) {
         self.now = now
         self.current = EntitlementSnapshot(
-            isPro: isPro,
+            isPro: isPro || isInBillingGracePeriod,
             hasPermanentLicense: hasPermanentLicense,
+            isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial
         )
         self.logger = Logger(subsystem: subsystem, category: category)
@@ -368,6 +373,8 @@ public actor SimulatedPaywallService: PaywallService {
             case .expired(let endedAt):
                 "expired(endedAt=\(endedAt.ISO8601Format()))"
             }
-        return "isPro=\(snapshot.isPro) hasPermanentLicense=\(snapshot.hasPermanentLicense) trial=\(trialSummary)"
+        return
+            "isPro=\(snapshot.isPro) hasPermanentLicense=\(snapshot.hasPermanentLicense) "
+            + "isInBillingGracePeriod=\(snapshot.isInBillingGracePeriod) trial=\(trialSummary)"
     }
 }
