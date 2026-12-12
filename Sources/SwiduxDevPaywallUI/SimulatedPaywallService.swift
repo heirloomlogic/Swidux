@@ -1,10 +1,11 @@
 //
 //  SimulatedPaywallService.swift
-//  SwiduxPaywall
+//  SwiduxDevPaywallUI
 //
 
 import Foundation
 import Swidux
+import SwiduxPaywall
 import os
 
 /// Errors thrown by ``SimulatedPaywallService`` when a failure is simulated.
@@ -25,7 +26,7 @@ public enum SimulatedPaywallError: LocalizedError, Equatable {
     }
 }
 
-/// A stateful, fully driveable ``PaywallService`` for development and QA.
+/// A stateful, fully driveable ``/SwiduxPaywall/PaywallService`` for development and QA.
 ///
 /// Use this as the `service:` while the paywall vendor decision is still open.
 /// It behaves like a micro version of the real thing: entitlement changes are
@@ -34,7 +35,7 @@ public enum SimulatedPaywallError: LocalizedError, Equatable {
 /// RevenueCat/StoreKit service would.
 ///
 /// The simulation surface (`grantPro()`, `grantTrial(duration:)`, `setRestoreShouldFail(_:)`, …)
-/// is not part of ``PaywallService``; the dev paywall UI in `SwiduxDevPaywallUI`
+/// is not part of ``/SwiduxPaywall/PaywallService``; the dev paywall UI in `SwiduxDevPaywallUI`
 /// drives it. Hold a single instance and pass it to both `Store.configured()`
 /// and the `.devPaywall(...)` view.
 ///
@@ -202,13 +203,15 @@ public actor SimulatedPaywallService: PaywallService {
 
     /// Sets whether an active pro subscription is granted while preserving the
     /// current `hasPermanentLicense` and `trial` values, and broadcasts the
-    /// result if changed.
+    /// result if changed. Enabling `isPro` clears any active trial to `.none`.
     public func setPro(_ isPro: Bool) {
+        let nextTrial: TrialStatus = isPro && current.trial.isActive ? .none : current.trial
         update(
             EntitlementSnapshot(
                 isPro: isPro,
                 hasPermanentLicense: current.hasPermanentLicense,
-                trial: current.trial
+                isInBillingGracePeriod: isPro ? current.isInBillingGracePeriod : false,
+                trial: nextTrial
             ),
             label: "set pro"
         )
@@ -216,15 +219,35 @@ public actor SimulatedPaywallService: PaywallService {
 
     /// Sets whether a permanent/lifetime license is granted while preserving
     /// the current `isPro` and `trial` values, and broadcasts the result if
-    /// changed.
+    /// changed. Enabling a permanent license clears any active trial to `.none`.
     public func setPermanentLicense(_ hasPermanentLicense: Bool) {
+        let nextTrial: TrialStatus =
+            hasPermanentLicense && current.trial.isActive ? .none : current.trial
         update(
             EntitlementSnapshot(
                 isPro: current.isPro,
                 hasPermanentLicense: hasPermanentLicense,
-                trial: current.trial
+                isInBillingGracePeriod: current.isInBillingGracePeriod,
+                trial: nextTrial
             ),
             label: "set permanent license"
+        )
+    }
+
+    /// Toggles whether the simulated subscription is in a billing grace period
+    /// and broadcasts the result if changed. Enabling grace period also sets
+    /// `isPro` to `true` and clears any active trial to `.none`.
+    public func setBillingGracePeriod(_ isInBillingGracePeriod: Bool) {
+        let nextTrial: TrialStatus =
+            isInBillingGracePeriod && current.trial.isActive ? .none : current.trial
+        update(
+            EntitlementSnapshot(
+                isPro: isInBillingGracePeriod ? true : current.isPro,
+                hasPermanentLicense: current.hasPermanentLicense,
+                isInBillingGracePeriod: isInBillingGracePeriod,
+                trial: nextTrial
+            ),
+            label: "set billing grace period"
         )
     }
 
@@ -235,6 +258,7 @@ public actor SimulatedPaywallService: PaywallService {
             EntitlementSnapshot(
                 isPro: current.isPro,
                 hasPermanentLicense: current.hasPermanentLicense,
+                isInBillingGracePeriod: current.isInBillingGracePeriod,
                 trial: trial
             ),
             label: "set trial"
@@ -249,16 +273,19 @@ public actor SimulatedPaywallService: PaywallService {
     /// - Parameters:
     ///   - isPro: Whether an active pro subscription is granted.
     ///   - hasPermanentLicense: Whether a permanent license is granted.
+    ///   - isInBillingGracePeriod: Whether the subscription is in a billing grace period.
     ///   - trial: Free-trial status to apply.
     public func setEntitlement(
         isPro: Bool,
         hasPermanentLicense: Bool,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none
     ) {
         update(
             EntitlementSnapshot(
                 isPro: isPro,
                 hasPermanentLicense: hasPermanentLicense,
+                isInBillingGracePeriod: isInBillingGracePeriod,
                 trial: trial
             ),
             label: "set entitlement"
@@ -293,8 +320,9 @@ public actor SimulatedPaywallService: PaywallService {
             return current
         }
         return EntitlementSnapshot(
-            isPro: current.isPro,
+            isPro: false,
             hasPermanentLicense: current.hasPermanentLicense,
+            isInBillingGracePeriod: false,
             trial: .expired(endedAt: expiresAt),
             source: current.source
         )

@@ -99,28 +99,16 @@ The default `openURL` handler calls `UIApplication.shared.open` on UIKit and `NS
 
 ```swift
 public struct PaywallState: Sendable, Equatable {
-    public var isPro: Bool
-    public var hasPermanentLicense: Bool
-    public var trial: TrialStatus
-    public var isPresented: Bool
-    public var requestedReason: String?
-    public var isLoading: Bool
-    public var error: String?
-    public var isCustomerCenterPresented: Bool
-    public var isObservingCustomerInfo: Bool
+    public internal(set) var isPro: Bool
+    public internal(set) var hasPermanentLicense: Bool
+    public internal(set) var isInBillingGracePeriod: Bool
+    public internal(set) var trial: TrialStatus
+    public internal(set) var requestedReason: String?
+    public internal(set) var isLoading: Bool
+    public internal(set) var error: String?
+    public internal(set) var isCustomerCenterPresented: Bool
 
-    public init(
-        isPro: Bool = false,
-        hasPermanentLicense: Bool = false,
-        trial: TrialStatus = .none,
-        isPresented: Bool = false,
-        requestedReason: String? = nil,
-        isLoading: Bool = false,
-        error: String? = nil,
-        isCustomerCenterPresented: Bool = false,
-        isObservingCustomerInfo: Bool = false
-    )
-
+    public var isPresented: Bool { requestedReason != nil }
     public var isPaid: Bool { hasPermanentLicense || (isPro && !trial.isActive) }
     public var isGateSatisfied: Bool { isPaid || trial.isActive }
 }
@@ -128,14 +116,14 @@ public struct PaywallState: Sendable, Equatable {
 
 `isGateSatisfied` is the single read your feature code should consult before running gated work. It is `true` when the user holds a paid subscription, a permanent license, or an active free trial. `isPaid` is `true` only once the user has paid for access beyond any active free trial (for instance, excluding active StoreKit subscription introductory trials), so views can display trial-countdown banners.
 
-`SwiduxPaywall` also ships SwiftUI `.paywallSheet(store:state:action:content:)`, `.paywallSheet(store:action:content:)`, and `.paywallSheet(state:onAction:content:)` helpers wired to `PaywallStateObserver.isPresented` and `.dismiss`.
+`SwiduxPaywall` also ships SwiftUI `.paywallSheet(store:state:action:content:)` and `.paywallSheet(state:onAction:content:)` helpers wired to `PaywallStateObserver.isPresented` and `.dismiss`.
 
 ### `TrialStatus`
 
 Lifecycle state of a free trial, exposed on both `EntitlementSnapshot` and `PaywallState`:
 
 ```swift
-public enum TrialStatus: Sendable, Equatable, Codable {
+public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
     case none
     case active(startedAt: Date, expiresAt: Date)
     case expired(endedAt: Date)
@@ -145,9 +133,8 @@ public enum TrialStatus: Sendable, Equatable, Codable {
     public var isExpired: Bool
     public var startedAt: Date?
     public var expiresAt: Date?
-    public var daysRemaining: Int?
-    public func timeRemaining(from now: Date = Date()) -> TimeInterval?
-    public func daysRemaining(from now: Date = Date()) -> Int?
+    public func timeRemaining(from now: Date) -> TimeInterval?
+    public func daysRemaining(from now: Date) -> Int?
 }
 ```
 
@@ -209,16 +196,22 @@ public protocol PaywallService: Sendable {
     func customerInfo() async throws -> EntitlementSnapshot
     func customerInfoStream() -> AsyncStream<EntitlementSnapshot>
     func restorePurchases() async throws -> EntitlementSnapshot
+    @discardableResult func clearCache() -> Bool
 }
 ```
 
 ### `MockPaywallService`
 
-Test/preview conformer that returns a fixed snapshot. Its stream finishes immediately.
+Test/preview conformer that returns a fixed snapshot and yields it on its stream before finishing.
 
 ```swift
 public struct MockPaywallService: PaywallService {
-    public init(isPro: Bool = false, hasPermanentLicense: Bool = false)
+    public init(
+        isPro: Bool = false,
+        hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
+        trial: TrialStatus = .none
+    )
     public func customerInfo() async throws -> EntitlementSnapshot
     public func customerInfoStream() -> AsyncStream<EntitlementSnapshot>
     public func restorePurchases() async throws -> EntitlementSnapshot
@@ -227,7 +220,7 @@ public struct MockPaywallService: PaywallService {
 
 ### `SimulatedPaywallService`
 
-Stateful `actor` conformer for development and QA. Holds the current entitlement and multicasts changes through `customerInfoStream()`, so simulated grants survive a later `refreshCustomerInfo`/`restorePurchases` exactly as a real service would.
+Stateful `actor` conformer in `SwiduxDevPaywallUI` for development and QA. Holds the current entitlement and multicasts changes through `customerInfoStream()`, so simulated grants survive a later `refreshCustomerInfo`/`restorePurchases` exactly as a real service would.
 
 ```swift
 public actor SimulatedPaywallService: PaywallService {
@@ -248,8 +241,14 @@ public actor SimulatedPaywallService: PaywallService {
     public func setFree()
     public func setPro(_ isPro: Bool)
     public func setPermanentLicense(_ hasPermanentLicense: Bool)
+    public func setBillingGracePeriod(_ isInBillingGracePeriod: Bool)
     public func setTrial(_ trial: TrialStatus)
-    public func setEntitlement(isPro: Bool, hasPermanentLicense: Bool, trial: TrialStatus = .none)
+    public func setEntitlement(
+        isPro: Bool,
+        hasPermanentLicense: Bool,
+        isInBillingGracePeriod: Bool = false,
+        trial: TrialStatus = .none
+    )
     public func setRestoreShouldFail(_ shouldFail: Bool)
     public func setRefreshShouldFail(_ shouldFail: Bool)
     public func setArtificialDelay(_ delay: Duration)
@@ -355,7 +354,7 @@ Sets `isPresented = false` and clears `requestedReason`. Returns an effect that 
 
 ### `observeCustomerInfo`
 
-Returns a long-lived effect keyed by `PaywallPlugin.observeEffectID` that consumes `PaywallService.customerInfoStream()` and dispatches `.customerInfoUpdated` for every snapshot. Dispatch once on app launch (typically from a `.task` on the root view). Idempotent: `isObservingCustomerInfo` guards against double-subscription, so a re-dispatched `.task` (view identity change, scene reconnect) won't start a duplicate stream.
+Returns a long-lived effect keyed by `PaywallPlugin.observeEffectID` that consumes `PaywallService.customerInfoStream()` and dispatches `.customerInfoUpdated` for every snapshot. Dispatch once on app launch (typically from a `.task` on the root view). Idempotent: `PaywallPlugin` tracks the active stream internally and guards against double-subscription, so a re-dispatched `.task` (view identity change, scene reconnect) won't start a duplicate stream.
 
 ### `refreshCustomerInfo`
 

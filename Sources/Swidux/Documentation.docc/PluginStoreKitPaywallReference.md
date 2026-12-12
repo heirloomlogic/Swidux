@@ -62,7 +62,7 @@ Configuration presets and a `@resultBuilder` DSL (`StoreKitPaywallConfigurationB
 // Lifetime unlock + 14-day full-access trial + grandfathering
 let service = StoreKitPaywallService {
     Lifetime("com.example.pro.lifetime")
-    Trial.days(14).anchored(.appTransaction(fallbackStore: keychain))
+    Trial.days(14, anchor: .appTransaction(fallbackStore: keychain))
     Grandfather(iOSBuildBefore: "42", macOSVersionBefore: "2.0")
 }
 
@@ -71,8 +71,8 @@ let preset = StoreKitPaywallService(
     configuration: .subscriptions(
         ["com.example.pro.monthly", "com.example.pro.annual"],
         lifetimeProductIDs: ["com.example.pro.lifetime"],
-        trial: .weeks(2).anchored(.appTransaction(fallbackStore: keychain)),
-        grandfatherBeforeAppVersion: "2.0"
+        trial: .weeks(2, anchor: .appTransaction(fallbackStore: keychain)),
+        grandfather: Grandfather(originalAppVersionBefore: "2.0")
     )
 )
 ```
@@ -83,19 +83,19 @@ In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier
 
 - **`Subscription`** — `Subscription(_ first: String, _ rest: String...)` / `Subscription(_ productIDs:)` grants `isPro`.
 - **`Lifetime`** — `Lifetime(_ first: String, _ rest: String...)` / `Lifetime(_ productIDs:)` grants `hasPermanentLicense` and suppresses app-level trial banners.
-- **`Trial`** — Configures an app-level free trial window (`Trial.days(_:anchor:)`, `Trial.weeks(_:anchor:)`, `Trial.duration(_:anchor:)`, `.anchored(_:)`, `.clockSkewTolerance(_:)`). Non-positive counts clamp to `.zero`, day/week counts clamp to upper bounds (`36_500` days / `5_200` weeks), and active trials broadcast `.expired(endedAt:)` automatically if their deadline elapses while the app is running.
+- **`Trial`** — Configures an app-level free trial window (`Trial.days(_:anchor:)`, `Trial.weeks(_:anchor:)`, `Trial(duration:anchor:clockSkewTolerance:)`, `.anchored(_:)`, `.clockSkewTolerance(_:)`). Non-positive counts clamp to `.zero`, day/week counts clamp to upper bounds (`36_500` days / `5_200` weeks), and active trials broadcast `.expired(endedAt:)` automatically if their deadline elapses while the app is running.
 - **`TrialAnchor`**:
-  - `.appTransaction(fallbackStore:)` — Anchors the trial start to Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when running in `.production`, without triggering an unprompted `AppTransaction.refresh()` sign-in sheet. In Sandbox/Xcode/TestFlight or when unavailable, uses `fallbackStore` (strongly prefer ``KeychainKeyValueStore``) if provided, or fails closed to `.none` when `nil`.
-  - `.keyValueStore(_:)` — Anchors on first evaluation in the supplied store (strongly prefer ``KeychainKeyValueStore``). Useful when rolling a trial out to existing free installs whose `AppTransaction.originalPurchaseDate` predates the paywall.
-- **`Grandfather`** — `Grandfather(beforeAppVersion:)` or `Grandfather(iOSBuildBefore:macOSVersionBefore:)` grants `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. (On iOS, StoreKit's `originalAppVersion` is the build number `CFBundleVersion`; on macOS, it is `CFBundleShortVersionString`.)
+  - `.appTransaction(fallbackStore:)` — Anchors the trial start to Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when running in `.production`, without triggering an unprompted `AppTransaction.refresh()` sign-in sheet. In Sandbox/Xcode/TestFlight or when unavailable, uses `fallbackStore` (a ``SecureKeyValueStore`` such as ``KeychainKeyValueStore``).
+  - `.keyValueStore(_:)` — Anchors on first evaluation in the supplied ``SecureKeyValueStore`` (``KeychainKeyValueStore`` in production). Useful when rolling a trial out to existing free installs whose `AppTransaction.originalPurchaseDate` predates the paywall.
+- **`Grandfather`** — `Grandfather(originalAppVersionBefore:)` or `Grandfather(iOSBuildBefore:macOSVersionBefore:)` grants `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. (On iOS, StoreKit's `originalAppVersion` is the build number `CFBundleVersion`; on macOS, it is `CFBundleShortVersionString`.)
 
 ### Clock-rollback protection
 
-Along with `KVKey.storeKitTrialStartDate`, `StoreKitPaywallService` tracks the latest observed wall-clock timestamp in memory and in `KVKey.storeKitTrialLastSeenDate` when a `KeyValueStore` is supplied. Rewinding the device clock further than `clockSkewTolerance` (default 60 seconds) past either the trial start date or the high-water mark expires the trial immediately instead of extending free access.
+`StoreKitPaywallService` persists internal trial start and high-water timestamps in the configured ``SecureKeyValueStore``. Rewinding the device clock further than `clockSkewTolerance` (default 60 seconds) past either the trial start date or the high-water mark expires the trial immediately instead of extending free access.
 
 ### `StoreKitProduct`, `StoreKitPurchaseResult`, `StoreKitPaywallError`
 
-- **`StoreKitProduct`** — Includes `id`, `displayName`, `description`, `displayPrice`, `price`, `currencyCode`, `kind` (`.lifetime` or `.subscription`), `subscriptionPeriod` (`SubscriptionPeriod` with `unit` and `value`), and `introductoryOffer` (`IntroductoryOffer` with `paymentMode`, `displayPrice`, `price`, `period`, `periodCount`).
+- **`StoreKitProduct`** — Includes `id`, `displayName`, `description`, `displayPrice`, `price`, `currencyCode`, `kind` (`.lifetime` or `.subscription`), `subscriptionPeriod` (`SubscriptionPeriod` with `unit` and `value`), `introductoryOffer` (`IntroductoryOffer` with `paymentMode`, `displayPrice`, `price`, `period`, `periodCount`), and `isEligibleForIntroductoryOffer`.
 - **`StoreKitPurchaseResult`** — `.purchased(EntitlementSnapshot)`, `.pending`, `.userCancelled`.
 - **`StoreKitPaywallError`** — `.unconfiguredProduct(String)`, `.productNotFound(String)`, `.unverifiedTransaction(productID:reason:)`, `.unknownPurchaseResult`.
 

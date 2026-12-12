@@ -6,7 +6,9 @@
 import Foundation
 import Swidux
 
-#if canImport(UIKit)
+#if os(watchOS)
+import WatchKit
+#elseif canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
 import AppKit
@@ -14,7 +16,7 @@ import AppKit
 
 /// A Swidux plugin that manages paywall state and entitlement checking.
 @MainActor
-public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
+public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.
@@ -24,7 +26,7 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// allowing host code to stop live entitlement observation via `store.cancel(id:)`.
     public static var observeEffectID: ObserveCustomerInfoID { ObserveCustomerInfoID() }
 
-    let stateKeyPath: WritableKeyPath<RootState, PaywallState>
+    private let stateKeyPath: WritableKeyPath<RootState, PaywallState>
     private let toRootAction: @Sendable (PaywallAction) -> RootAction
     private let extractAction: @Sendable (RootAction) -> PaywallAction?
     private let service: any PaywallService
@@ -38,9 +40,17 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
         extractAction: @escaping @Sendable (RootAction) -> PaywallAction?,
         service: any PaywallService,
         openURL: @escaping @Sendable (URL) async -> Void = { url in
-            #if canImport(UIKit)
+            #if os(watchOS)
+            await MainActor.run { WKExtension.shared().openSystemURL(url) }
+            #elseif canImport(UIKit)
             await Task { @MainActor in
-                _ = await UIApplication.shared.open(url)
+                let selector = NSSelectorFromString("sharedApplication")
+                guard
+                    UIApplication.responds(to: selector),
+                    let application = UIApplication.perform(selector)?.takeUnretainedValue()
+                        as? UIApplication
+                else { return }
+                _ = await application.open(url)
             }.value
             #elseif canImport(AppKit)
             await MainActor.run { _ = NSWorkspace.shared.open(url) }
@@ -52,6 +62,14 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
         self.extractAction = extractAction
         self.service = service
         self.openURL = openURL
+    }
+
+    /// Whether a live customer-info observation stream is currently running.
+    package var isObservingCustomerInfo: Bool { requests.isObservingStream }
+
+    /// Cancels internal in-flight bookkeeping when the store tears down.
+    public func cancel() {
+        requests.reset()
     }
 
     /// Routes paywall actions and returns effects for async work.
@@ -68,18 +86,15 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     ) -> Effect<PaywallAction>? {
         switch action {
         case .request(let reason):
-            state.isPresented = true
             state.requestedReason = reason
 
         case .dismiss:
-            state.isPresented = false
             state.requestedReason = nil
             return .send(.refreshCustomerInfo)
 
         case .observeCustomerInfo:
             // A second dispatch must not create another live subscription.
-            guard !state.isObservingCustomerInfo else { return nil }
-            state.isObservingCustomerInfo = true
+            guard !requests.isObservingStream else { return nil }
             let service = self.service
             let requests = self.requests
             let streamID = requests.beginStream()
@@ -93,12 +108,8 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
                     }
                     if Task.isCancelled { break }
                 }
-                // A finished stream is not an entitlement update, so nothing
-                // else would clear the guard — and the guard is what refuses
-                // the next `.observeCustomerInfo`. Left latched, a service that
-                // ends its stream (on teardown, or a base that finishes
-                // immediately) leaves the app with no live entitlement updates
-                // and no way to ask for them again.
+                // A finished stream is not an entitlement update, so clear
+                // stream tracking once it terminates normally.
                 await MainActor.run {
                     guard !Task.isCancelled, requests.endStream(streamID) else { return }
                     send(.customerInfoStreamEnded)
@@ -106,7 +117,6 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
             }
 
         case .customerInfoStreamEnded:
-            state.isObservingCustomerInfo = false
             requests.clearStream()
 
         case .refreshCustomerInfo:
@@ -122,6 +132,7 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
                 guard !requests.hasResolved else { return nil }
                 state.isPro = snapshot.isPro
                 state.hasPermanentLicense = snapshot.hasPermanentLicense
+                state.isInBillingGracePeriod = snapshot.isInBillingGracePeriod
                 state.trial = snapshot.trial
                 return nil
             }
@@ -131,6 +142,7 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
             requests.acceptResult()
             state.isPro = snapshot.isPro
             state.hasPermanentLicense = snapshot.hasPermanentLicense
+            state.isInBillingGracePeriod = snapshot.isInBillingGracePeriod
             state.trial = snapshot.trial
             state.isLoading = requests.isLoading
             state.error = nil
@@ -159,6 +171,15 @@ public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
             let openURL = self.openURL
             return Effect { _ in
                 await openURL(URL(static: "itms-apps://apps.apple.com/account/subscriptions"))
+            }
+
+        case .reset:
+            let wasObserving = requests.isObservingStream
+            state = PaywallState()
+            requests.reset()
+            _ = service.clearCache()
+            if wasObserving {
+                return .cancel(id: ObserveCustomerInfoID())
             }
         }
         return nil
@@ -264,6 +285,9 @@ private final class PaywallRequestGeneration {
     /// newer result has landed behind.
     var isLoading: Bool { currentRead != nil || restores.values.contains { $0.holdsSpinner } }
 
+    /// Whether a live customer-info observation stream is currently active.
+    var isObservingStream: Bool { activeStreamID != nil }
+
     func beginStream() -> UUID {
         let id = UUID()
         activeStreamID = id
@@ -283,6 +307,13 @@ private final class PaywallRequestGeneration {
 
     func clearStream() {
         activeStreamID = nil
+    }
+
+    func reset() {
+        currentRead = nil
+        restores.removeAll()
+        activeStreamID = nil
+        hasResolved = false
     }
 
     func beginRead() -> UUID {

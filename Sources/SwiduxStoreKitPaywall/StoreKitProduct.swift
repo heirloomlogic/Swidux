@@ -8,19 +8,19 @@ import SwiduxPaywall
 
 /// Lightweight, `Sendable` product metadata fetched from StoreKit for custom
 /// app paywall UIs.
-public struct StoreKitProduct: Sendable, Equatable, Identifiable {
+public struct StoreKitProduct: Sendable, Equatable, Hashable, Identifiable {
     /// Classification derived from ``StoreKitPaywallConfiguration``.
-    public enum Kind: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable, Hashable {
         /// A non-consumable product granting `hasPermanentLicense`.
         case lifetime
         /// An auto-renewable or non-renewing subscription granting `isPro`.
         case subscription
     }
 
-    /// Billing period of a subscription product.
-    public struct SubscriptionPeriod: Sendable, Equatable {
+    /// Calendar unit of a subscription period.
+    public struct SubscriptionPeriod: Sendable, Equatable, Hashable {
         /// Calendar unit of a subscription period.
-        public enum Unit: Sendable, Equatable {
+        public enum Unit: Sendable, Equatable, Hashable {
             /// Day unit.
             case day
             /// Week unit.
@@ -111,6 +111,8 @@ public struct StoreKitProduct: Sendable, Equatable, Identifiable {
     public let subscriptionPeriod: SubscriptionPeriod?
     /// Introductory offer attached to a subscription product, or `nil`.
     public let introductoryOffer: IntroductoryOffer?
+    /// `true` when the user is currently eligible for `introductoryOffer`.
+    public let isEligibleForIntroductoryOffer: Bool
 
     /// Creates a product metadata value.
     ///
@@ -120,37 +122,38 @@ public struct StoreKitProduct: Sendable, Equatable, Identifiable {
     ///   - description: Localized product description.
     ///   - displayPrice: Locale-formatted price string.
     ///   - price: Numeric price in storefront currency.
-    ///   - currencyCode: ISO 4217 currency code of the storefront price, or `nil`.
     ///   - kind: Entitlement kind granted by the product.
+    ///   - currencyCode: ISO 4217 currency code of the storefront price, or `nil`.
     ///   - subscriptionPeriod: Billing period for subscriptions, or `nil`.
     ///   - introductoryOffer: Introductory subscription offer, or `nil`.
+    ///   - isEligibleForIntroductoryOffer: Whether the user is eligible for the introductory offer.
     public init(
         id: String,
         displayName: String,
         description: String,
         displayPrice: String,
         price: Decimal,
-        currencyCode: String? = nil,
         kind: Kind,
+        currencyCode: String? = nil,
         subscriptionPeriod: SubscriptionPeriod? = nil,
-        introductoryOffer: IntroductoryOffer? = nil
+        introductoryOffer: IntroductoryOffer? = nil,
+        isEligibleForIntroductoryOffer: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
         self.description = description
         self.displayPrice = displayPrice
         self.price = price
-        self.currencyCode = currencyCode
         self.kind = kind
+        self.currencyCode = currencyCode
         self.subscriptionPeriod = subscriptionPeriod
         self.introductoryOffer = introductoryOffer
+        self.isEligibleForIntroductoryOffer = isEligibleForIntroductoryOffer
     }
 }
 
-extension StoreKitProduct.SubscriptionPeriod: Hashable {}
-
 /// Outcome returned by `StoreKitPaywallService.purchase(_:)`.
-public enum StoreKitPurchaseResult: Sendable, Equatable {
+public enum StoreKitPurchaseResult: Sendable, Equatable, Hashable {
     /// Purchase succeeded, its JWS signature verified, the transaction was
     /// finished, and the resulting entitlement snapshot was broadcast to
     /// `customerInfoStream()`.
@@ -163,7 +166,7 @@ public enum StoreKitPurchaseResult: Sendable, Equatable {
 }
 
 /// Errors thrown by ``StoreKitPaywallService`` beyond native StoreKit errors.
-public enum StoreKitPaywallError: LocalizedError, Sendable, Equatable {
+public enum StoreKitPaywallError: LocalizedError, Sendable, Equatable, Hashable {
     /// Attempted to fetch or purchase a product identifier that is not present
     /// in ``StoreKitPaywallConfiguration``.
     case unconfiguredProduct(String)

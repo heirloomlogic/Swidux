@@ -1286,7 +1286,7 @@ private final class CountingKeyValueStore: KeyValueStore {
     private let writes = Mutex(0)
     var writeCount: Int { writes.withLock { $0 } }
 
-    func value<Value>(_ key: KVKey<Value>) -> Value? { backing.value(key) }
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
 
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
@@ -1304,7 +1304,7 @@ private final class SlowFirstFeatureFlagsStore: KeyValueStore {
     private let backing = InMemoryKeyValueStore()
     private let writes = Mutex(0)
 
-    func value<Value>(_ key: KVKey<Value>) -> Value? { backing.value(key) }
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
 
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {

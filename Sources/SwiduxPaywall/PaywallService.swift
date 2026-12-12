@@ -19,6 +19,17 @@ public protocol PaywallService: Sendable {
     func customerInfo() async throws -> EntitlementSnapshot
     func customerInfoStream() -> AsyncStream<EntitlementSnapshot>
     func restorePurchases() async throws -> EntitlementSnapshot
+    /// Clears any cached entitlement state held by the service (for example on
+    /// sign-out or reset). Defaults to a no-op returning `true`.
+    @discardableResult
+    func clearCache() -> Bool
+}
+
+extension PaywallService {
+    /// Clears any cached entitlement state held by the service. Defaults to a
+    /// no-op returning `true`.
+    @discardableResult
+    public func clearCache() -> Bool { true }
 }
 
 /// Test/preview service that returns configurable entitlement snapshots.
@@ -30,11 +41,18 @@ public struct MockPaywallService: PaywallService {
     /// - Parameters:
     ///   - isPro: Whether the mock user holds an active pro subscription.
     ///   - hasPermanentLicense: Whether the mock user owns a permanent license.
+    ///   - isInBillingGracePeriod: Whether the mock subscription is in a billing grace period.
     ///   - trial: Free-trial status returned in every snapshot.
-    public init(isPro: Bool = false, hasPermanentLicense: Bool = false, trial: TrialStatus = .none) {
+    public init(
+        isPro: Bool = false,
+        hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
+        trial: TrialStatus = .none
+    ) {
         self.snapshot = EntitlementSnapshot(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
+            isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial
         )
     }
@@ -42,9 +60,14 @@ public struct MockPaywallService: PaywallService {
     /// Fetches the current entitlement status.
     public func customerInfo() async throws -> EntitlementSnapshot { snapshot }
 
-    /// Long-lived stream of entitlement status updates.
+    /// Long-lived stream of entitlement status updates. Yields `snapshot`
+    /// once before finishing.
     public func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
-        AsyncStream { $0.finish() }
+        let snapshot = self.snapshot
+        return AsyncStream { continuation in
+            continuation.yield(snapshot)
+            continuation.finish()
+        }
     }
 
     /// Restores previously completed purchases.

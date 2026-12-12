@@ -510,17 +510,17 @@ struct PaywallOrderingTests {
         defer { store.cancelEffects() }
 
         store.send(.paywall(.observeCustomerInfo))
-        #expect(store.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
         let stream1 = await service.nextStream()
         stream1.yield(EntitlementSnapshot(isPro: true))
         try await pollUntil { store.paywall.isPro }
 
         // Cancel and immediately re-observe before the old stream task exits.
         store.cancelEffects()
-        #expect(!store.paywall.isObservingCustomerInfo)
+        #expect(!plugin.isObservingCustomerInfo)
 
         store.send(.paywall(.observeCustomerInfo))
-        #expect(store.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
         let stream2 = await service.nextStream()
 
         // Start a restore while stream 2 is active so we can verify stream 1 cannot outrank it.
@@ -532,7 +532,7 @@ struct PaywallOrderingTests {
         stream1.finish()
         try await Task.sleep(for: .milliseconds(30))
 
-        #expect(store.paywall.isObservingCustomerInfo, "old stream exit must not clear new observation guard")
+        #expect(plugin.isObservingCustomerInfo, "old stream exit must not clear new observation guard")
         #expect(store.paywall.isPro, "old stream update must not overwrite state")
 
         // Restore completes with permanent license — old stream must not have outranked it.
@@ -543,10 +543,10 @@ struct PaywallOrderingTests {
         // New stream continues delivering updates and clears observation when it finishes.
         stream2.yield(EntitlementSnapshot(isPro: false, hasPermanentLicense: true))
         try await pollUntil { !store.paywall.isPro }
-        #expect(store.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
 
         stream2.finish()
-        try await pollUntil { !store.paywall.isObservingCustomerInfo }
+        try await pollUntil { !plugin.isObservingCustomerInfo }
     }
 
     @Test("immediate cancelEffects after observeCustomerInfo prevents buffered snapshots from sticking")
@@ -569,16 +569,16 @@ struct PaywallOrderingTests {
 
         store.send(.paywall(.observeCustomerInfo))
         store.cancelEffects()
-        #expect(!store.paywall.isObservingCustomerInfo)
+        #expect(!plugin.isObservingCustomerInfo)
 
         store.send(.paywall(.observeCustomerInfo))
-        #expect(store.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
         let stream = await service.nextStream()
         stream.yield(EntitlementSnapshot(isPro: true))
         try await pollUntil { store.paywall.isPro }
-        #expect(store.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
         stream.finish()
-        try await pollUntil { !store.paywall.isObservingCustomerInfo }
+        try await pollUntil { !plugin.isObservingCustomerInfo }
     }
 }
 

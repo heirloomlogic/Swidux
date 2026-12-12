@@ -44,7 +44,7 @@ let package = Package(
         .target(name: "SwiduxParentalGate", dependencies: ["Swidux"]),
         .target(name: "SwiduxPaywall", dependencies: ["Swidux"]),
         .target(name: "SwiduxStoreKitPaywall", dependencies: ["Swidux", "SwiduxPaywall"]),
-        .target(name: "SwiduxDevPaywallUI", dependencies: ["SwiduxPaywall"]),
+        .target(name: "SwiduxDevPaywallUI", dependencies: ["Swidux", "SwiduxPaywall"]),
         .testTarget(name: "SwiduxTests", dependencies: ["Swidux"]),
         .testTarget(
             name: "SwiduxMacroAccessTests",
@@ -68,7 +68,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiduxDevPaywallUITests",
-            dependencies: ["SwiduxPaywall", "SwiduxDevPaywallUI"]
+            dependencies: ["Swidux", "SwiduxPaywall", "SwiduxDevPaywallUI"]
         ),
     ]
 )

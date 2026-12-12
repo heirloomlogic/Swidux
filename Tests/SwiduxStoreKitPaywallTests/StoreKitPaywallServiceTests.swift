@@ -12,6 +12,10 @@ import Testing
 
 @testable import SwiduxStoreKitPaywall
 
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
+
 @Suite("StoreKitPaywallService")
 struct StoreKitPaywallServiceTests {
     // MARK: - Lifetime & Trial lifecycle (Gibbous / Kitaka flow)
@@ -20,6 +24,7 @@ struct StoreKitPaywallServiceTests {
     func trialToExpiredToLifetimeFlow() async throws {
         let installDate = Date(timeIntervalSince1970: 1_700_000_000)
         let clock = Mutex(installDate.addingTimeInterval(3 * 86_400))  // Day 3 of 14
+        let kvStore = InMemoryKeyValueStore()
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: installDate,
@@ -29,7 +34,7 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.gibbous.lifetime",
-                trial: .days(14)
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
             ),
             backend: backend,
             now: { clock.withLock { $0 } }
@@ -86,6 +91,7 @@ struct StoreKitPaywallServiceTests {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let clock = Mutex(start)
         let gate = SleepGate()
+        let kvStore = InMemoryKeyValueStore()
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: start,
@@ -95,7 +101,7 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.kitaka.lifetime",
-                trial: .days(14)
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
             ),
             backend: backend,
             now: { clock.withLock { $0 } },
@@ -121,6 +127,7 @@ struct StoreKitPaywallServiceTests {
     func trialClockRollbackProtection() async throws {
         let installDate = Date(timeIntervalSince1970: 1_700_000_000)
         let clock = Mutex(installDate.addingTimeInterval(-30))  // Within default 60s skew
+        let kvStore = InMemoryKeyValueStore()
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: installDate,
@@ -128,7 +135,10 @@ struct StoreKitPaywallServiceTests {
             )
         )
         let service = StoreKitPaywallService(
-            configuration: .lifetime(productID: "com.example.life", trial: .days(14)),
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
+            ),
             backend: backend,
             now: { clock.withLock { $0 } }
         )
@@ -145,11 +155,16 @@ struct StoreKitPaywallServiceTests {
 
     // MARK: - Trial anchoring modes
 
-    @Test("AppTransaction unavailable without fallbackStore fails closed to .none")
+    @Test("AppTransaction unavailable with unreadable fallbackStore fails closed to .none")
     func appTransactionUnavailableFailsClosed() async throws {
+        let store = InMemoryKeyValueStore()
+        store.setUnreadable(true, for: .storeKitTrialStartDate)
         let backend = FakeStoreKitBackend(appTransaction: nil)
         let service = StoreKitPaywallService(
-            configuration: .lifetime(productID: "com.example.life", trial: .days(14)),
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .appTransaction(fallbackStore: store))
+            ),
             backend: backend
         )
 
@@ -168,7 +183,7 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                trial: .days(14).anchored(.appTransaction(fallbackStore: kvStore))
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
             ),
             backend: backend,
             now: { clock.withLock { $0 } }
@@ -197,14 +212,14 @@ struct StoreKitPaywallServiceTests {
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: StoreKitPaywallService.sandboxPlaceholderPurchaseDate,
                 originalAppVersion: "1.0",
-                isSandbox: true
+                environment: .sandbox
             )
         )
 
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.gibbous.observatory",
-                trial: .days(14).anchored(.appTransaction(fallbackStore: kvStore))
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
             ),
             backend: backend,
             now: { now }
@@ -228,13 +243,13 @@ struct StoreKitPaywallServiceTests {
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: StoreKitPaywallService.sandboxPlaceholderPurchaseDate,
                 originalAppVersion: "1.0",
-                isSandbox: true
+                environment: .sandbox
             )
         )
         let sandboxService = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.gibbous.observatory",
-                trial: .days(14).anchored(.appTransaction(fallbackStore: kvStore))
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
             ),
             backend: sandboxBackend,
             now: { now }
@@ -252,13 +267,13 @@ struct StoreKitPaywallServiceTests {
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: prodInstall,
                 originalAppVersion: "1.0",
-                isSandbox: false
+                environment: .production
             )
         )
         let prodService = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.gibbous.observatory",
-                trial: .days(14).anchored(.appTransaction(fallbackStore: prodStore))
+                trial: .days(14, anchor: .appTransaction(fallbackStore: prodStore))
             ),
             backend: prodBackend,
             now: { now }
@@ -286,7 +301,7 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                trial: .days(7).anchored(.keyValueStore(kvStore))
+                trial: .days(7, anchor: .keyValueStore(kvStore))
             ),
             backend: backend,
             now: { now }
@@ -395,6 +410,7 @@ struct StoreKitPaywallServiceTests {
     @Test("Grandfather grants permanent license and suppresses trial for earlier app versions")
     func grandfatheringGrantsPermanentLicense() async throws {
         let installDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let kvStore = InMemoryKeyValueStore()
         let backend = FakeStoreKitBackend(
             appTransaction: StoreKitAppTransactionInfo(
                 originalPurchaseDate: installDate,
@@ -404,8 +420,8 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                trial: .days(14),
-                grandfatherBeforeAppVersion: "1.10"
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore)),
+                grandfather: Grandfather(originalAppVersionBefore: "1.10")
             ),
             backend: backend,
             now: { installDate }
@@ -429,7 +445,7 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                grandfatherBeforeAppVersion: "2.0"
+                grandfather: Grandfather(originalAppVersionBefore: "2.0")
             ),
             backend: backend,
             now: { installDate }
@@ -668,7 +684,7 @@ struct StoreKitPaywallServiceTests {
         let storeKit = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.heirloomlogic.gibbous.lifetime",
-                trial: .days(14)
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
             ),
             backend: backend,
             now: { clock.withLock { $0 } }
@@ -740,7 +756,7 @@ struct StoreKitPaywallServiceTests {
             let service = StoreKitPaywallService(
                 configuration: .lifetime(
                     productID: "com.example.life",
-                    grandfatherBeforeAppVersion: "2.0"
+                    grandfather: Grandfather(originalAppVersionBefore: "2.0")
                 ),
                 backend: backend
             )
@@ -759,7 +775,7 @@ struct StoreKitPaywallServiceTests {
         let prodService = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                grandfatherBeforeAppVersion: "2.0"
+                grandfather: Grandfather(originalAppVersionBefore: "2.0")
             ),
             backend: prodBackend
         )
@@ -768,7 +784,7 @@ struct StoreKitPaywallServiceTests {
         #expect(prodSnapshot.isPaid == true)
     }
 
-    @Test("billing grace period grants isPro even before Transaction.currentEntitlements includes renewal")
+    @Test("billing grace period grants isPro and sets isInBillingGracePeriod before renewal")
     func billingGracePeriodGrantsPro() async throws {
         let backend = FakeStoreKitBackend(gracePeriodProductIDs: ["com.example.monthly"])
         let service = StoreKitPaywallService(
@@ -778,11 +794,12 @@ struct StoreKitPaywallServiceTests {
 
         let snapshot = try await service.customerInfo()
         #expect(snapshot.isPro == true)
+        #expect(snapshot.isInBillingGracePeriod == true)
         #expect(snapshot.isPaid == true)
         #expect(snapshot.isGateSatisfied == true)
     }
 
-    @Test("products and product(for:) forward currencyCode and introductoryOffer")
+    @Test("products and product(for:) forward currencyCode, introductoryOffer, and eligibility")
     func productForwardsCurrencyAndIntroductoryOffer() async throws {
         let offer = StoreKitProduct.IntroductoryOffer(
             paymentMode: .freeTrial,
@@ -799,7 +816,8 @@ struct StoreKitPaywallServiceTests {
             price: Decimal(string: "29.99")!,
             currencyCode: "USD",
             subscriptionPeriod: .init(unit: .year, value: 1),
-            introductoryOffer: offer
+            introductoryOffer: offer,
+            isEligibleForIntroductoryOffer: true
         )
         let backend = FakeStoreKitBackend(products: [metadata])
         let service = StoreKitPaywallService(
@@ -811,10 +829,12 @@ struct StoreKitPaywallServiceTests {
         #expect(listed.count == 1)
         #expect(listed.first?.currencyCode == "USD")
         #expect(listed.first?.introductoryOffer == offer)
+        #expect(listed.first?.isEligibleForIntroductoryOffer == true)
 
         let single = try await service.product(for: "com.example.annual")
         #expect(single.currencyCode == "USD")
         #expect(single.introductoryOffer == offer)
+        #expect(single.isEligibleForIntroductoryOffer == true)
     }
 
     @Test("startListening keeps Transaction.updates active across subscriber disconnects")
@@ -863,7 +883,7 @@ struct StoreKitPaywallServiceTests {
         let service = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                trial: .days(14).anchored(.keyValueStore(lockable))
+                trial: .days(14, anchor: .keyValueStore(lockable))
             ),
             backend: backend,
             now: { clock.withLock { $0 } }
@@ -891,7 +911,7 @@ struct StoreKitPaywallServiceTests {
         let service1 = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                trial: .days(14).anchored(.keyValueStore(store))
+                trial: .days(14, anchor: .keyValueStore(store))
             ),
             backend: FakeStoreKitBackend(appTransaction: nil),
             now: { clock.withLock { $0 } }
@@ -905,7 +925,7 @@ struct StoreKitPaywallServiceTests {
         let service2 = StoreKitPaywallService(
             configuration: .lifetime(
                 productID: "com.example.life",
-                trial: .days(14).anchored(.keyValueStore(store))
+                trial: .days(14, anchor: .keyValueStore(store))
             ),
             backend: FakeStoreKitBackend(appTransaction: nil),
             now: { clock.withLock { $0 } }
@@ -964,9 +984,13 @@ struct StoreKitPaywallServiceTests {
         let clock = Mutex(start.addingTimeInterval(86_400))
         let sleepStarts = Mutex(0)
         let gate = SleepGate()
+        let kvStore = InMemoryKeyValueStore()
 
         let service = StoreKitPaywallService(
-            configuration: .lifetime(productID: "com.example.life", trial: .days(14)),
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
+            ),
             backend: FakeStoreKitBackend(
                 appTransaction: StoreKitAppTransactionInfo(
                     originalPurchaseDate: start,
@@ -1000,6 +1024,43 @@ struct StoreKitPaywallServiceTests {
             Lifetime("com.example.life")
         }
         _ = Color.clear.storeKitPaywallService(service)
+    }
+
+    @Test("StoreKitPaywallService.mock returns configured snapshot and products")
+    func mockFactoryReturnsConfiguredSnapshotAndProducts() async throws {
+        let product = StoreKitProduct(
+            id: "com.example.pro.monthly",
+            displayName: "Monthly Pro",
+            description: "All features",
+            displayPrice: "$4.99",
+            price: Decimal(string: "4.99")!,
+            kind: .subscription,
+            currencyCode: "USD",
+            subscriptionPeriod: .init(unit: .month, value: 1),
+            isEligibleForIntroductoryOffer: true
+        )
+        let mock = StoreKitPaywallService.mock(
+            configuration: .subscriptions(["com.example.pro.monthly"]),
+            products: [product],
+            isInBillingGracePeriod: true
+        )
+
+        let info = try await mock.customerInfo()
+        #expect(info.isPro == true)
+        #expect(info.isInBillingGracePeriod == true)
+
+        let catalog = try await mock.products()
+        #expect(catalog == [product])
+        let fetched = try await mock.product(for: product.id)
+        #expect(fetched == product)
+
+        var stream = mock.customerInfoStream().makeAsyncIterator()
+        #expect(await stream.next() == info)
+
+        #if !os(visionOS)
+        let purchaseResult = try await mock.purchase(product)
+        #expect(purchaseResult == .purchased(info))
+        #endif
     }
 }
 
@@ -1075,9 +1136,20 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         catalog.filter { ids.contains($0.id) }
     }
 
+    #if !os(visionOS)
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome {
         nextPurchaseOutcome
     }
+    #endif
+
+    #if canImport(UIKit) && !os(watchOS)
+    func purchase(
+        productID: String,
+        confirmIn scene: UIWindowScene
+    ) async throws -> StoreKitBackendPurchaseOutcome {
+        nextPurchaseOutcome
+    }
+    #endif
 
     func sync() async throws {
         syncCount += 1
@@ -1135,7 +1207,7 @@ private final class FinishTracker: Sendable {
     func record(_ id: UInt64) { ids.withLock { $0.append(id) } }
 }
 
-private final class LockableStore: KeyValueStore, TrialDateLookupStore {
+private final class LockableStore: SecureKeyValueStore {
     private let backing = InMemoryKeyValueStore()
     private let locked = Mutex(false)
 
@@ -1144,14 +1216,8 @@ private final class LockableStore: KeyValueStore, TrialDateLookupStore {
         set { locked.withLock { $0 = newValue } }
     }
 
-    func lookupTrialDate(_ key: KVKey<Date>) -> TrialDateLookupResult {
-        if isLocked { return .unreadable }
-        if let date = backing.value(key) { return .found(date) }
-        return .missing
-    }
-
-    func value<Value>(_ key: KVKey<Value>) -> Value? {
-        isLocked ? nil : backing.value(key)
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        isLocked ? .unreadable : backing.lookup(key)
     }
 
     @discardableResult

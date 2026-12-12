@@ -6,6 +6,10 @@
 import Foundation
 import StoreKit
 
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
+
 /// Normalized transaction payload bridging `StoreKit.Transaction` to a
 /// unit-testable boundary.
 struct StoreKitTransactionRecord: Sendable {
@@ -68,17 +72,7 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
     init(
         originalPurchaseDate: Date,
         originalAppVersion: String,
-        isSandbox: Bool = false
-    ) {
-        self.originalPurchaseDate = originalPurchaseDate
-        self.originalAppVersion = originalAppVersion
-        self.environment = isSandbox ? .sandbox : .production
-    }
-
-    init(
-        originalPurchaseDate: Date,
-        originalAppVersion: String,
-        environment: StoreKitAppEnvironment
+        environment: StoreKitAppEnvironment = .production
     ) {
         self.originalPurchaseDate = originalPurchaseDate
         self.originalAppVersion = originalAppVersion
@@ -97,6 +91,7 @@ struct StoreKitProductMetadata: Sendable, Equatable {
     let currencyCode: String?
     let subscriptionPeriod: StoreKitProduct.SubscriptionPeriod?
     let introductoryOffer: StoreKitProduct.IntroductoryOffer?
+    let isEligibleForIntroductoryOffer: Bool
 
     init(
         id: String,
@@ -106,7 +101,8 @@ struct StoreKitProductMetadata: Sendable, Equatable {
         price: Decimal,
         currencyCode: String? = nil,
         subscriptionPeriod: StoreKitProduct.SubscriptionPeriod? = nil,
-        introductoryOffer: StoreKitProduct.IntroductoryOffer? = nil
+        introductoryOffer: StoreKitProduct.IntroductoryOffer? = nil,
+        isEligibleForIntroductoryOffer: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -116,6 +112,7 @@ struct StoreKitProductMetadata: Sendable, Equatable {
         self.currencyCode = currencyCode
         self.subscriptionPeriod = subscriptionPeriod
         self.introductoryOffer = introductoryOffer
+        self.isEligibleForIntroductoryOffer = isEligibleForIntroductoryOffer
     }
 }
 
@@ -135,14 +132,16 @@ protocol StoreKitBackend: Sendable {
     func appTransaction() async -> StoreKitAppTransactionInfo?
     func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata]
+    #if !os(visionOS)
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome
+    #endif
+    #if canImport(UIKit) && !os(watchOS)
+    func purchase(
+        productID: String,
+        confirmIn scene: UIWindowScene
+    ) async throws -> StoreKitBackendPurchaseOutcome
+    #endif
     func sync() async throws
-}
-
-extension StoreKitBackend {
-    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool {
-        false
-    }
 }
 
 /// Production StoreKit 2 backend speaking directly to Apple's `StoreKit` APIs.
@@ -215,41 +214,75 @@ actor LiveStoreKitBackend: StoreKitBackend {
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata] {
         guard !ids.isEmpty else { return [] }
         let storeProducts = try await resolvedProducts(for: ids)
-        return storeProducts.map { product in
+        var results: [StoreKitProductMetadata] = []
+        results.reserveCapacity(storeProducts.count)
+        for product in storeProducts {
             let rawCode = product.priceFormatStyle.currencyCode
             let currencyCode = rawCode.isEmpty ? nil : rawCode
-            return StoreKitProductMetadata(
-                id: product.id,
-                displayName: product.displayName,
-                description: product.description,
-                displayPrice: product.displayPrice,
-                price: product.price,
-                currencyCode: currencyCode,
-                subscriptionPeriod: product.subscription.map {
-                    Self.period(from: $0.subscriptionPeriod)
-                },
-                introductoryOffer: product.subscription?.introductoryOffer.map {
-                    Self.introductoryOffer(from: $0)
+            let isEligible =
+                if let subscription = product.subscription {
+                    await subscription.isEligibleForIntroOffer
+                } else {
+                    false
                 }
+            results.append(
+                StoreKitProductMetadata(
+                    id: product.id,
+                    displayName: product.displayName,
+                    description: product.description,
+                    displayPrice: product.displayPrice,
+                    price: product.price,
+                    currencyCode: currencyCode,
+                    subscriptionPeriod: product.subscription.map {
+                        Self.period(from: $0.subscriptionPeriod)
+                    },
+                    introductoryOffer: product.subscription?.introductoryOffer.map {
+                        Self.introductoryOffer(from: $0)
+                    },
+                    isEligibleForIntroductoryOffer: isEligible
+                )
             )
         }
+        return results
     }
 
+    #if !os(visionOS)
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome {
+        let product = try await resolvedProduct(for: productID)
+        return Self.purchaseOutcome(for: try await product.purchase())
+    }
+    #endif
+
+    #if canImport(UIKit) && !os(watchOS)
+    func purchase(
+        productID: String,
+        confirmIn scene: UIWindowScene
+    ) async throws -> StoreKitBackendPurchaseOutcome {
+        let product = try await resolvedProduct(for: productID)
+        return Self.purchaseOutcome(for: try await product.purchase(confirmIn: scene))
+    }
+    #endif
+
+    private func resolvedProduct(for productID: String) async throws -> Product {
         let storeProducts = try await resolvedProducts(for: [productID])
         guard let product = storeProducts.first else {
             throw StoreKitPaywallError.productNotFound(productID)
         }
-        let result = try await product.purchase()
+        return product
+    }
+
+    private static func purchaseOutcome(
+        for result: Product.PurchaseResult
+    ) -> StoreKitBackendPurchaseOutcome {
         switch result {
         case .success(let verification):
-            return .success(Self.record(from: verification))
+            .success(record(from: verification))
         case .pending:
-            return .pending
+            .pending
         case .userCancelled:
-            return .userCancelled
+            .userCancelled
         @unknown default:
-            return .unknown
+            .unknown
         }
     }
 

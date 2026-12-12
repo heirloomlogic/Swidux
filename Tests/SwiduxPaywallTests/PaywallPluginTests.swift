@@ -43,7 +43,6 @@ struct PaywallPluginTests {
     func dismissHidesPaywallAndReturnsRefreshEffect() {
         let plugin = makePlugin()
         var state = TestState()
-        state.paywall.isPresented = true
         state.paywall.requestedReason = "premium-feature"
 
         let effect = plugin.reduce(
@@ -223,7 +222,7 @@ struct PaywallPluginTests {
             action: .paywall(.observeCustomerInfo)
         )
         #expect(effect != nil)
-        #expect(state.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
     }
 
     @Test("a second observeCustomerInfo does not start a duplicate stream")
@@ -244,7 +243,7 @@ struct PaywallPluginTests {
     func dismissEffectDispatchesRefresh() async throws {
         let plugin = makePlugin()
         var state = TestState()
-        state.paywall.isPresented = true
+        state.paywall.requestedReason = "premium-feature"
         let effect = plugin.reduce(state: &state, action: .paywall(.dismiss))
 
         let actions = try await collectActions(from: effect)
@@ -366,7 +365,7 @@ struct PaywallPluginTests {
 
     @Test("observeCustomerInfo finishes cleanly when stream is empty")
     func observeCustomerInfoEmptyStream() async throws {
-        let plugin = makePlugin(service: MockPaywallService())
+        let plugin = makePlugin(service: EmptyStreamPaywallService())
         var state = TestState()
         let effect = plugin.reduce(
             state: &state,
@@ -381,24 +380,66 @@ struct PaywallPluginTests {
         }
     }
 
+    @Test("MockPaywallService stream yields its snapshot before finishing")
+    func mockServiceStreamYieldsSnapshot() async throws {
+        let service = MockPaywallService(
+            isPro: true,
+            isInBillingGracePeriod: true
+        )
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        let effect = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
+
+        let actions = try await collectActions(from: effect)
+        #expect(
+            actions == [
+                .customerInfoUpdated(
+                    EntitlementSnapshot(isPro: true, isInBillingGracePeriod: true)
+                ),
+                .customerInfoStreamEnded,
+            ]
+        )
+    }
+
     @Test("a finished stream releases the guard, so observation can restart")
     func finishedStreamAllowsReobserving() async throws {
-        // `MockPaywallService` finishes immediately, which is also what a real
-        // service does on teardown. Latched, the guard would leave the app with
-        // no live entitlement updates and no way to ask for them again — the
-        // gate then reflects whatever the last snapshot said, forever.
-        let plugin = makePlugin(service: MockPaywallService())
+        let plugin = makePlugin(service: EmptyStreamPaywallService())
         var state = TestState()
 
         let first = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
         #expect(first != nil)
-        #expect(state.paywall.isObservingCustomerInfo)
+        #expect(plugin.isObservingCustomerInfo)
 
         _ = plugin.reduce(state: &state, action: .paywall(.customerInfoStreamEnded))
-        #expect(!state.paywall.isObservingCustomerInfo)
+        #expect(!plugin.isObservingCustomerInfo)
 
         let second = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
         #expect(second != nil, "a stream that ended must be startable again")
+    }
+
+    @Test("reset clears paywall state, stops observation, and calls service.clearCache()")
+    func resetClearsStateAndCache() {
+        let cacheSpy = ClearCacheSpyPaywallService()
+        let plugin = makePlugin(service: cacheSpy)
+        var state = TestState(
+            paywall: PaywallState(
+                isPro: true,
+                hasPermanentLicense: true,
+                isInBillingGracePeriod: true,
+                requestedReason: "pro",
+                isLoading: true,
+                error: "err",
+                isCustomerCenterPresented: true
+            )
+        )
+        _ = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
+        #expect(plugin.isObservingCustomerInfo)
+
+        let effect = plugin.reduce(state: &state, action: .paywall(.reset))
+        #expect(state.paywall == PaywallState())
+        #expect(!plugin.isObservingCustomerInfo)
+        #expect(cacheSpy.clearCacheCount == 1)
+        #expect(effect != nil)
     }
 
     // MARK: - Effects: openManageSubscriptions
@@ -465,9 +506,6 @@ struct PaywallPluginTests {
             ) {
                 Text("Paywall")
             }
-            .paywallSheet(store: store, action: PaywallSheetHostAction.paywall) {
-                Text("Paywall")
-            }
             .paywallSheet(
                 state: store.paywall,
                 onAction: { _ in },
@@ -480,6 +518,24 @@ struct PaywallPluginTests {
 
 private enum TestError: Error {
     case boom
+}
+
+private struct EmptyStreamPaywallService: PaywallService {
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
+    func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+}
+
+private final class ClearCacheSpyPaywallService: PaywallService, @unchecked Sendable {
+    private(set) var clearCacheCount = 0
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
+    func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+    @discardableResult
+    func clearCache() -> Bool {
+        clearCacheCount += 1
+        return true
+    }
 }
 
 private struct ThrowingPaywallService: PaywallService {

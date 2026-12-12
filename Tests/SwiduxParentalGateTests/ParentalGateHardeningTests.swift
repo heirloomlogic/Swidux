@@ -29,8 +29,8 @@ private final class RecordingKeyValueStore: KeyValueStore, Sendable {
 
     var writeCount: Int { writesLock.withLock { $0 } }
 
-    func value<Value: Codable>(_ key: KVKey<Value>) -> Value? {
-        inner.value(key)
+    func lookup<Value: Codable>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        inner.lookup(key)
     }
 
     @discardableResult

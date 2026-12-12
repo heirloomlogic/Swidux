@@ -13,25 +13,27 @@ import Testing
 struct StoreKitPaywallConfigurationTests {
     @Test("lifetime preset configures product ID, trial, and grandfather cutoff")
     func lifetimePreset() {
+        let store = InMemoryKeyValueStore()
         let config = StoreKitPaywallConfiguration.lifetime(
             productID: "com.heirloomlogic.gibbous.lifetime",
-            trial: .days(14),
-            grandfatherBeforeAppVersion: "2.0"
+            trial: .days(14, anchor: .appTransaction(fallbackStore: store)),
+            grandfather: Grandfather(originalAppVersionBefore: "2.0")
         )
 
         #expect(config.lifetimeProductIDs == ["com.heirloomlogic.gibbous.lifetime"])
         #expect(config.subscriptionProductIDs.isEmpty)
         #expect(config.allProductIDs == ["com.heirloomlogic.gibbous.lifetime"])
         #expect(config.trial?.duration == .seconds(14 * 86_400))
-        #expect(config.grandfatherBeforeAppVersion == "2.0")
+        #expect(config.grandfather?.originalAppVersionBefore == "2.0")
     }
 
     @Test("subscriptions preset supports hybrid subscriptions + lifetime + trial")
     func subscriptionsPreset() {
+        let store = InMemoryKeyValueStore()
         let config = StoreKitPaywallConfiguration.subscriptions(
             ["com.example.monthly", "com.example.annual"],
             lifetimeProductIDs: ["com.example.lifetime"],
-            trial: .weeks(1)
+            trial: .weeks(1, anchor: .appTransaction(fallbackStore: store))
         )
 
         #expect(config.subscriptionProductIDs == ["com.example.monthly", "com.example.annual"])
@@ -64,10 +66,9 @@ struct StoreKitPaywallConfigurationTests {
             for id in extraLifetimes {
                 Lifetime(id)
             }
-            Trial.weeks(2)
-                .anchored(.appTransaction(fallbackStore: store))
+            Trial.weeks(2, anchor: .appTransaction(fallbackStore: store))
                 .clockSkewTolerance(.seconds(120))
-            Grandfather(beforeAppVersion: "2.0")
+            Grandfather(originalAppVersionBefore: "2.0")
         }
 
         #expect(config.subscriptionProductIDs == ["com.example.monthly", "com.example.annual"])
@@ -78,18 +79,23 @@ struct StoreKitPaywallConfigurationTests {
         )
         #expect(config.trial?.duration == .seconds(14 * 86_400))
         #expect(config.trial?.clockSkewTolerance == .seconds(120))
-        #expect(config.grandfatherBeforeAppVersion == "2.0")
+        #expect(config.grandfather?.originalAppVersionBefore == "2.0")
     }
 
     @Test("negative Trial durations and clock-skew tolerances clamp to zero")
     func negativeTrialValuesClamp() {
-        let zeroDays = Trial.days(-5)
+        let store = InMemoryKeyValueStore()
+        let zeroDays = Trial.days(-5, anchor: .appTransaction(fallbackStore: store))
         #expect(zeroDays.duration == .zero)
 
-        let zeroWeeks = Trial.weeks(-2)
+        let zeroWeeks = Trial.weeks(-2, anchor: .appTransaction(fallbackStore: store))
         #expect(zeroWeeks.duration == .zero)
 
-        let custom = Trial.duration(.seconds(-10)).clockSkewTolerance(.seconds(-30))
+        let custom = Trial(
+            duration: .seconds(-10),
+            anchor: .appTransaction(fallbackStore: store)
+        )
+        .clockSkewTolerance(.seconds(-30))
         #expect(custom.duration == .zero)
         #expect(custom.clockSkewTolerance == .zero)
     }
@@ -116,10 +122,11 @@ struct StoreKitPaywallConfigurationTests {
 
     @Test("Trial.days and Trial.weeks clamp huge counts without overflowing Duration")
     func massiveTrialValuesClampSafely() {
-        let maxDays = Trial.days(Int.max)
+        let store = InMemoryKeyValueStore()
+        let maxDays = Trial.days(Int.max, anchor: .appTransaction(fallbackStore: store))
         #expect(maxDays.duration == .seconds(Int64(36_500) * 86_400))
 
-        let maxWeeks = Trial.weeks(Int.max)
+        let maxWeeks = Trial.weeks(Int.max, anchor: .appTransaction(fallbackStore: store))
         #expect(maxWeeks.duration == .seconds(Int64(5_200) * 7 * 86_400))
     }
 
@@ -127,9 +134,9 @@ struct StoreKitPaywallConfigurationTests {
     func grandfatherPlatformInitializer() {
         let rule = Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
         #if os(macOS)
-        #expect(rule.beforeAppVersion == "2.0")
+        #expect(rule.originalAppVersionBefore == "2.0")
         #else
-        #expect(rule.beforeAppVersion == "100")
+        #expect(rule.originalAppVersionBefore == "100")
         #endif
     }
 

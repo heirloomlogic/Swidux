@@ -3,41 +3,33 @@
 //  SwiduxDevPaywallUI
 //
 
+import Swidux
 import SwiduxPaywall
 import SwiftUI
 
 extension View {
-    /// Presents a basic developer/QA paywall sheet driven by `state.isPresented`.
+    /// Presents a basic developer/QA paywall sheet driven by `store`'s
+    /// `PaywallStateObserver` slice.
     ///
-    /// The sheet's buttons drive `service` directly, so simulated entitlement
-    /// changes flow back through the real `PaywallPlugin` pipeline.
-    ///
-    /// Adopting a real provider changes this call site. Provider modifiers
-    /// take no `service` argument and have their own names. The RevenueCat
-    /// adapter spells its modifier `.revenueCatPaywall(state:send:)` through
-    /// release 1.1.0 and `.revenueCatPaywallAndCustomerCenter(state:onAction:)`
-    /// in later releases. See "Moving to a real provider" in the Paywall Plugin
-    /// Reference.
-    ///
-    /// Pass the *same* ``/SwiduxPaywall/SimulatedPaywallService`` instance you handed to
-    /// `Store.configured()`.
+    /// Pass the *same* ``SimulatedPaywallService`` instance handed to
+    /// ``/SwiduxPaywall/PaywallPlugin``.
     ///
     /// - Parameters:
-    ///   - state: The current `PaywallState` (read from the store).
+    ///   - store: The app's root ``/Swidux/Store``.
+    ///   - paywall: Key path to the observed `PaywallStateObserver` slice.
     ///   - service: The shared simulated paywall service to drive.
-    ///   - onAction: Dispatches a `PaywallAction` back into the store.
-    /// - Returns: A view that presents the debug paywall sheet.
-    public func devPaywall(
-        state: PaywallState,
+    ///   - toRootAction: Lifts a ``/SwiduxPaywall/PaywallAction`` into `RootAction`.
+    /// - Returns: A view that presents the debug paywall sheet while
+    ///   `paywall.isPresented` is `true`.
+    public func devPaywall<RootState: SwiduxObservable, RootAction: Sendable>(
+        store: Store<RootState, RootAction>,
+        state paywall: KeyPath<RootState.Observer, PaywallStateObserver>,
         service: SimulatedPaywallService,
-        onAction: @escaping (PaywallAction) -> Void
+        action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction
     ) -> some View {
-        let isPresented = Binding(
-            get: { state.isPresented },
-            set: { if !$0 { onAction(.dismiss) } }
-        )
-        return devPaywallSheet(isPresented: isPresented) {
-            DevPaywallView(state: state, service: service, onAction: onAction)
+        let observer = store.observer[keyPath: paywall]
+        return devPaywall(state: observer, service: service) { action in
+            store.send(toRootAction(action))
         }
     }
 
@@ -61,17 +53,8 @@ extension View {
             get: { state.isPresented },
             set: { if !$0 { onAction(.dismiss) } }
         )
-        return devPaywallSheet(isPresented: isPresented) {
+        return sheet(isPresented: isPresented) {
             DevPaywallView(state: state, service: service, onAction: onAction)
-        }
-    }
-
-    private func devPaywallSheet(
-        isPresented: Binding<Bool>,
-        content: @escaping () -> DevPaywallView
-    ) -> some View {
-        sheet(isPresented: isPresented) {
-            content()
                 #if os(macOS)
             .frame(minWidth: 400, minHeight: 600)
                 #endif
@@ -82,84 +65,7 @@ extension View {
 /// A bare-bones debug paywall: status readout, entitlement toggles,
 /// real restore/refresh flows, and QA failure/latency toggles.
 public struct DevPaywallView: View {
-    private enum StateSource {
-        case snapshot(PaywallState)
-        case observer(PaywallStateObserver)
-
-        @MainActor var isPro: Bool {
-            switch self {
-            case .snapshot(let state):
-                state.isPro
-            case .observer(let observer):
-                observer.isPro
-            }
-        }
-
-        @MainActor var hasPermanentLicense: Bool {
-            switch self {
-            case .snapshot(let state):
-                state.hasPermanentLicense
-            case .observer(let observer):
-                observer.hasPermanentLicense
-            }
-        }
-
-        @MainActor var isPaid: Bool {
-            switch self {
-            case .snapshot(let state):
-                state.isPaid
-            case .observer(let observer):
-                observer.isPaid
-            }
-        }
-
-        @MainActor var trial: TrialStatus {
-            switch self {
-            case .snapshot(let state):
-                state.trial
-            case .observer(let observer):
-                observer.trial
-            }
-        }
-
-        @MainActor var isGateSatisfied: Bool {
-            switch self {
-            case .snapshot(let state):
-                state.isGateSatisfied
-            case .observer(let observer):
-                observer.isGateSatisfied
-            }
-        }
-
-        @MainActor var requestedReason: String? {
-            switch self {
-            case .snapshot(let state):
-                state.requestedReason
-            case .observer(let observer):
-                observer.requestedReason
-            }
-        }
-
-        @MainActor var isLoading: Bool {
-            switch self {
-            case .snapshot(let state):
-                state.isLoading
-            case .observer(let observer):
-                observer.isLoading
-            }
-        }
-
-        @MainActor var error: String? {
-            switch self {
-            case .snapshot(let state):
-                state.error
-            case .observer(let observer):
-                observer.error
-            }
-        }
-    }
-
-    private let state: StateSource
+    private let state: PaywallStateObserver
     private let service: SimulatedPaywallService
     private let onAction: (PaywallAction) -> Void
 
@@ -171,24 +77,13 @@ public struct DevPaywallView: View {
     @State private var editedDelay = false
     @State private var pendingServiceTask: Task<Void, Never>?
 
-    /// Creates the debug paywall view from a `PaywallState` value.
-    public init(
-        state: PaywallState,
-        service: SimulatedPaywallService,
-        onAction: @escaping (PaywallAction) -> Void
-    ) {
-        self.state = .snapshot(state)
-        self.service = service
-        self.onAction = onAction
-    }
-
     /// Creates the debug paywall view from an observed `PaywallStateObserver` slice.
     public init(
         state: PaywallStateObserver,
         service: SimulatedPaywallService,
         onAction: @escaping (PaywallAction) -> Void
     ) {
-        self.state = .observer(state)
+        self.state = state
         self.service = service
         self.onAction = onAction
     }
@@ -205,6 +100,10 @@ public struct DevPaywallView: View {
                     LabeledContent("Paid", value: state.isPaid ? "Yes" : "No")
                     LabeledContent("Pro", value: state.isPro ? "Yes" : "No")
                     LabeledContent("Lifetime", value: state.hasPermanentLicense ? "Yes" : "No")
+                    LabeledContent(
+                        "Billing grace",
+                        value: state.isInBillingGracePeriod ? "Yes" : "No"
+                    )
                     LabeledContent("Trial", value: trialSummary)
                     LabeledContent("Loading", value: state.isLoading ? "Yes" : "No")
                     LabeledContent("Error", value: state.error ?? "—")
@@ -396,7 +295,7 @@ public struct DevPaywallView: View {
         case .none:
             "—"
         case .active:
-            if let days = state.trial.daysRemaining {
+            if let days = state.trial.daysRemaining(from: Date()) {
                 "Active (\(days)d left)"
             } else {
                 "Active"
@@ -414,7 +313,7 @@ public struct DevPaywallView: View {
 
 #Preview {
     DevPaywallView(
-        state: PaywallState(requestedReason: "Export PDF"),
+        state: PaywallState.makeObserver(from: PaywallState(requestedReason: "Export PDF")),
         service: SimulatedPaywallService(),
         onAction: { _ in }
     )

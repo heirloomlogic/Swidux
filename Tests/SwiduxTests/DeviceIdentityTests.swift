@@ -82,6 +82,21 @@ struct DeviceIdentityTests {
         // that just refused the write can only return the same nil.
         #expect(store.readCount == 1)
     }
+
+    @Test("unreadable store uses memoized session identity without overwriting stored value")
+    func unreadableStorePreservesExistingItem() {
+        let store = InMemoryKeyValueStore()
+        store.setValue("persisted-id", for: .deviceID)
+        store.setUnreadable(true, for: .deviceID)
+
+        let sessionFirst = store.deviceIdentity()
+        let sessionSecond = store.deviceIdentity()
+        #expect(UUID(uuidString: sessionFirst) != nil)
+        #expect(sessionFirst == sessionSecond)
+
+        store.setUnreadable(false, for: .deviceID)
+        #expect(store.deviceIdentity() == "persisted-id")
+    }
 }
 
 /// A store whose reads return a fixed winner once anything has been written —
@@ -94,8 +109,9 @@ private final class RacingKeyValueStore: KeyValueStore, @unchecked Sendable {
         self.winner = winner
     }
 
-    func value<Value>(_ key: KVKey<Value>) -> Value? {
-        hasWritten ? winner as? Value : nil
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        guard hasWritten, let value = winner as? Value else { return .missing }
+        return .found(value)
     }
 
     @discardableResult
@@ -120,9 +136,9 @@ private final class RacingKeyValueStore: KeyValueStore, @unchecked Sendable {
 private final class UnpersistableKeyValueStore: KeyValueStore, @unchecked Sendable {
     private(set) var readCount = 0
 
-    func value<Value>(_ key: KVKey<Value>) -> Value? {
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
         readCount += 1
-        return nil
+        return .missing
     }
 
     @discardableResult

@@ -1,14 +1,15 @@
 //
 //  SimulatedPaywallServiceTests.swift
-//  SwiduxPaywallTests
+//  SwiduxDevPaywallUITests
 //
 
 import Foundation
 import Swidux
+import SwiduxPaywall
 import Synchronization
 import Testing
 
-@testable import SwiduxPaywall
+@testable import SwiduxDevPaywallUI
 
 @Suite("SimulatedPaywallService")
 struct SimulatedPaywallServiceTests {
@@ -48,7 +49,7 @@ struct SimulatedPaywallServiceTests {
         #expect(refreshed.isPaid == false)
         #expect(refreshed.trial.isActive == true)
         #expect(refreshed.isGateSatisfied == true)
-        #expect(refreshed.trial.daysRemaining == 7)
+        #expect(refreshed.trial.daysRemaining(from: Date()) == 7)
     }
 
     @Test("expireTrial transitions to expired trial and drops gate satisfaction")
@@ -231,4 +232,74 @@ struct SimulatedPaywallServiceIntegrationTests {
         let afterDeadline = try await service.customerInfo()
         #expect(afterDeadline.trial == .expired(endedAt: start.addingTimeInterval(3_600)))
     }
+
+    @Test("setPro and setPermanentLicense clear active trials, and resolvedSnapshot clears isPro when trial expires")
+    func activeTrialClearsOnUpgradeAndExpiry() async throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let clock = Mutex(start)
+        let service = SimulatedPaywallService(now: { clock.withLock { $0 } })
+
+        await service.grantTrial(duration: .seconds(3_600))
+        await service.setPro(true)
+        let proSnapshot = try await service.customerInfo()
+        #expect(proSnapshot.isPro == true)
+        #expect(proSnapshot.trial == .none)
+
+        await service.setFree()
+        await service.grantTrial(duration: .seconds(3_600))
+        await service.setPermanentLicense(true)
+        let lifetimeSnapshot = try await service.customerInfo()
+        #expect(lifetimeSnapshot.hasPermanentLicense == true)
+        #expect(lifetimeSnapshot.trial == .none)
+
+        // Simulate a stale state carrying both `isPro: true` and an expired trial
+        // (e.g., introductory subscription trial whose expiration passed).
+        await service.setEntitlement(
+            isPro: true,
+            hasPermanentLicense: false,
+            isInBillingGracePeriod: true,
+            trial: .active(startedAt: start, expiresAt: start.addingTimeInterval(600))
+        )
+        clock.withLock { $0 = start.addingTimeInterval(601) }
+        let expiredSnapshot = try await service.customerInfo()
+        #expect(expiredSnapshot.isPro == false)
+        #expect(expiredSnapshot.isInBillingGracePeriod == false)
+        #expect(expiredSnapshot.trial == .expired(endedAt: start.addingTimeInterval(600)))
+    }
+}
+
+private struct TestState: Sendable, Equatable {
+    var paywall = PaywallState()
+}
+
+private enum TestAction: Sendable {
+    case paywall(PaywallAction)
+}
+
+@MainActor
+private func makePlugin(service: any PaywallService) -> PaywallPlugin<TestState, TestAction> {
+    PaywallPlugin(
+        state: \.paywall,
+        action: TestAction.paywall,
+        extractAction: {
+            if case .paywall(let action) = $0 { return action }
+            return nil
+        },
+        service: service,
+        openURL: { _ in }
+    )
+}
+
+@MainActor
+private func collectActions(
+    from effect: Effect<TestAction>?
+) async throws -> [PaywallAction] {
+    guard let effect else { return [] }
+    var collected: [PaywallAction] = []
+    try await effect { action in
+        if case .paywall(let paywallAction) = action {
+            collected.append(paywallAction)
+        }
+    }
+    return collected
 }

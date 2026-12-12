@@ -19,9 +19,8 @@ struct TrialStatusTests {
         #expect(status.isExpired == false)
         #expect(status.startedAt == nil)
         #expect(status.expiresAt == nil)
-        #expect(status.timeRemaining() == nil)
-        #expect(status.daysRemaining() == nil)
-        #expect(status.daysRemaining == nil)
+        #expect(status.timeRemaining(from: Date()) == nil)
+        #expect(status.daysRemaining(from: Date()) == nil)
     }
 
     @Test("active computes remaining seconds and rounds partial days upward")
@@ -117,8 +116,8 @@ struct TrialStatusTests {
         #expect(state.isGateSatisfied == false)
         #expect(observer.isGateSatisfied == false)
 
-        state.hasPermanentLicense = true
-        PaywallState.apply(state, to: observer)
+        let lifetimeState = PaywallState(hasPermanentLicense: true, trial: state.trial)
+        PaywallState.apply(lifetimeState, to: observer)
         #expect(observer.isPaid == true)
         #expect(observer.isGateSatisfied == true)
     }
