@@ -292,4 +292,36 @@ struct ParentalGateHardeningTests {
         )
         _ = ParentalGateHostView(store: store).body
     }
+
+    @Test("submitAnswer wrong after elapsed cooldown rearms cooldown without cancelling its new timer")
+    func submitWrongAfterElapsedCooldownRearmsNewCooldownTimer() async throws {
+        let fixedChallenge = MathChallenge(left: 2, right: 3, op: .plus)
+        let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
+            challengeSource: .fixed(fixedChallenge),
+            attemptLimit: 1,
+            cooldown: .milliseconds(40)
+        )
+        let store = makeStore(
+            initialState: GateHostState(
+                parentalGate: ParentalGateState(
+                    pendingReason: "buy",
+                    challenge: fixedChallenge,
+                    cooldownUntil: Date().addingTimeInterval(-1)
+                )
+            ),
+            plugin: plugin
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.parentalGate(.submitAnswer(999)))
+        #expect(store.parentalGate.cooldownUntil != nil)
+
+        for _ in 0..<50 where store.parentalGate.cooldownUntil != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.parentalGate.cooldownUntil == nil)
+    }
 }

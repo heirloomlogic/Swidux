@@ -74,4 +74,31 @@ struct FlagValueTests {
             _ = try encoder.encode(FlagValue.double(.infinity))
         }
     }
+
+    @Test("custom FlagScalar types encode, decode overrides, and evaluate safely")
+    func customFlagScalarConformance() {
+        struct Percentage: FlagScalar {
+            let value: Int
+            var flagValue: FlagValue { .int(value) }
+            init(_ value: Int) { self.value = value }
+            init?(flagValue: FlagValue) {
+                guard case .int(let intValue) = flagValue, (0...100).contains(intValue) else {
+                    return nil
+                }
+                self.value = intValue
+            }
+        }
+
+        let flag = ValueFlag<Percentage>("rollout_cap", default: Percentage(10))
+        let action = FeatureFlagsAction.setLocalOverride(flag, to: Percentage(75))
+        #expect(action == .setLocalOverride(key: "rollout_cap", value: .int(75)))
+
+        let state = FeatureFlagsState(
+            config: FeatureFlagsConfig(version: 1, flags: ["rollout_cap": .value(.int(50))])
+        )
+        #expect(state.value(of: flag) == Percentage(50))
+
+        let overridden = FeatureFlagsState(localOverrides: ["rollout_cap": .int(80)])
+        #expect(overridden.value(of: flag) == Percentage(80))
+    }
 }

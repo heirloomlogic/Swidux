@@ -10,7 +10,7 @@
 /// exposure through the same path as the read: an override the read
 /// ignores is ignored here too, a remote variant the app's enum can't parse
 /// records nothing, and an explicit `bucketingID` buckets the same way.
-public struct FlagExposure: Sendable, Equatable, CustomStringConvertible {
+public struct FlagExposure: Sendable, Equatable, Hashable, CustomStringConvertible {
     /// Evaluates a flag against `(config, localOverrides, bucketingID)`.
     typealias Evaluation = @Sendable (FeatureFlagsConfig, [String: FlagValue], String) -> FlagValue?
 
@@ -52,6 +52,13 @@ public struct FlagExposure: Sendable, Equatable, CustomStringConvertible {
     /// bucketing identity — and so evaluate identically.
     public static func == (lhs: FlagExposure, rhs: FlagExposure) -> Bool {
         lhs.key == rhs.key && lhs.bucketingID == rhs.bucketingID && lhs.flagType == rhs.flagType
+    }
+
+    /// Hashes the flag key, bucketing identity, and flag type matching equality.
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(bucketingID)
+        hasher.combine(flagType)
     }
 }
 
@@ -100,7 +107,7 @@ extension FeatureFlagsAction {
             FlagExposure(key: flag.key, bucketingID: nil, flagType: ValueFlag<Value>.self) {
                 config, overrides, _ in
                 FlagEvaluator.value(of: flag, config: config, localOverrides: overrides)
-                    .flatMap { FlagValue(scalar: $0) }
+                    .map(\.flagValue)
             }
         )
     }

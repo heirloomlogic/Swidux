@@ -117,7 +117,10 @@ public enum FlagGovernance {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         let components = DateComponents(year: year, month: month, day: day, hour: 0, minute: 0, second: 0)
-        return calendar.date(from: components) ?? .distantPast
+        guard components.isValidDate(in: calendar),
+            let resolved = calendar.date(from: components)
+        else { return .distantPast }
+        return resolved
     }
 
     /// Returns duplicate flag keys appearing more than once in `manifest`, sorted
@@ -148,9 +151,16 @@ public enum FlagGovernance {
         asOf now: Date = Date()
     ) -> [String] {
         var issues: [String] = []
-        for descriptor in manifest
-        where descriptor.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            issues.append("Empty or whitespace-only flag key in manifest (owner: \(descriptor.owner)).")
+        for descriptor in manifest {
+            if descriptor.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append("Empty or whitespace-only flag key in manifest (owner: \(descriptor.owner)).")
+            }
+            if descriptor.owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append("Empty or whitespace-only owner for flag '\(descriptor.key)' in manifest.")
+            }
+            if descriptor.purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append("Empty or whitespace-only purpose for flag '\(descriptor.key)' in manifest.")
+            }
         }
         for key in duplicateKeys(in: manifest) {
             issues.append("Duplicate flag key '\(key)' in manifest.")

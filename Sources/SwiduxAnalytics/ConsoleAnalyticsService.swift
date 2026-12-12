@@ -96,23 +96,35 @@ private let maxConsoleStringLength = 512
 /// lines cannot be forged or flooded by arbitrary event values.
 func sanitizeConsoleText(_ text: String) -> String {
     var result = ""
-    result.reserveCapacity(min(text.count, maxConsoleStringLength))
+    result.reserveCapacity(min(text.utf8.count, maxConsoleStringLength))
+    var length = 0
     for scalar in text.unicodeScalars {
+        let replacement: String?
         switch scalar.value {
         case 0x0A:
-            result.append("\\n")
+            replacement = "\\n"
         case 0x0D:
-            result.append("\\r")
+            replacement = "\\r"
         case 0x09:
-            result.append("\\t")
-        case 0x00..<0x20, 0x7F:
-            result.append(" ")
+            replacement = "\\t"
+        case 0x00..<0x20, 0x7F, 0x80...0x9F, 0x2028, 0x2029:
+            replacement = " "
         default:
+            replacement = nil
+        }
+        let scalarLength = replacement?.count ?? 1
+        if length + scalarLength > maxConsoleStringLength {
+            if result.count >= maxConsoleStringLength {
+                return String(result.prefix(maxConsoleStringLength - 1)) + "\u{2026}"
+            }
+            return result + "\u{2026}"
+        }
+        if let replacement {
+            result.append(replacement)
+        } else {
             result.unicodeScalars.append(scalar)
         }
-        if result.count >= maxConsoleStringLength {
-            return String(result.prefix(maxConsoleStringLength - 1)) + "\u{2026}"
-        }
+        length += scalarLength
     }
     return result
 }

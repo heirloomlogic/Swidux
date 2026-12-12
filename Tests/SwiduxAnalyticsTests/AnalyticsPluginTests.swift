@@ -901,8 +901,9 @@ struct AnalyticsPluginTests {
         plugin.didReduce(before: state, after: state, action: .unrelated)
 
         async let first: Void = plugin.flush()
-        async let second: Void = plugin.flush(timeout: .seconds(10))
-        _ = await (first, second)
+        async let second: Bool = plugin.flush(timeout: .seconds(10))
+        let (_, timedOK) = await (first, second)
+        #expect(timedOK == true)
 
         let flushes = await service.flushCount
         #expect(flushes == 2)
@@ -938,7 +939,7 @@ struct AnalyticsPluginTests {
         let clock = ContinuousClock()
         let elapsed = await clock.measure {
             task.cancel()
-            await task.value
+            #expect(await task.value == false)
         }
 
         #expect(elapsed < .seconds(2))
@@ -1133,6 +1134,60 @@ struct AnalyticsPluginTests {
             actionMapper.events(oldState: TestState(), newState: TestState(), action: .incrementBy(3))
                 == [AnalyticsEvent("inc", ["n": .int(3)])]
         )
+    }
+
+    @Test("opting back in immediately triggers auto-identify after consent grant")
+    func optInImmediatelyAutoIdentifies() async {
+        let recorder = RecordingAnalyticsService()
+        let identity = AnalyticsIdentity<TestState>(
+            userID: { $0.userID },
+            userProperties: { _ in ["plan": "pro"] }
+        )
+        let plugin = makePlugin(
+            service: recorder,
+            identity: identity,
+            onConsentChange: { optedOut in await recorder.setOptedOut(optedOut) }
+        )
+        var state = TestState(analytics: AnalyticsState(isOptedOut: true), userID: "user-9")
+
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
+        await plugin.flush()
+
+        #expect(state.analytics.lastIdentifiedUserID == "user-9")
+        let calls = await recorder.calls
+        #expect(
+            calls == [
+                .setOptedOut(false),
+                .identify(userID: "user-9", properties: ["plan": .string("pro")]),
+                .flush,
+            ]
+        )
+    }
+
+    @Test(".alias ignores empty and whitespace-only newIDs and analytics models conform to Hashable")
+    func aliasValidationAndHashableConformances() async {
+        let recorder = RecordingAnalyticsService()
+        let plugin = makePlugin(service: recorder)
+        var state = TestState()
+
+        _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: "", previousID: "anon")))
+        _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: " \n\t ", previousID: "anon")))
+        _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: "user-1", previousID: "anon")))
+        await plugin.flush()
+
+        let aliases = await recorder.aliasCalls
+        #expect(aliases == [RecordingAnalyticsService.AliasCall(newID: "user-1", previousID: "anon")])
+
+        let actionSet: Set<AnalyticsAction> = [.reset, .setOptedOut(true), .alias(newID: "a", previousID: nil)]
+        #expect(actionSet.count == 3)
+        let noOpSet: Set<NoOpAnalyticsService> = [NoOpAnalyticsService(), .noOp]
+        #expect(noOpSet.count == 1)
+        let callSet: Set<RecordingAnalyticsService.Call> = [.reset, .flush, .setOptedOut(false)]
+        #expect(callSet.count == 3)
+        let idSet: Set<RecordingAnalyticsService.IdentifyCall> = [
+            RecordingAnalyticsService.IdentifyCall(userID: "u1", properties: ["k": .int(1)])
+        ]
+        #expect(idSet.count == 1)
     }
 }
 

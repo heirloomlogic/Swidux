@@ -18,8 +18,8 @@
 /// do network I/O in the service's own background upload.
 ///
 /// ```swift
-/// // Mixpanel implementation lives in SwiduxMixpanelAnalytics:
-/// struct MixpanelAnalyticsService: AnalyticsService { ... }
+/// // Vendor implementation in app code or companion package (not in Swidux):
+/// struct MyAnalyticsService: AnalyticsService { ... }
 /// ```
 public protocol AnalyticsService: Sendable {
     /// Record an event.
@@ -57,7 +57,7 @@ public protocol AnalyticsService: Sendable {
 
 /// No-op service. Use as a default during development or in previews where
 /// no real analytics backend is configured.
-public struct NoOpAnalyticsService: AnalyticsService {
+public struct NoOpAnalyticsService: AnalyticsService, Equatable, Hashable {
     /// Creates a no-op analytics service.
     public init() {}
 

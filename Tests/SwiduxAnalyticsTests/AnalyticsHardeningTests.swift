@@ -334,7 +334,8 @@ struct AnalyticsHardeningTests {
         await Task.yield()
 
         plugin.cancel()
-        await extremeFlushTask.value
+        let extremeResult = await extremeFlushTask.value
+        #expect(extremeResult == false)
         await unboundedFlushTask.value
         #expect(plugin.queuedCallCount == 0)
     }
@@ -409,5 +410,50 @@ struct AnalyticsHardeningTests {
     func trackScreenViewCompiles() {
         let store = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
         _ = TrackScreenTestView(store: store).body
+    }
+
+    @Test("flush(timeout:) returns true on completion and false on timeout or cancellation")
+    func flushTimeoutReturnValue() async {
+        let fastService = RecordingAnalyticsService()
+        let fastPlugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: fastService
+        )
+        var fastState = HardeningAppState()
+        _ = fastPlugin.reduce(state: &fastState, action: .analytics(.track(AnalyticsEvent("ok"))))
+        let drained = await fastPlugin.flush(timeout: .seconds(5))
+        #expect(drained == true)
+
+        let hangingPlugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: HangingServiceFlushService()
+        )
+        let timedOut = await hangingPlugin.flush(timeout: .milliseconds(20))
+        #expect(timedOut == false)
+    }
+
+    @Test("sanitizeConsoleText strips C1/line-separator controls and preserves exact 512-char length")
+    func sanitizeConsoleTextC1SeparatorsAndExact512Boundary() {
+        let withControls = "a\u{0085}b\u{009B}c\u{2028}d\u{2029}e"
+        let cleaned = sanitizeConsoleText(withControls)
+        #expect(cleaned == "a b c d e")
+
+        let exact512 = String(repeating: "x", count: 512)
+        let exactSanitized = sanitizeConsoleText(exact512)
+        #expect(exactSanitized == exact512)
+        #expect(exactSanitized.count == 512)
+
+        let over512 = String(repeating: "x", count: 513)
+        let overSanitized = sanitizeConsoleText(over512)
+        #expect(overSanitized.count == 512)
+        #expect(overSanitized.hasSuffix("\u{2026}"))
     }
 }

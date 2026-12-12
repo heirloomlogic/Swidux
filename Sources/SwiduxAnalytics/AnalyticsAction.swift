@@ -8,7 +8,7 @@
 /// Mapper-driven tracking handles "action happened → emit event"
 /// declaratively. These actions cover the gaps: screen views, identity
 /// changes the app needs to force, ad-hoc events, and opt-out toggling.
-public enum AnalyticsAction: Sendable, Equatable {
+public enum AnalyticsAction: Sendable, Equatable, Hashable {
     /// Track a one-off event from the app, bypassing the mapper.
     case track(AnalyticsEvent)
 

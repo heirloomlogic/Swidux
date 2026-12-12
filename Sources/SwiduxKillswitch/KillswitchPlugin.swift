@@ -156,6 +156,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             state.lastFetchError = message
             state.isFetching = false
 
+        case .fetchCancelled:
+            state.isFetching = false
+
         case .openUpdateURL:
             guard let url = state.verdict.openableUpdateURL else { return nil }
             let openURL = self.openURL
@@ -165,8 +168,8 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     }
 
     /// Marks a network fetch in flight and returns it. The fetch ends in
-    /// exactly one of `.verdictReceived(_, fromNetwork: true)` or
-    /// `.fetchFailed`, and each clears ``KillswitchState/isFetching``.
+    /// `.verdictReceived(_, fromNetwork: true)`, `.fetchFailed`, or
+    /// `.fetchCancelled`, each of which clears ``KillswitchState/isFetching``.
     private func startNetworkFetch(
         state: inout KillswitchState
     ) -> Effect<KillswitchAction> {
@@ -185,7 +188,11 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         } else {
             previewedCache = false
         }
-        return Effect { send in
+        return Effect.cancellable(
+            id: KillswitchFetchID(),
+            cancelInFlight: true,
+            onCancel: .fetchCancelled
+        ) { send in
             await Self.fetchFromNetwork(
                 service: service, appVersion: appVersion,
                 fallsBackToCache: !previewedCache, failureLog: failureLog, send: send
@@ -208,6 +215,8 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 config, against: appVersion
             )
             await send(.verdictReceived(verdict, fromNetwork: true))
+        } catch is CancellationError {
+            await send(.fetchCancelled)
         } catch {
             failureLog.failed(error, endpoint: service.endpoint)
             // A previewed cache is already the verdict, and the in-flight
@@ -266,3 +275,5 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         }
     }
 }
+
+private struct KillswitchFetchID: Hashable, Sendable {}

@@ -45,8 +45,16 @@ public struct SemanticVersion: Sendable, Hashable, Comparable, CustomStringConve
             "SemanticVersion components must be non-negative"
         )
         for identifier in prerelease {
-            if case .numeric(let value) = identifier {
+            switch identifier {
+            case .numeric(let value):
                 precondition(value >= 0, "SemanticVersion numeric prerelease identifier must be non-negative")
+            case .alphanumeric(let text):
+                let bytes = text.utf8
+                precondition(
+                    !bytes.isEmpty && bytes.allSatisfy(Self.isIdentifierByte)
+                        && !bytes.allSatisfy(Self.isASCIIDigit),
+                    "SemanticVersion alphanumeric prerelease identifier must be non-empty ASCII [0-9A-Za-z-] containing at least one non-digit"
+                )
             }
         }
         self.major = major

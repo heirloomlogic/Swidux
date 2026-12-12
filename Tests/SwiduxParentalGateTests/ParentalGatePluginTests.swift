@@ -333,4 +333,55 @@ struct ParentalGatePluginTests {
         let b = MathChallenge(left: 2, right: 3, op: .plus)
         #expect(Set([a, b]).count == 1)
     }
+
+    @Test("ParentalGateAction conforms to Hashable and cancelled accepted effect skips onAccepted")
+    func actionHashableAndCancelledAcceptedSkipsOnAccepted() async {
+        let actionSet: Set<ParentalGateAction> = [
+            .request(reason: "buy"),
+            .dismiss,
+            .regenerateChallenge,
+            .submitAnswer(5),
+            .answerAccepted(reason: "buy"),
+            .answerRejected,
+            .cooldownExpired,
+            .clearPassedReasons,
+        ]
+        #expect(actionSet.count == 8)
+
+        let plugin = makePlugin(onAccepted: { _ in .unrelated })
+        var state = TestState(
+            parental: ParentalGateState(pendingReason: "buy", challenge: fixedChallenge)
+        )
+        guard let effect = plugin.reduce(state: &state, action: .parental(.submitAnswer(5))) else {
+            Issue.record("expected acceptance effect")
+            return
+        }
+
+        var dispatched: [TestAction] = []
+        let task = Task { @MainActor in
+            try await effect { action in
+                dispatched.append(action)
+            }
+        }
+        task.cancel()
+        _ = await task.result
+        #expect(dispatched.isEmpty)
+    }
+
+    @Test("regenerate after elapsed cooldown clears expired cooldown and emits cancel effect")
+    func regenerateAfterElapsedCooldownClearsAndCancelsExpiry() {
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        let plugin = makePlugin(attemptLimit: 1, cooldown: .seconds(30), now: { fixedNow })
+        var state = TestState(
+            parental: ParentalGateState(
+                pendingReason: "buy",
+                challenge: fixedChallenge,
+                cooldownUntil: fixedNow.addingTimeInterval(-1)
+            )
+        )
+
+        let effect = plugin.reduce(state: &state, action: .parental(.regenerateChallenge))
+        #expect(state.parental.cooldownUntil == nil)
+        #expect(effect != nil)
+    }
 }

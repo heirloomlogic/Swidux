@@ -137,8 +137,11 @@ struct BucketingTests {
         #expect(Bucketing.variantIndex(bucket: 99, weights: [1, 99]) == 0)
         #expect(Bucketing.variantIndex(bucket: 100, weights: [1, 99]) == 1)
         // Weights that fall short of 100 (built in code, not decoded) send
-        // the uncovered buckets to the last variant.
+        // the uncovered buckets to the last variant with positive weight.
         #expect(Bucketing.variantIndex(bucket: 9_999, weights: [30, 30]) == 1)
+        #expect(Bucketing.variantIndex(bucket: 9_999, weights: [30, 0]) == 0)
+        #expect(Bucketing.variantIndex(bucket: 10_000, weights: [100]) == nil)
+        #expect(Bucketing.variantIndex(bucket: 10_000, weights: [50, 50]) == nil)
     }
 
     /// Without a finalizer, the low 4 bits of an FNV-1a hash for one flag
