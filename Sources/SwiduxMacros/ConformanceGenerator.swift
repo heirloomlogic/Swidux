@@ -15,7 +15,7 @@ func generateConformanceExtension(
         let label = unquotedIdentifier(prop.name)
         switch prop.kind {
         case .nested:
-            return "            \(label): \(prop.baseTypeName).makeObserver(from: state.\(prop.name))"
+            return "            \(label): Swift.type(of: state.\(prop.name)).makeObserver(from: state.\(prop.name))"
         case .leaf:
             return "            \(label): state.\(prop.name)"
         }
@@ -24,7 +24,8 @@ func generateConformanceExtension(
     let applyLines = properties.compactMap { prop -> String? in
         switch prop.kind {
         case .nested:
-            return "        \(prop.baseTypeName).apply(snapshot.\(prop.name), to: observer.\(prop.name))"
+            return
+                "        Swift.type(of: snapshot.\(prop.name)).apply(snapshot.\(prop.name), to: observer.\(prop.name))"
         case .leaf:
             return "        observer.\(prop.name) = snapshot.\(prop.name)"
         }

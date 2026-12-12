@@ -133,22 +133,57 @@ extension View {
     }
 }
 
-private struct UndoManagerBindingModifier<State: SwiduxObservable, Action: Sendable>: ViewModifier {
-    let store: Store<State, Action>
+private struct UndoManagerBindingModifier<
+    RootState: SwiduxObservable,
+    RootAction: Sendable
+>: ViewModifier {
+    let store: Store<RootState, RootAction>
     @Environment(\.undoManager) private var undoManager
+    @SwiftUI.State private var tracker = BoundStoreTracker<RootState, RootAction>()
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                store.undoManager = undoManager
+                tracker.bind(store: store, undoManager: undoManager)
+            }
+            .onChange(of: ObjectIdentifier(store)) { _, _ in
+                tracker.bind(store: store, undoManager: undoManager)
             }
             .onChange(of: undoManager) { _, newValue in
-                store.undoManager = newValue
+                tracker.bind(store: store, undoManager: newValue)
             }
             .onDisappear {
-                if store.undoManager === undoManager {
-                    store.undoManager = nil
-                }
+                tracker.detach(store: store, undoManager: undoManager)
             }
+    }
+}
+
+@MainActor
+final class BoundStoreTracker<State: SwiduxObservable, Action: Sendable> {
+    weak var store: Store<State, Action>?
+    weak var undoManager: UndoManager?
+
+    func bind(store: Store<State, Action>, undoManager: UndoManager?) {
+        if let previous = self.store, previous !== store,
+            previous.undoManager === self.undoManager || previous.undoManager === undoManager
+        {
+            previous.undoManager = nil
+        }
+        store.undoManager = undoManager
+        self.store = store
+        self.undoManager = undoManager
+    }
+
+    func detach(store: Store<State, Action>, undoManager: UndoManager?) {
+        if let previous = self.store,
+            previous.undoManager === self.undoManager || previous.undoManager === undoManager
+        {
+            previous.undoManager = nil
+        }
+        if store.undoManager === undoManager {
+            store.undoManager = nil
+        }
+        self.store = nil
+        self.undoManager = nil
     }
 }

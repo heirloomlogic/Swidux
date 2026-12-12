@@ -72,23 +72,7 @@ extension KeyValueStore {
 
 private enum DeviceIdentityStoreLocation: Hashable, Sendable {
     case keychain(KeychainKeyValueStore.StoreIdentity)
-    case object(ObjectIdentifier)
     case valueType(ObjectIdentifier)
-
-    init(store: any KeyValueStore) {
-        if let keychain = store as? KeychainKeyValueStore {
-            self = .keychain(keychain.storeIdentity)
-        } else {
-            let anyObj = store as AnyObject
-            // `AnyObject` boxes value types into transient heap boxes; distinguish
-            // class instances via `type(of: store) is AnyClass`.
-            if type(of: store) is AnyClass {
-                self = .object(ObjectIdentifier(anyObj))
-            } else {
-                self = .valueType(ObjectIdentifier(type(of: store)))
-            }
-        }
-    }
 }
 
 private enum DeviceIdentityRecovery {
@@ -100,19 +84,57 @@ private enum DeviceIdentityRecovery {
     }
 }
 
-private enum DeviceIdentitySessionCache {
+enum DeviceIdentitySessionCache {
     private struct SessionIdentityKey: Hashable, Sendable {
         let store: DeviceIdentityStoreLocation
         let keyName: String
     }
 
+    private struct WeakObjectSlot: @unchecked Sendable {
+        weak var object: AnyObject?
+        var values: [String: String]
+    }
+
     private static let sessionIdentities = Mutex<[SessionIdentityKey: String]>([:])
+    private static let objectSessionIdentities = Mutex<[ObjectIdentifier: WeakObjectSlot]>([:])
+
+    static var retainedObjectEntryCount: Int {
+        objectSessionIdentities.withLock { $0.count }
+    }
 
     static func identity(for store: any KeyValueStore, key: KVKey<String>) -> String {
-        let cacheKey = SessionIdentityKey(
-            store: DeviceIdentityStoreLocation(store: store),
-            keyName: key.name
-        )
+        if let keychain = store as? KeychainKeyValueStore {
+            return cachedValue(for: .keychain(keychain.storeIdentity), keyName: key.name)
+        }
+        // `AnyObject` boxes value types into transient heap boxes; distinguish
+        // class instances via `type(of: store) is AnyClass`.
+        if type(of: store) is AnyClass {
+            let object = store as AnyObject
+            let id = ObjectIdentifier(object)
+            return objectSessionIdentities.withLock { slots in
+                slots = slots.filter { $0.value.object != nil }
+                if var slot = slots[id], slot.object === object {
+                    if let cached = slot.values[key.name] {
+                        return cached
+                    }
+                    let minted = UUID().uuidString
+                    slot.values[key.name] = minted
+                    slots[id] = slot
+                    return minted
+                }
+                let minted = UUID().uuidString
+                slots[id] = WeakObjectSlot(object: object, values: [key.name: minted])
+                return minted
+            }
+        }
+        return cachedValue(for: .valueType(ObjectIdentifier(type(of: store))), keyName: key.name)
+    }
+
+    private static func cachedValue(
+        for location: DeviceIdentityStoreLocation,
+        keyName: String
+    ) -> String {
+        let cacheKey = SessionIdentityKey(store: location, keyName: keyName)
         return sessionIdentities.withLock { cache in
             if let cached = cache[cacheKey] { return cached }
             let minted = UUID().uuidString

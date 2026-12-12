@@ -11,7 +11,7 @@ import Testing
 
 @testable import Swidux
 
-@Suite("KeyValueStore.deviceIdentity")
+@Suite("KeyValueStore.deviceIdentity", .serialized)
 struct DeviceIdentityTests {
     @Test("mints and persists a UUID on first call")
     func mintsOnFirstCall() {
@@ -96,6 +96,21 @@ struct DeviceIdentityTests {
 
         store.setUnreadable(false, for: .deviceID)
         #expect(store.deviceIdentity() == "persisted-id")
+    }
+
+    @Test("deallocated reference-type unreadable stores are pruned from session identity cache")
+    func deallocatedUnreadableObjectStoresDoNotLeakCacheEntries() {
+        do {
+            let store = InMemoryKeyValueStore()
+            store.setUnreadable(true, for: .deviceID)
+            _ = store.deviceIdentity()
+        }
+        let liveStore = InMemoryKeyValueStore()
+        liveStore.setUnreadable(true, for: .deviceID)
+        let first = liveStore.deviceIdentity()
+        let second = liveStore.deviceIdentity()
+        #expect(first == second)
+        #expect(DeviceIdentitySessionCache.retainedObjectEntryCount == 1)
     }
 }
 

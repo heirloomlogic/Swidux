@@ -554,6 +554,47 @@ struct SwiduxMacroCompiledTests {
         defaultStore.onStep(1)
         defaultStore.onSendable()
     }
+
+    @Test("Namespaced sibling and inner @Slice types compile, project, and restore cleanly")
+    func namespacedSiblingAndInnerSlicesCompile() {
+        let store = Store<NamespacedFeature.State, Int>(
+            initialState: NamespacedFeature.State(),
+            reducer: { state, delta in
+                state.sibling.count += delta
+                state.inner.value += delta * 10
+                return nil
+            },
+            undo: UndoPlugin<NamespacedFeature.State, Int>()
+        )
+
+        store.send(2)
+        #expect(store.sibling.count == 2)
+        #expect(store.inner.value == 20)
+
+        store.undo()
+        #expect(store.sibling.count == 0)
+        #expect(store.inner.value == 0)
+    }
+
+    @Test("Nested function typealias leaf properties compile and project cleanly")
+    func nestedFunctionTypeAliasPropertiesCompile() {
+        let hits = SendableBox(0)
+        let store = Store<AliasClosureState, Int>(
+            initialState: AliasClosureState(
+                onDone: { hits.value += 1 },
+                onSelfDone: { hits.value += 10 },
+                onWrapped: { hits.value += 100 },
+                onOptional: { hits.value += 1000 }
+            ),
+            reducer: { _, _ in nil }
+        )
+
+        store.onDone()
+        store.onSelfDone()
+        store.onWrapped()
+        store.onOptional?()
+        #expect(hits.value == 1111)
+    }
 }
 
 @Swidux
@@ -651,6 +692,40 @@ private nonisolated struct ParenthesizedClosureState: Equatable, Sendable {
     var onStep: ((@Sendable (Int) -> Void)) = { _ in }
     var onSendable: (@Sendable () -> Void) = {}
     var onOptional: (@Sendable () -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && (lhs.onOptional == nil) == (rhs.onOptional == nil)
+    }
+}
+
+private enum NamespacedFeature {
+    @Swidux
+    nonisolated struct ChildState: Equatable, Sendable {
+        var count: Int = 0
+    }
+
+    @Swidux
+    nonisolated struct State: Equatable, Sendable {
+        @Swidux
+        nonisolated struct Inner: Equatable, Sendable {
+            var value: Int = 0
+        }
+
+        @Slice var sibling: ChildState = .init()
+        @Slice var inner: Inner = .init()
+    }
+}
+
+@Swidux
+private nonisolated struct AliasClosureState: Equatable, Sendable {
+    typealias Callback = @Sendable () -> Void
+    typealias WrappedCallback = (Callback)
+
+    var id: Int = 0
+    var onDone: Callback = {}
+    var onSelfDone: Self.Callback = {}
+    var onWrapped: WrappedCallback = {}
+    var onOptional: Callback? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && (lhs.onOptional == nil) == (rhs.onOptional == nil)

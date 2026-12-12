@@ -418,9 +418,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 undoManager?.removeAllActions(withTarget: target)
             }
         } else {
+            let target = undoTarget
             let plugins = self.plugins
+            let undoBox = WeakUndoManagerBox(manager: undoManager)
             Task { @MainActor in
                 for plugin in plugins { plugin.cancel() }
+                undoBox.manager?.removeAllActions(withTarget: target)
             }
         }
     }
@@ -440,8 +443,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// match the Edit menu from the manager's `canUndo` instead.
     public func undo() {
         if let undoManager,
-            routesThroughUndoManager(
-                undoManager, canStep: (canUndo && undoManager.canUndo) || hasPendingPlatformStep)
+            routesThroughUndoManager(undoManager, canStep: undoManager.canUndo || hasPendingPlatformStep)
         {
             if isDispatching {
                 pendingPostDispatch.append { [weak self] in self?.undo() }
@@ -469,7 +471,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// Routed through an attached ``undoManager`` exactly as ``undo()`` is,
     /// with the same one-history contract.
     public func redo() {
-        if let undoManager, routesThroughUndoManager(undoManager, canStep: canRedo && undoManager.canRedo) {
+        if let undoManager, routesThroughUndoManager(undoManager, canStep: undoManager.canRedo) {
             if isDispatching {
                 pendingPostDispatch.append { [weak self] in self?.redo() }
             } else {
@@ -652,6 +654,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 
 /// The target the store's platform undo steps are registered against.
 private final class UndoTarget: Sendable {}
+
+/// Weak wrapper carrying `UndoManager` across `Store.deinit`'s off-main-thread
+/// teardown hop to `@MainActor`.
+private struct WeakUndoManagerBox: @unchecked Sendable {
+    weak var manager: UndoManager?
+}
 
 // MARK: - Effect Cancellation Registry
 

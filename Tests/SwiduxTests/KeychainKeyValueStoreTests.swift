@@ -348,6 +348,7 @@ struct KeychainFailureClassificationTests {
             errSecMissingEntitlement,
             errSecInteractionNotAllowed,
             errSecNotAvailable,
+            errSecAuthFailed,
         ] as [OSStatus]
     )
     func environmentStatuses(status: OSStatus) {

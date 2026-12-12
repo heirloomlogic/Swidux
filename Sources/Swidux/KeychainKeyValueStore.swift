@@ -374,7 +374,10 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
             // -25308: keychain locked and non-interactive.
             errSecInteractionNotAllowed,
             // -25291: no keychain available at all.
-            errSecNotAvailable:
+            errSecNotAvailable,
+            // -25293: `.whenPasscodeSetThisDeviceOnly` on a device with no passcode
+            // (including tvOS, which has no passcode).
+            errSecAuthFailed:
             return .environment
         default:
             return .programmerError
