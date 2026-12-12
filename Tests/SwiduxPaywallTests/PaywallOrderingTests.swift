@@ -580,6 +580,89 @@ struct PaywallOrderingTests {
         stream.finish()
         try await pollUntil { !plugin.isObservingCustomerInfo }
     }
+
+    @Test("cancelEffects clears in-flight refresh loading and preserves hasResolved across subsequent cacheSeed")
+    @MainActor
+    func cancelEffectsClearsRefreshLoadingAndPreservesHasResolved() async throws {
+        let store = InMemoryKeyValueStore()
+        let base = SuspendedPaywallService()
+        let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let appStore = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+        defer { appStore.cancelEffects() }
+
+        // Resolve once as Pro so the cache and `hasResolved` are populated.
+        appStore.send(.paywall(.refreshCustomerInfo))
+        await base.waitForRead()
+        await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
+        try await pollUntil { appStore.paywall.isPro && !appStore.paywall.isLoading }
+
+        // Start a second refresh, then cancel all effects mid-flight.
+        appStore.send(.paywall(.refreshCustomerInfo))
+        #expect(appStore.paywall.isLoading == true)
+        await base.waitForRead()
+        appStore.cancelEffects()
+        #expect(appStore.paywall.isLoading == false)
+
+        // Mutate Keychain cache behind the scenes to free, then re-observe;
+        // because `hasResolved` survived `cancelEffects()`, the `.cacheSeed`
+        // must not overwrite the already-resolved live Pro entitlement.
+        base.updates.finish()
+        _ = store.setValue(
+            CachedEntitlement(isPro: false, hasPermanentLicense: false),
+            for: .lastKnownEntitlement
+        )
+        appStore.send(.paywall(.observeCustomerInfo))
+        try await pollUntil { !plugin.isObservingCustomerInfo }
+        #expect(appStore.paywall.isPro == true)
+        #expect(appStore.paywall.isLoading == false)
+    }
+
+    @Test("Store reset cancels in-flight observation and refresh without stranding loading")
+    @MainActor
+    func storeResetCancelsInFlightWork() async throws {
+        let base = SuspendedPaywallService()
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: base,
+            openURL: { _ in }
+        )
+        let appStore = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+        defer { appStore.cancelEffects() }
+
+        appStore.send(.paywall(.observeCustomerInfo))
+        appStore.send(.paywall(.refreshCustomerInfo))
+        await base.waitForRead()
+        #expect(appStore.paywall.isLoading == true)
+        #expect(plugin.isObservingCustomerInfo == true)
+
+        appStore.send(.paywall(.reset))
+        #expect(appStore.state.paywall == PaywallState())
+        #expect(appStore.paywall.isLoading == false)
+        #expect(plugin.isObservingCustomerInfo == false)
+
+        // Old suspended read finishing later must not mutate the reset state.
+        await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(appStore.paywall.isPro == false)
+        #expect(appStore.paywall.isLoading == false)
+    }
 }
 
 @Swidux

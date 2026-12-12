@@ -82,6 +82,7 @@ extension BoolFlag {
 
 private final class MainActorActionBox {
     var count = 0
+    var productID = "com.example.consumer.life"
 }
 
 private struct ConsumerRootView: View {
@@ -374,11 +375,28 @@ struct MainActorConsumerTests {
         #expect(errorSet.count == 1)
 
         // PR 2 @MainActor ergonomics & API updates.
-        let mainActorProductID = "com.example.consumer.life"
+        let box = MainActorActionBox()
         let builderService = StoreKitPaywallService {
-            Lifetime(mainActorProductID)
+            Lifetime(box.productID)
         }
-        #expect(builderService.configuration.lifetimeProductIDs == [mainActorProductID])
+        #expect(builderService.configuration.lifetimeProductIDs == [box.productID])
+        let paywallPlugin = PaywallPlugin<ConsumerState, ConsumerAction>(
+            state: \.paywall,
+            action: { action in
+                box.count += 1
+                return .paywall(action)
+            },
+            extractAction: { root in
+                box.count += 1
+                if case .paywall(let action) = root { return action }
+                return nil
+            },
+            service: MockPaywallService(isPro: true)
+        )
+        var paywallProbeState = ConsumerState(deviceID: "dev")
+        _ = paywallPlugin.reduce(state: &paywallProbeState, action: .paywall(.request(reason: "pro")))
+        #expect(paywallProbeState.paywall.requestedReason == "pro")
+        #expect(box.count == 1)
         #expect(
             readObserveEffectID()
                 == AnyHashable(PaywallPlugin<ConsumerState, ConsumerAction>.observeEffectID)

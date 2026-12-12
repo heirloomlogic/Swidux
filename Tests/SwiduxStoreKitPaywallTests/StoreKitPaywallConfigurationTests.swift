@@ -130,14 +130,22 @@ struct StoreKitPaywallConfigurationTests {
         #expect(maxWeeks.duration == .seconds(Int64(5_200) * 7 * 86_400))
     }
 
-    @Test("Grandfather platform initializer selects build on iOS and version on macOS")
+    @Test("Grandfather platform initializer selects build on iOS and version on macOS/Catalyst")
     func grandfatherPlatformInitializer() {
         let rule = Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
-        #if os(macOS)
+        #expect(rule.iOSBuildBefore == "100")
+        #expect(rule.macOSVersionBefore == "2.0")
+        #if os(macOS) || targetEnvironment(macCatalyst)
         #expect(rule.originalAppVersionBefore == "2.0")
         #else
         #expect(rule.originalAppVersionBefore == "100")
         #endif
+        #expect(rule.cutoff(for: .macOS) == "2.0")
+        #expect(rule.cutoff(for: .iOS) == "100")
+        #expect(rule.cutoff(for: .tvOS) == "100")
+        #expect(rule.cutoff(for: .visionOS) == "100")
+        #expect(rule.cutoff(for: .unknown) == rule.originalAppVersionBefore)
+        #expect(rule.cutoff(for: nil) == rule.originalAppVersionBefore)
     }
 
     @Test("configuration DSL supports #available blocks")

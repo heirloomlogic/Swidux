@@ -59,6 +59,20 @@ enum StoreKitAppEnvironment: String, Sendable, Equatable, Hashable {
     case xcode
 }
 
+/// Platform where the user originally acquired the app according to
+/// `AppTransaction.originalPlatform`.
+enum StoreKitOriginalPlatform: String, Sendable, Equatable, Hashable {
+    case iOS
+    case macOS
+    case tvOS
+    case visionOS
+    case unknown
+
+    init(rawPlatform: String) {
+        self = StoreKitOriginalPlatform(rawValue: rawPlatform) ?? .unknown
+    }
+}
+
 /// Verified app-level receipt metadata extracted from `AppTransaction.shared`.
 struct StoreKitAppTransactionInfo: Sendable, Equatable {
     let originalPurchaseDate: Date
@@ -67,6 +81,9 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
     /// receive production-only privileges such as Sandbox grandfathering or
     /// placeholder trial anchor dates.
     let environment: StoreKitAppEnvironment
+    /// Platform on which the user originally acquired the app, used for
+    /// Universal Purchase grandfathering cutoffs. `nil` when omitted by tests.
+    let originalPlatform: StoreKitOriginalPlatform?
 
     /// `true` when the app receipt comes from Apple's Sandbox or Xcode
     /// StoreKit testing environment rather than App Store Production.
@@ -75,11 +92,13 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
     init(
         originalPurchaseDate: Date,
         originalAppVersion: String,
-        environment: StoreKitAppEnvironment = .production
+        environment: StoreKitAppEnvironment = .production,
+        originalPlatform: StoreKitOriginalPlatform? = nil
     ) {
         self.originalPurchaseDate = originalPurchaseDate
         self.originalAppVersion = originalAppVersion
         self.environment = environment
+        self.originalPlatform = originalPlatform
     }
 }
 
@@ -132,8 +151,13 @@ enum StoreKitBackendPurchaseOutcome: Sendable {
 protocol StoreKitBackend: Sendable {
     func currentEntitlements() async -> [StoreKitTransactionRecord]
     func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord>
+    func subscriptionStatusUpdates() -> AsyncStream<Void>
     func appTransaction() async -> StoreKitAppTransactionInfo?
-    func isInBillingGracePeriod(for productIDs: Set<String>, groupIDs: Set<String>) async -> Bool
+    func isInBillingGracePeriod(
+        for productIDs: Set<String>,
+        groupIDs: Set<String>,
+        now: Date
+    ) async throws -> Bool
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata]
     #if !os(visionOS)
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome
@@ -145,6 +169,12 @@ protocol StoreKitBackend: Sendable {
     ) async throws -> StoreKitBackendPurchaseOutcome
     #endif
     func sync() async throws
+}
+
+extension StoreKitBackend {
+    func subscriptionStatusUpdates() -> AsyncStream<Void> {
+        AsyncStream { $0.finish() }
+    }
 }
 
 /// Production StoreKit 2 backend speaking directly to Apple's `StoreKit` APIs.
@@ -172,6 +202,19 @@ actor LiveStoreKitBackend: StoreKitBackend {
         }
     }
 
+    nonisolated func subscriptionStatusUpdates() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let task = Task {
+                for await _ in Product.SubscriptionInfo.Status.updates {
+                    if Task.isCancelled { break }
+                    continuation.yield(())
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     func appTransaction() async -> StoreKitAppTransactionInfo? {
         // Deliberately reads `AppTransaction.shared` and NEVER calls
         // `AppTransaction.refresh()` automatically, which would trigger an
@@ -179,31 +222,52 @@ actor LiveStoreKitBackend: StoreKitBackend {
         guard let result = try? await AppTransaction.shared else { return nil }
         switch result {
         case .verified(let appTransaction):
+            let rawPlatform: String
+            if #available(iOS 18.4, macOS 15.4, tvOS 18.4, watchOS 11.4, visionOS 2.4, *) {
+                rawPlatform = appTransaction.originalPlatform.rawValue
+            } else {
+                rawPlatform = appTransaction.originalPlatformStringRepresentation
+            }
             return StoreKitAppTransactionInfo(
                 originalPurchaseDate: appTransaction.originalPurchaseDate,
                 originalAppVersion: appTransaction.originalAppVersion,
-                environment: Self.environment(from: appTransaction.environment)
+                environment: Self.environment(from: appTransaction.environment),
+                originalPlatform: StoreKitOriginalPlatform(rawPlatform: rawPlatform)
             )
         case .unverified:
             return nil
         }
     }
 
-    func isInBillingGracePeriod(for productIDs: Set<String>, groupIDs: Set<String>) async -> Bool {
+    func isInBillingGracePeriod(
+        for productIDs: Set<String>,
+        groupIDs: Set<String>,
+        now: Date
+    ) async throws -> Bool {
         guard !productIDs.isEmpty, !groupIDs.isEmpty else { return false }
+        var firstError: (any Error)?
         for groupID in groupIDs {
-            guard let statuses = try? await Product.SubscriptionInfo.status(for: groupID) else {
-                continue
-            }
-            for status in statuses where status.state == .inGracePeriod {
-                if case .verified(let transaction) = status.transaction,
-                    case .verified = status.renewalInfo,
-                    productIDs.contains(transaction.productID),
-                    transaction.revocationDate == nil
-                {
-                    return true
+            do {
+                let statuses = try await Product.SubscriptionInfo.status(for: groupID)
+                for status in statuses where status.state == .inGracePeriod {
+                    if case .verified(let transaction) = status.transaction,
+                        case .verified(let renewalInfo) = status.renewalInfo,
+                        productIDs.contains(transaction.productID),
+                        transaction.revocationDate == nil,
+                        !transaction.isUpgraded,
+                        renewalInfo.gracePeriodExpirationDate.map({ $0 > now }) ?? true
+                    {
+                        return true
+                    }
+                }
+            } catch {
+                if firstError == nil {
+                    firstError = error
                 }
             }
+        }
+        if let firstError {
+            throw firstError
         }
         return false
     }

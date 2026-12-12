@@ -525,6 +525,24 @@ struct PaywallPluginTests {
         var iterator = mock.customerInfoStream().makeAsyncIterator()
         #expect(await iterator.next() == info)
     }
+
+    @Test("PaywallAction and MockPaywallService conform to Hashable")
+    func paywallActionAndMockServiceHashable() {
+        let actions: Set<PaywallAction> = [
+            .request(reason: "a"),
+            .request(reason: "a"),
+            .refreshCustomerInfo,
+            .reset,
+        ]
+        #expect(actions.count == 3)
+
+        let services: Set<MockPaywallService> = [
+            MockPaywallService(isPro: true),
+            MockPaywallService(isPro: true),
+            MockPaywallService(isPro: false),
+        ]
+        #expect(services.count == 2)
+    }
 }
 
 // MARK: - Test fixtures
