@@ -35,4 +35,7 @@ public enum PaywallAction: Sendable, Equatable {
     case dismissCustomerCenter
     /// Open the system Manage Subscriptions screen.
     case openManageSubscriptions
+    /// Reset paywall state, cancel active customer-info observation, and clear
+    /// any cached entitlement on the underlying service (e.g. on sign-out).
+    case reset
 }

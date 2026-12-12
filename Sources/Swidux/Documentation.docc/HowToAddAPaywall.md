@@ -216,7 +216,7 @@ RootView()
     }
 ```
 
-If you are still on `SimulatedPaywallService` with the `SwiduxDevPaywallUI` sheet, the `.devPaywall(state:service:onAction:)` call is replaced, not kept, when you adopt RevenueCat. See "Moving to a real provider" in <doc:PluginPaywallReference> for the exact change.
+If you are still on `SimulatedPaywallService` with the `SwiduxDevPaywallUI` sheet, the `.devPaywall(store:state:service:action:)` call is replaced, not kept, when you adopt RevenueCat. See "Moving to a real provider" in <doc:PluginPaywallReference> for the exact change.
 
 Trigger presentation by dispatching `.paywall(.request(reason:))` with a short identifier describing why you're asking. The reason is stored in `store.paywall.requestedReason` so the sheet can tailor its copy.
 
@@ -244,7 +244,7 @@ Use `store.paywall.trial` and `store.paywall.isPaid` for trial banners or post-t
 if !store.paywall.isPaid {
     switch store.paywall.trial {
     case .active:
-        if let days = store.paywall.trial.daysRemaining {
+        if let days = store.paywall.trial.daysRemaining(from: Date()) {
             Text("\(days) days left in your free trial")
         }
     case .expired:

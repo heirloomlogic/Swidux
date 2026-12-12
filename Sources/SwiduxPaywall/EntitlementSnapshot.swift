@@ -4,9 +4,9 @@
 //
 
 /// Provider-agnostic snapshot of the user's entitlement status.
-public struct EntitlementSnapshot: Sendable, Equatable {
+public struct EntitlementSnapshot: Sendable, Equatable, Hashable {
     /// Where a snapshot came from and whether it completes an entitlement read.
-    public enum Source: Sendable, Equatable {
+    public enum Source: Sendable, Equatable, Hashable {
         /// A response or update from the live provider.
         case live
         /// A cached fallback completing a one-shot read.
@@ -20,6 +20,9 @@ public struct EntitlementSnapshot: Sendable, Equatable {
     public let isPro: Bool
     /// `true` when the user owns a permanent/lifetime license.
     public let hasPermanentLicense: Bool
+    /// `true` when the user's active pro subscription is currently in a
+    /// billing grace period while renewal payment retries.
+    public let isInBillingGracePeriod: Bool
     /// Lifecycle state of the user's free trial, if any.
     public let trial: TrialStatus
     /// Provenance used by ``PaywallPlugin`` to distinguish provisional cache
@@ -33,16 +36,19 @@ public struct EntitlementSnapshot: Sendable, Equatable {
     /// - Parameters:
     ///   - isPro: Whether the user holds an active pro subscription.
     ///   - hasPermanentLicense: Whether the user owns a permanent/lifetime license.
+    ///   - isInBillingGracePeriod: Whether the active subscription is in a billing grace period.
     ///   - trial: Current free-trial status.
     ///   - source: Provenance of the snapshot.
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
         source: Source = .live
     ) {
         self.isPro = isPro
         self.hasPermanentLicense = hasPermanentLicense
+        self.isInBillingGracePeriod = isInBillingGracePeriod
         self.trial = trial
         self.source = source
     }

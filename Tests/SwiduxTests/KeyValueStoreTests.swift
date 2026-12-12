@@ -99,12 +99,36 @@ struct InMemoryKeyValueStoreTests {
         #expect(store.contains(.greeting) == false)
     }
 
-    @Test("Decode failure on type mismatch returns nil")
+    @Test("Decode failure on type mismatch returns nil and lookup reports undecodable")
     func decodeFailureReturnsNil() {
         let store = InMemoryKeyValueStore()
         store.setValue(42, for: .answer)
         #expect(store.value(.answerAsString) == nil)
+        guard case .undecodable = store.lookup(.answerAsString) else {
+            Issue.record("Expected .undecodable lookup result")
+            return
+        }
         #expect(store.contains(.answer))
+    }
+
+    @Test("lookup distinguishes missing, found, undecodable, and unreadable")
+    func lookupReportsOutcomes() {
+        let store = InMemoryKeyValueStore()
+        #expect(store.lookup(.greeting) == .missing)
+        store.setValue("hello", for: .greeting)
+        #expect(store.lookup(.greeting) == .found("hello"))
+
+        store.setUnreadable(true, for: .greeting)
+        #expect(store.lookup(.greeting) == .unreadable)
+        #expect(store.value(.greeting) == nil)
+        #expect(!store.setValue("world", for: .greeting))
+        store.setUnreadable(false, for: .greeting)
+        #expect(store.lookup(.greeting) == .found("hello"))
+
+        store.setAllUnreadable(true)
+        #expect(store.lookup(.greeting) == .unreadable)
+        store.setAllUnreadable(false)
+        #expect(store.lookup(.greeting) == .found("hello"))
     }
 
     @Test("Concurrent writes from multiple tasks do not corrupt state")
@@ -184,14 +208,19 @@ struct UserDefaultsKeyValueStoreTests {
         #expect(store.contains(.greeting) == false)
     }
 
-    @Test("Decode failure on type mismatch returns nil")
+    @Test("Decode failure on type mismatch returns nil and lookup reports undecodable")
     func decodeFailureReturnsNil() throws {
         let (defaults, teardown) = try makeSuite()
         defer { teardown() }
         let store = UserDefaultsKeyValueStore(suite: defaults)
 
+        #expect(store.lookup(.answerAsString) == .missing)
         store.setValue(42, for: .answer)
         #expect(store.value(.answerAsString) == nil)
+        guard case .undecodable = store.lookup(.answerAsString) else {
+            Issue.record("Expected .undecodable lookup result")
+            return
+        }
         #expect(store.contains(.answer))
     }
 

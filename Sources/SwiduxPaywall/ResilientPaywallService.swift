@@ -8,21 +8,24 @@ import Swidux
 import Synchronization
 
 /// `Codable` mirror of ``EntitlementSnapshot`` (which is not `Codable`) so the
-/// last-known-good entitlement can be persisted through a ``/Swidux/KeyValueStore``.
-public struct CachedEntitlement: Codable, Sendable, Equatable {
+/// last-known-good entitlement can be persisted through a ``/Swidux/SecureKeyValueStore``.
+package struct CachedEntitlement: Codable, Sendable, Equatable {
     /// `true` when the user had an active pro subscription at the time of caching.
-    public var isPro: Bool
+    package var isPro: Bool
     /// `true` when the user owned a permanent/lifetime license at the time of caching.
-    public var hasPermanentLicense: Bool
+    package var hasPermanentLicense: Bool
+    /// `true` when the active pro subscription was in a billing grace period at the time of caching.
+    package var isInBillingGracePeriod: Bool
     /// Trial status at the time of caching.
-    public var trial: TrialStatus
+    package var trial: TrialStatus
     /// When this snapshot was captured from a live read. Drives the staleness
     /// policy in ``ResilientPaywallService``.
-    public var cachedAt: Date
+    package var cachedAt: Date
 
     private enum CodingKeys: String, CodingKey {
         case isPro
         case hasPermanentLicense
+        case isInBillingGracePeriod
         case trial
         case cachedAt
     }
@@ -32,16 +35,19 @@ public struct CachedEntitlement: Codable, Sendable, Equatable {
     /// - Parameters:
     ///   - isPro: Whether an active pro subscription was held.
     ///   - hasPermanentLicense: Whether a permanent/lifetime license was owned.
+    ///   - isInBillingGracePeriod: Whether the active subscription was in a billing grace period.
     ///   - trial: Free-trial status at the time of caching.
     ///   - cachedAt: When the snapshot was captured from a live read.
-    public init(
+    package init(
         isPro: Bool,
         hasPermanentLicense: Bool,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
         cachedAt: Date = Date()
     ) {
         self.isPro = isPro
         self.hasPermanentLicense = hasPermanentLicense
+        self.isInBillingGracePeriod = isInBillingGracePeriod
         self.trial = trial
         self.cachedAt = cachedAt
     }
@@ -51,51 +57,52 @@ public struct CachedEntitlement: Codable, Sendable, Equatable {
     /// - Parameters:
     ///   - snapshot: The live entitlement snapshot to cache.
     ///   - cachedAt: When the snapshot was captured from a live read.
-    public init(_ snapshot: EntitlementSnapshot, cachedAt: Date = Date()) {
+    package init(_ snapshot: EntitlementSnapshot, cachedAt: Date = Date()) {
         self.isPro = snapshot.isPro
         self.hasPermanentLicense = snapshot.hasPermanentLicense
+        self.isInBillingGracePeriod = snapshot.isInBillingGracePeriod
         self.trial = snapshot.trial
         self.cachedAt = cachedAt
     }
 
-    /// Decodes a cached entitlement, defaulting `trial` to `.none` when absent
-    /// so entries written by earlier versions remain readable.
+    /// Decodes a cached entitlement.
     ///
     /// - Parameter decoder: The decoder to read from.
     /// - Throws: `DecodingError` if required fields are missing or malformed.
-    public init(from decoder: any Decoder) throws {
+    package init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.isPro = try container.decode(Bool.self, forKey: .isPro)
         self.hasPermanentLicense = try container.decode(Bool.self, forKey: .hasPermanentLicense)
+        self.isInBillingGracePeriod =
+            try container.decodeIfPresent(Bool.self, forKey: .isInBillingGracePeriod) ?? false
         self.trial = try container.decodeIfPresent(TrialStatus.self, forKey: .trial) ?? .none
         self.cachedAt = try container.decode(Date.self, forKey: .cachedAt)
     }
 
     /// The equivalent ``EntitlementSnapshot``, identified as a cached read.
-    public var snapshot: EntitlementSnapshot {
+    package var snapshot: EntitlementSnapshot {
         EntitlementSnapshot(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
+            isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial,
             source: .cache
         )
     }
 
-    /// Equality compares entitlement content only — `cachedAt` is transient
-    /// bookkeeping.
-    public static func == (lhs: CachedEntitlement, rhs: CachedEntitlement) -> Bool {
-        lhs.isPro == rhs.isPro
-            && lhs.hasPermanentLicense == rhs.hasPermanentLicense
-            && lhs.trial == rhs.trial
+    /// Compares entitlement fields only, ignoring `cachedAt` bookkeeping.
+    package func hasSameEntitlement(as other: CachedEntitlement) -> Bool {
+        isPro == other.isPro
+            && hasPermanentLicense == other.hasPermanentLicense
+            && isInBillingGracePeriod == other.isInBillingGracePeriod
+            && trial == other.trial
     }
 }
 
 extension KVKey where Value == CachedEntitlement {
-    /// The last entitlement snapshot a successful read delivered. Versioned so a
-    /// future shape change declares a new key rather than silently failing to
-    /// decode (``/Swidux/KeyValueStore`` has no migration).
-    public static let lastKnownEntitlement = KVKey<CachedEntitlement>(
-        "swidux.paywall.lastKnownEntitlement.v2"
+    /// The last entitlement snapshot a successful read delivered.
+    package static let lastKnownEntitlement = KVKey<CachedEntitlement>(
+        "swidux.paywall.lastKnownEntitlement.v3"
     )
 }
 
@@ -154,7 +161,7 @@ extension KVKey where Value == CachedEntitlement {
 /// fails.
 public struct ResilientPaywallService: PaywallService {
     private let base: any PaywallService
-    private let store: any KeyValueStore
+    private let store: any SecureKeyValueStore
     /// Total attempts at a live `customerInfo()` read before falling back to cache.
     private let maxAttempts: Int
     /// When `true`, ``customerInfoStream()`` yields the persisted last-known-good
@@ -185,7 +192,7 @@ public struct ResilientPaywallService: PaywallService {
     ///   - now: Clock read for cache stamping and staleness; injectable for tests.
     public init(
         base: any PaywallService,
-        store: any KeyValueStore,
+        store: any SecureKeyValueStore,
         maxAttempts: Int = 2,
         seedsFromCache: Bool = true,
         maxCacheAge: Duration = .seconds(72 * 3600),
@@ -421,7 +428,15 @@ public struct ResilientPaywallService: PaywallService {
                 }
                 return pending
             case nil:
-                return store.value(.lastKnownEntitlement)
+                switch store.lookup(.lastKnownEntitlement) {
+                case .found(let cached):
+                    return cached
+                case .undecodable:
+                    _ = store.removeValue(for: .lastKnownEntitlement)
+                    return nil
+                case .missing, .unreadable:
+                    return nil
+                }
             }
         }
     }
@@ -443,6 +458,7 @@ public struct ResilientPaywallService: PaywallService {
         let skewTolerance = min(60, maxCacheAgeInterval)
         if age >= -skewTolerance, age <= maxCacheAgeInterval {
             let isPro: Bool
+            let isInBillingGracePeriod: Bool
             let resolvedTrial: TrialStatus
             switch cached.trial {
             case .active(let startedAt, let expiresAt):
@@ -454,17 +470,22 @@ public struct ResilientPaywallService: PaywallService {
                     // active; once expired offline without a permanent license, it
                     // must not stay `isPro == true`.
                     isPro = cached.hasPermanentLicense ? cached.isPro : false
+                    isInBillingGracePeriod =
+                        cached.hasPermanentLicense ? cached.isInBillingGracePeriod : false
                 } else {
                     resolvedTrial = .active(startedAt: startedAt, expiresAt: expiresAt)
                     isPro = cached.isPro
+                    isInBillingGracePeriod = cached.isInBillingGracePeriod
                 }
             case .none, .expired:
                 resolvedTrial = cached.trial
                 isPro = cached.isPro
+                isInBillingGracePeriod = cached.isInBillingGracePeriod
             }
             return EntitlementSnapshot(
                 isPro: isPro,
                 hasPermanentLicense: cached.hasPermanentLicense,
+                isInBillingGracePeriod: isInBillingGracePeriod,
                 trial: resolvedTrial,
                 source: source
             )

@@ -3,34 +3,58 @@
 //  SwiduxDevPaywallUITests
 //
 
+import Swidux
 import SwiduxPaywall
 import SwiftUI
 import Testing
 
 @testable import SwiduxDevPaywallUI
 
+@Swidux
+private nonisolated struct DevPaywallHostState: Equatable, Sendable {
+    @Slice var paywall: PaywallState = .init()
+}
+
+private enum DevPaywallHostAction: Sendable {
+    case paywall(PaywallAction)
+}
+
 @Suite("SwiduxDevPaywallUI")
 @MainActor
 struct DevPaywallUITests {
-    @Test("DevPaywallView is constructible with paywall state and a simulator")
+    @Test("DevPaywallView is constructible with an observed PaywallStateObserver slice")
     func devPaywallViewConstructs() {
         let service = SimulatedPaywallService()
+        let observer = PaywallState.makeObserver(from: PaywallState())
         _ = DevPaywallView(
-            state: PaywallState(),
+            state: observer,
             service: service,
             onAction: { _ in }
         )
     }
 
-    @Test("the .devPaywall modifier is applicable to a view")
-    func devPaywallModifierApplies() {
+    @Test("the .devPaywall(store:state:service:action:) modifier applies cleanly")
+    func devPaywallStoreModifierApplies() {
         let service = SimulatedPaywallService()
-        // Smoke: the modifier compiles and constructs against a real view.
-        // The opaque return type has nothing meaningful to assert.
+        let plugin = PaywallPlugin<DevPaywallHostState, DevPaywallHostAction>(
+            state: \.paywall,
+            action: DevPaywallHostAction.paywall,
+            extractAction: {
+                guard case .paywall(let action) = $0 else { return nil }
+                return action
+            },
+            service: service
+        )
+        let store = Store(
+            initialState: DevPaywallHostState(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
         _ = Color.clear.devPaywall(
-            state: PaywallState(isPro: true),
+            store: store,
+            state: \.paywall,
             service: service,
-            onAction: { _ in }
+            action: DevPaywallHostAction.paywall
         )
     }
 
@@ -38,11 +62,12 @@ struct DevPaywallUITests {
     func devPaywallSupportsPaywallStateObserver() {
         let service = SimulatedPaywallService()
         let observer = PaywallState.makeObserver(
-            from: PaywallState(isPro: true, isPresented: true)
+            from: PaywallState(isPro: true, requestedReason: "export")
         )
 
         #expect(observer.isPaid == true)
         #expect(observer.isGateSatisfied == true)
+        #expect(observer.isPresented == true)
         _ = DevPaywallView(
             state: observer,
             service: service,
@@ -55,20 +80,29 @@ struct DevPaywallUITests {
         )
     }
 
-    @Test("DevPaywallView accepts trial and free snapshots via body construction")
-    func devPaywallAcceptsTrialAndFreeSnapshots() {
+    @Test("DevPaywallView accepts trial, billing grace, and free observers")
+    func devPaywallAcceptsTrialAndFreeObservers() {
         let service = SimulatedPaywallService()
         let start = Date(timeIntervalSince1970: 1_000_000)
         let end = start.addingTimeInterval(7 * 86_400)
         let trialState = PaywallState(
             isPro: true,
+            isInBillingGracePeriod: true,
             trial: .active(startedAt: start, expiresAt: end),
             requestedReason: "Export PDF"
         )
         #expect(trialState.isPaid == false)
         #expect(trialState.isGateSatisfied == true)
 
-        _ = DevPaywallView(state: trialState, service: service, onAction: { _ in })
-        _ = DevPaywallView(state: PaywallState(), service: service, onAction: { _ in })
+        _ = DevPaywallView(
+            state: PaywallState.makeObserver(from: trialState),
+            service: service,
+            onAction: { _ in }
+        )
+        _ = DevPaywallView(
+            state: PaywallState.makeObserver(from: PaywallState()),
+            service: service,
+            onAction: { _ in }
+        )
     }
 }

@@ -29,12 +29,11 @@ struct PaywallSliceWiringTests {
             paywall: PaywallState(
                 isPro: true,
                 hasPermanentLicense: true,
-                isPresented: true,
+                isInBillingGracePeriod: true,
                 requestedReason: "export",
                 isLoading: true,
                 error: "network",
-                isCustomerCenterPresented: true,
-                isObservingCustomerInfo: true
+                isCustomerCenterPresented: true
             ),
             unrelated: 7
         )
@@ -49,12 +48,12 @@ struct PaywallSliceWiringTests {
         #expect(observer.unrelated == 7)
         #expect(observer.paywall.isPro == true)
         #expect(observer.paywall.hasPermanentLicense == true)
+        #expect(observer.paywall.isInBillingGracePeriod == true)
         #expect(observer.paywall.isPresented == true)
         #expect(observer.paywall.requestedReason == "export")
         #expect(observer.paywall.isLoading == true)
         #expect(observer.paywall.error == "network")
         #expect(observer.paywall.isCustomerCenterPresented == true)
-        #expect(observer.paywall.isObservingCustomerInfo == true)
     }
 
     @Test("The slice observer survives a change to a sibling property")
@@ -76,10 +75,19 @@ struct PaywallSliceWiringTests {
         let original = populated()
         let observer = PaywallSliceRoot.makeObserver(from: original)
 
-        var next = original
-        next.paywall.isPresented = false
-        next.paywall.requestedReason = nil
-        PaywallSliceRoot.apply(next, to: observer)
+        let cleared = PaywallSliceRoot(
+            paywall: PaywallState(
+                isPro: true,
+                hasPermanentLicense: true,
+                isInBillingGracePeriod: true,
+                requestedReason: nil,
+                isLoading: true,
+                error: "network",
+                isCustomerCenterPresented: true
+            ),
+            unrelated: 7
+        )
+        PaywallSliceRoot.apply(cleared, to: observer)
 
         #expect(observer.paywall.isPresented == false)
         #expect(observer.paywall.requestedReason == nil)

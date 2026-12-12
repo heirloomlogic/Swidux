@@ -9,28 +9,53 @@ import os
 
 extension KVKey where Value == Date {
     /// Persisted timestamp marking the start of an app-level StoreKit free
-    /// trial when a ``/Swidux/KeyValueStore`` is used as a trial anchor or
-    /// fallback.
-    public static let storeKitTrialStartDate = KVKey<Date>(
+    /// trial when a ``/Swidux/SecureKeyValueStore`` is used as a trial anchor
+    /// or fallback.
+    package static let storeKitTrialStartDate = KVKey<Date>(
         "swidux.storekit.trialStartDate.v1"
     )
 
     /// High-water wall-clock timestamp recorded alongside StoreKit app-level
     /// trials so rolling the device clock backward cannot re-open a trial.
-    public static let storeKitTrialLastSeenDate = KVKey<Date>(
+    package static let storeKitTrialLastSeenDate = KVKey<Date>(
         "swidux.storekit.trialLastSeenDate.v1"
     )
 }
 
+package enum StoreKitRuleKind: Sendable {
+    case subscription(Set<String>)
+    case lifetime(Set<String>)
+    case trial(Trial)
+    case grandfather(Grandfather)
+}
+
+/// Conformance token restricting ``StoreKitPaywallRule`` to built-in rules
+/// defined by `SwiduxStoreKitPaywall`.
+public struct StoreKitPaywallRuleSeal: Sendable {
+    package let kind: StoreKitRuleKind
+
+    package init(_ kind: StoreKitRuleKind) {
+        self.kind = kind
+    }
+}
+
 /// A declarative rule accepted inside a ``StoreKitPaywallConfiguration``
 /// builder block.
-public protocol StoreKitPaywallRule: Sendable {}
+public protocol StoreKitPaywallRule: Sendable {
+    /// Internal conformance witness preventing external conformances.
+    var ruleSeal: StoreKitPaywallRuleSeal { get }
+}
 
 /// Declares one or more StoreKit subscription product identifiers that grant
 /// `EntitlementSnapshot.isPro`.
-public struct Subscription: StoreKitPaywallRule, Equatable, Sendable {
+public struct Subscription: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     /// StoreKit product identifiers that grant pro subscription access.
     public let productIDs: Set<String>
+
+    /// Internal conformance witness for builder accumulation.
+    public var ruleSeal: StoreKitPaywallRuleSeal {
+        StoreKitPaywallRuleSeal(.subscription(productIDs))
+    }
 
     /// Declares one or more subscription product identifiers.
     ///
@@ -51,9 +76,14 @@ public struct Subscription: StoreKitPaywallRule, Equatable, Sendable {
 
 /// Declares one or more StoreKit non-consumable product identifiers that grant
 /// `EntitlementSnapshot.hasPermanentLicense`.
-public struct Lifetime: StoreKitPaywallRule, Equatable, Sendable {
+public struct Lifetime: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     /// StoreKit product identifiers that grant a permanent/lifetime license.
     public let productIDs: Set<String>
+
+    /// Internal conformance witness for builder accumulation.
+    public var ruleSeal: StoreKitPaywallRuleSeal {
+        StoreKitPaywallRuleSeal(.lifetime(productIDs))
+    }
 
     /// Declares one or more lifetime product identifiers.
     ///
@@ -83,23 +113,21 @@ public enum TrialAnchor: Sendable {
     /// (`originalPurchaseDate`), without ever triggering an unprompted
     /// `AppTransaction.refresh()` sign-in sheet.
     ///
-    /// When `fallbackStore` is supplied (prefer `KeychainKeyValueStore`), it
-    /// is used if `AppTransaction.shared` is unavailable, unverified, or
-    /// running in Apple's Sandbox environment (TestFlight and App Store Review,
-    /// where Apple hardcodes `originalPurchaseDate` to August 1, 2013), and
-    /// retains the earliest observed non-sandbox start date across launches.
-    /// When `fallbackStore` is `nil` and `AppTransaction.shared` is
-    /// unavailable or sandboxed, the trial fails closed to `TrialStatus.none`.
-    case appTransaction(fallbackStore: (any KeyValueStore)? = nil)
+    /// `fallbackStore` (typically ``/Swidux/KeychainKeyValueStore``) is used if
+    /// `AppTransaction.shared` is unavailable, unverified, or running in Apple's
+    /// Sandbox environment (TestFlight and App Store Review, where Apple
+    /// hardcodes `originalPurchaseDate` to August 1, 2013), and retains the
+    /// earliest observed non-sandbox start date across launches.
+    case appTransaction(fallbackStore: any SecureKeyValueStore)
 
     /// Anchors the trial start to the first-launch timestamp recorded in the
-    /// provided ``/Swidux/KeyValueStore`` (`KeychainKeyValueStore` strongly
-    /// recommended so reinstalls or plist edits do not reset the trial).
+    /// provided ``/Swidux/SecureKeyValueStore`` (``/Swidux/KeychainKeyValueStore``
+    /// in production so reinstalls or plist edits do not reset the trial).
     ///
     /// Useful when introducing a trial to an app that already has existing
     /// free installs whose `AppTransaction.originalPurchaseDate` predates the
     /// paywall rollout.
-    case keyValueStore(any KeyValueStore)
+    case keyValueStore(any SecureKeyValueStore)
 }
 
 /// Configures an app-level full-access free trial window.
@@ -119,6 +147,11 @@ public struct Trial: StoreKitPaywallRule, Sendable {
     /// access). Defaults to 60 seconds.
     public let clockSkewTolerance: Duration
 
+    /// Internal conformance witness for builder accumulation.
+    public var ruleSeal: StoreKitPaywallRuleSeal {
+        StoreKitPaywallRuleSeal(.trial(self))
+    }
+
     /// Creates a trial configuration.
     ///
     /// - Parameters:
@@ -127,7 +160,7 @@ public struct Trial: StoreKitPaywallRule, Sendable {
     ///   - clockSkewTolerance: Maximum tolerated backward clock skew.
     public init(
         duration: Duration,
-        anchor: TrialAnchor = .appTransaction(),
+        anchor: TrialAnchor,
         clockSkewTolerance: Duration = .seconds(60)
     ) {
         self.duration = duration < .zero ? .zero : duration
@@ -141,7 +174,7 @@ public struct Trial: StoreKitPaywallRule, Sendable {
     ///   - count: Number of days (non-positive values clamp to zero).
     ///   - anchor: Where the trial start date is anchored.
     /// - Returns: A configured ``Trial`` rule.
-    public static func days(_ count: Int, anchor: TrialAnchor = .appTransaction()) -> Trial {
+    public static func days(_ count: Int, anchor: TrialAnchor) -> Trial {
         let clamped = min(max(0, count), 36_500)
         return Trial(duration: .seconds(Int64(clamped) * 86_400), anchor: anchor)
     }
@@ -152,22 +185,9 @@ public struct Trial: StoreKitPaywallRule, Sendable {
     ///   - count: Number of weeks (non-positive values clamp to zero).
     ///   - anchor: Where the trial start date is anchored.
     /// - Returns: A configured ``Trial`` rule.
-    public static func weeks(_ count: Int, anchor: TrialAnchor = .appTransaction()) -> Trial {
+    public static func weeks(_ count: Int, anchor: TrialAnchor) -> Trial {
         let clamped = min(max(0, count), 5_200)
         return Trial(duration: .seconds(Int64(clamped) * 7 * 86_400), anchor: anchor)
-    }
-
-    /// Creates a trial lasting an explicit `Duration`.
-    ///
-    /// - Parameters:
-    ///   - duration: Length of the free-trial window.
-    ///   - anchor: Where the trial start date is anchored.
-    /// - Returns: A configured ``Trial`` rule.
-    public static func duration(
-        _ duration: Duration,
-        anchor: TrialAnchor = .appTransaction()
-    ) -> Trial {
-        Trial(duration: duration, anchor: anchor)
     }
 
     /// Returns a copy of this trial with a different ``TrialAnchor``.
@@ -206,17 +226,22 @@ public struct Trial: StoreKitPaywallRule, Sendable {
 /// > `CFBundleVersion` (the build number, e.g. `"42"`). On macOS, it contains
 /// > `CFBundleShortVersionString` (the marketing version, e.g. `"1.9"`). Pass
 /// > the matching cutoff for each platform.
-public struct Grandfather: StoreKitPaywallRule, Equatable, Sendable {
+public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     /// Exclusive version cutoff; users with an earlier `originalAppVersion`
     /// receive a permanent license.
-    public let beforeAppVersion: String
+    public let originalAppVersionBefore: String
+
+    /// Internal conformance witness for builder accumulation.
+    public var ruleSeal: StoreKitPaywallRuleSeal {
+        StoreKitPaywallRuleSeal(.grandfather(self))
+    }
 
     /// Creates a grandfathering rule.
     ///
-    /// - Parameter beforeAppVersion: Exclusive version cutoff compared
+    /// - Parameter originalAppVersionBefore: Exclusive version cutoff compared
     ///   numerically by dot-separated components.
-    public init(beforeAppVersion: String) {
-        self.beforeAppVersion = beforeAppVersion
+    public init(originalAppVersionBefore: String) {
+        self.originalAppVersionBefore = originalAppVersionBefore
     }
 
     /// Creates a grandfathering rule with platform-specific version cutoffs.
@@ -226,9 +251,9 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Sendable {
     ///   - macOSVersionBefore: Exclusive macOS marketing-version cutoff (`CFBundleShortVersionString`).
     public init(iOSBuildBefore: String, macOSVersionBefore: String) {
         #if os(macOS)
-        self.beforeAppVersion = macOSVersionBefore
+        self.originalAppVersionBefore = macOSVersionBefore
         #else
-        self.beforeAppVersion = iOSBuildBefore
+        self.originalAppVersionBefore = iOSBuildBefore
         #endif
     }
 }
@@ -317,15 +342,15 @@ public enum StoreKitPaywallConfigurationBuilder {
 /// // One-liner preset: 14-day full-usage trial + lifetime unlock
 /// let config = StoreKitPaywallConfiguration.lifetime(
 ///     productID: "com.example.app.lifetime",
-///     trial: .days(14)
+///     trial: .days(14, anchor: .appTransaction(fallbackStore: keychain))
 /// )
 ///
 /// // Declarative DSL: subscriptions + lifetime + trial + grandfathering
 /// let hybrid = StoreKitPaywallConfiguration {
 ///     Subscription("com.example.pro.monthly", "com.example.pro.annual")
 ///     Lifetime("com.example.pro.lifetime")
-///     Trial.weeks(2).anchored(.appTransaction(fallbackStore: keychain))
-///     Grandfather(beforeAppVersion: "2.0")
+///     Trial.weeks(2, anchor: .appTransaction(fallbackStore: keychain))
+///     Grandfather(originalAppVersionBefore: "2.0")
 /// }
 /// ```
 public struct StoreKitPaywallConfiguration: Sendable {
@@ -335,9 +360,8 @@ public struct StoreKitPaywallConfiguration: Sendable {
     public let lifetimeProductIDs: Set<String>
     /// Optional app-level free trial window.
     public let trial: Trial?
-    /// Optional exclusive `originalAppVersion` cutoff granting permanent access
-    /// to earlier paid users.
-    public let grandfatherBeforeAppVersion: String?
+    /// Optional grandfathering rule granting permanent access to earlier paid users.
+    public let grandfather: Grandfather?
 
     /// Union of all configured subscription and lifetime product identifiers.
     public var allProductIDs: Set<String> {
@@ -350,23 +374,23 @@ public struct StoreKitPaywallConfiguration: Sendable {
     ///   - subscriptionProductIDs: Subscription product identifiers granting `isPro`.
     ///   - lifetimeProductIDs: Non-consumable product identifiers granting `hasPermanentLicense`.
     ///   - trial: Optional app-level free trial configuration.
-    ///   - grandfatherBeforeAppVersion: Optional exclusive cutoff version for grandfathering.
+    ///   - grandfather: Optional grandfathering cutoff rule.
     public init(
         subscriptionProductIDs: Set<String> = [],
         lifetimeProductIDs: Set<String> = [],
         trial: Trial? = nil,
-        grandfatherBeforeAppVersion: String? = nil
+        grandfather: Grandfather? = nil
     ) {
         self.subscriptionProductIDs = subscriptionProductIDs
         self.lifetimeProductIDs = lifetimeProductIDs
         self.trial = trial
-        self.grandfatherBeforeAppVersion = grandfatherBeforeAppVersion
+        self.grandfather = grandfather
         #if DEBUG
         Self.validateInDebug(
             subscriptionProductIDs: subscriptionProductIDs,
             lifetimeProductIDs: lifetimeProductIDs,
             trial: trial,
-            grandfatherBeforeAppVersion: grandfatherBeforeAppVersion
+            grandfather: grandfather
         )
         #endif
     }
@@ -381,20 +405,18 @@ public struct StoreKitPaywallConfiguration: Sendable {
         var subscriptions: Set<String> = []
         var lifetimes: Set<String> = []
         var trial: Trial?
-        var grandfather: String?
+        var grandfather: Grandfather?
 
         for rule in content() {
-            switch rule {
-            case let sub as Subscription:
-                subscriptions.formUnion(sub.productIDs)
-            case let life as Lifetime:
-                lifetimes.formUnion(life.productIDs)
-            case let trialRule as Trial:
+            switch rule.ruleSeal.kind {
+            case .subscription(let productIDs):
+                subscriptions.formUnion(productIDs)
+            case .lifetime(let productIDs):
+                lifetimes.formUnion(productIDs)
+            case .trial(let trialRule):
                 trial = trialRule
-            case let grandfatherRule as Grandfather:
-                grandfather = grandfatherRule.beforeAppVersion
-            default:
-                break
+            case .grandfather(let grandfatherRule):
+                grandfather = grandfatherRule
             }
         }
 
@@ -402,7 +424,7 @@ public struct StoreKitPaywallConfiguration: Sendable {
             subscriptionProductIDs: subscriptions,
             lifetimeProductIDs: lifetimes,
             trial: trial,
-            grandfatherBeforeAppVersion: grandfather
+            grandfather: grandfather
         )
     }
 
@@ -411,7 +433,7 @@ public struct StoreKitPaywallConfiguration: Sendable {
         subscriptionProductIDs: Set<String>,
         lifetimeProductIDs: Set<String>,
         trial: Trial?,
-        grandfatherBeforeAppVersion: String?
+        grandfather: Grandfather?
     ) {
         let logger = Logger(subsystem: "Swidux", category: "StoreKitPaywall")
         let overlap = subscriptionProductIDs.intersection(lifetimeProductIDs)
@@ -427,7 +449,7 @@ public struct StoreKitPaywallConfiguration: Sendable {
         if subscriptionProductIDs.isEmpty
             && lifetimeProductIDs.isEmpty
             && trial == nil
-            && grandfatherBeforeAppVersion == nil
+            && grandfather == nil
         {
             logger.warning(
                 "StoreKitPaywallConfiguration has no products, trial, or grandfathering configured."
@@ -437,22 +459,22 @@ public struct StoreKitPaywallConfiguration: Sendable {
     #endif
 
     /// Preset for a one-time lifetime unlock with an optional app-level free
-    /// trial and optional grandfathering cutoff.
+    /// trial and optional grandfathering rule.
     ///
     /// - Parameters:
     ///   - productID: Non-consumable product identifier granting lifetime access.
-    ///   - trial: Optional app-level free trial (e.g. `.days(14)` or `.weeks(2)`).
-    ///   - grandfatherBeforeAppVersion: Optional exclusive version cutoff.
+    ///   - trial: Optional app-level free trial.
+    ///   - grandfather: Optional grandfathering cutoff rule.
     /// - Returns: A configured ``StoreKitPaywallConfiguration``.
     public static func lifetime(
         productID: String,
         trial: Trial? = nil,
-        grandfatherBeforeAppVersion: String? = nil
+        grandfather: Grandfather? = nil
     ) -> StoreKitPaywallConfiguration {
         StoreKitPaywallConfiguration(
             lifetimeProductIDs: [productID],
             trial: trial,
-            grandfatherBeforeAppVersion: grandfatherBeforeAppVersion
+            grandfather: grandfather
         )
     }
 
@@ -462,17 +484,17 @@ public struct StoreKitPaywallConfiguration: Sendable {
     /// - Parameters:
     ///   - productIDs: Non-consumable product identifiers granting lifetime access.
     ///   - trial: Optional app-level free trial.
-    ///   - grandfatherBeforeAppVersion: Optional exclusive version cutoff.
+    ///   - grandfather: Optional grandfathering cutoff rule.
     /// - Returns: A configured ``StoreKitPaywallConfiguration``.
     public static func lifetime(
         productIDs: some Sequence<String>,
         trial: Trial? = nil,
-        grandfatherBeforeAppVersion: String? = nil
+        grandfather: Grandfather? = nil
     ) -> StoreKitPaywallConfiguration {
         StoreKitPaywallConfiguration(
             lifetimeProductIDs: Set(productIDs),
             trial: trial,
-            grandfatherBeforeAppVersion: grandfatherBeforeAppVersion
+            grandfather: grandfather
         )
     }
 
@@ -485,19 +507,19 @@ public struct StoreKitPaywallConfiguration: Sendable {
     ///     `hasPermanentLicense`.
     ///   - trial: Optional app-level free trial (in addition to any StoreKit
     ///     introductory subscription offers).
-    ///   - grandfatherBeforeAppVersion: Optional exclusive version cutoff.
+    ///   - grandfather: Optional grandfathering cutoff rule.
     /// - Returns: A configured ``StoreKitPaywallConfiguration``.
     public static func subscriptions(
         _ productIDs: some Sequence<String>,
         lifetimeProductIDs: some Sequence<String> = [],
         trial: Trial? = nil,
-        grandfatherBeforeAppVersion: String? = nil
+        grandfather: Grandfather? = nil
     ) -> StoreKitPaywallConfiguration {
         StoreKitPaywallConfiguration(
             subscriptionProductIDs: Set(productIDs),
             lifetimeProductIDs: Set(lifetimeProductIDs),
             trial: trial,
-            grandfatherBeforeAppVersion: grandfatherBeforeAppVersion
+            grandfather: grandfather
         )
     }
 }

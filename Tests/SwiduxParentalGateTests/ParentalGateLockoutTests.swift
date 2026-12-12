@@ -37,7 +37,7 @@ private final class SlowFirstWriteStore: KeyValueStore {
     /// Writes that have finished, slow one included.
     var completedWrites: Int { landed.withLock { $0 } }
 
-    func value<Value>(_ key: KVKey<Value>) -> Value? { backing.value(key) }
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
 
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {

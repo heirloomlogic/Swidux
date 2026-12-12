@@ -7,7 +7,7 @@ import Foundation
 
 /// Lifecycle state of a user's free trial, exposed on ``EntitlementSnapshot``
 /// and ``PaywallState`` for downstream UI messaging and gating.
-public enum TrialStatus: Sendable, Equatable, Codable {
+public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
     /// No trial is active or recorded — for example, the app does not offer a
     /// trial, the user has already purchased, or trial eligibility could not be
     /// verified.
@@ -63,7 +63,7 @@ public enum TrialStatus: Sendable, Equatable, Codable {
     ///
     /// - Parameter now: Reference time used to compute remaining duration.
     /// - Returns: Non-negative finite seconds remaining, or `nil` if not active.
-    public func timeRemaining(from now: Date = Date()) -> TimeInterval? {
+    public func timeRemaining(from now: Date) -> TimeInterval? {
         guard case .active(_, let expiresAt) = self else { return nil }
         let interval = expiresAt.timeIntervalSince(now)
         guard interval.isFinite else { return 0 }
@@ -77,17 +77,11 @@ public enum TrialStatus: Sendable, Equatable, Codable {
     ///
     /// - Parameter now: Reference time used to compute remaining days.
     /// - Returns: Non-negative whole days remaining, or `nil` if not active.
-    public func daysRemaining(from now: Date = Date()) -> Int? {
+    public func daysRemaining(from now: Date) -> Int? {
         guard let remaining = timeRemaining(from: now) else { return nil }
         guard remaining > 0 else { return 0 }
         let days = ceil(remaining / 86_400)
         guard days.isFinite, days < Double(Int.max) else { return Int.max }
         return Int(days)
-    }
-
-    /// Whole days remaining from the current wall clock, or `nil` when not
-    /// active. Convenience wrapper around ``daysRemaining(from:)``.
-    public var daysRemaining: Int? {
-        daysRemaining(from: Date())
     }
 }

@@ -94,9 +94,10 @@ import os
 ///
 /// ## Sendable
 ///
-/// Marked `@unchecked Sendable`. The `Security` framework's `SecItem*` calls
-/// are thread-safe; the struct's stored properties are all themselves
-/// `Sendable` or treated so. Matches the pattern of ``UserDefaultsKeyValueStore``.
+/// Conforms directly to `Sendable`: the `Security` framework's `SecItem*`
+/// calls are thread-safe, and every stored property (`service`, `accessGroup`,
+/// `accessibility`, `encoder`, `decoder`, and `logger`) is `Sendable` under
+/// Swift 6.
 ///
 /// ## When the keychain isn't reachable
 ///
@@ -118,7 +119,7 @@ import os
 ///     // Keychain unreachable — hold it in memory for this session only.
 /// }
 /// ```
-public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
+public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
     /// Controls when stored items are readable. See Apple's
     /// `kSecAttrAccessible` documentation for the full semantics.
     public enum Accessibility: Sendable {
@@ -192,47 +193,13 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
         self.logger = logger
     }
 
-    /// Returns the decoded value, or `nil` if absent or undecodable as `Value`.
-    /// Both missing keys (`errSecItemNotFound`) and decode failures return
-    /// `nil`; only decode failures and unexpected Keychain errors are logged.
-    public func value<Value>(_ key: KVKey<Value>) -> Value? {
-        switch lookup(key) {
-        case .found(let value): return value
-        case .missing, .unreadable, .undecodable: return nil
-        }
-    }
-
-    /// The outcome of a Keychain lookup, distinguishing "no item" from the two
-    /// different ways an item can fail to read — the distinction
-    /// ``KeyValueStore/deviceIdentity(key:)`` needs so a read failure never
-    /// mints over an identity that's still there, and so a permanently
-    /// undecodable item doesn't masquerade as a transient one forever.
-    /// ``value(_:)`` collapses `.missing`, `.unreadable`, and `.undecodable`
-    /// to `nil`; use `lookup(_:)` where the distinction matters.
-    package enum LookupResult<Value> {
-        /// Found and decoded successfully.
-        case found(Value)
-        /// No item exists for this key (`errSecItemNotFound`).
-        case missing
-        /// The item itself couldn't be read: an environment condition
-        /// (locked keychain, missing entitlement) that a later read, once
-        /// the environment changes, can resolve. Callers must not treat this
-        /// like `.missing` and write over it.
-        case unreadable(OSStatus)
-        /// The item was read successfully but its bytes don't decode as
-        /// `Value`. Unlike `.unreadable`, re-reading returns the same bytes
-        /// every time — this doesn't self-resolve. Most commonly a payload
-        /// written by something other than this type (an earlier hand-rolled
-        /// wrapper, a different app version). Callers should recover if
-        /// possible (as `deviceIdentity(key:)` does for plain UTF-8 UUIDs)
-        /// or migrate/overwrite only when confirmed unrecoverable — never treat
-        /// `.unreadable` the same way.
-        case undecodable(Data)
-    }
-
-    /// Reads `key`, distinguishing `.missing` from the two read-failure
-    /// cases. See ``LookupResult``.
-    package func lookup<Value>(_ key: KVKey<Value>) -> LookupResult<Value> {
+    /// Reads `key`, distinguishing `.missing` from `.unreadable` (locked
+    /// keychain or missing entitlement) and `.undecodable(_:)` (corrupt or
+    /// non-JSON payload).
+    ///
+    /// - Parameter key: Key to read from the Keychain.
+    /// - Returns: A ``KeyValueLookupResult`` describing the read outcome.
+    public func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
         var query = baseQuery(account: key.name)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -241,7 +208,7 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         switch status {
         case errSecSuccess:
-            guard let data = result as? Data else { return .unreadable(status) }
+            guard let data = result as? Data else { return .unreadable }
             do {
                 return .found(try decoder.decode(Value.self, from: data))
             } catch {
@@ -256,7 +223,7 @@ public struct KeychainKeyValueStore: KeyValueStore, @unchecked Sendable {
             logger.error(
                 "Keychain read failed for key '\(key.name, privacy: .public)': OSStatus \(status)"
             )
-            return .unreadable(status)
+            return .unreadable
         }
     }
 

@@ -8,35 +8,16 @@ import Swidux
 import SwiduxPaywall
 import os
 
-enum TrialDateLookupResult: Sendable, Equatable {
-    case found(Date)
-    case missing
-    case unreadable
-}
-
-protocol TrialDateLookupStore: KeyValueStore {
-    func lookupTrialDate(_ key: KVKey<Date>) -> TrialDateLookupResult
-}
-
-extension KeychainKeyValueStore: TrialDateLookupStore {
-    func lookupTrialDate(_ key: KVKey<Date>) -> TrialDateLookupResult {
-        switch lookup(key) {
-        case .found(let date):
-            .found(date)
-        case .missing, .undecodable:
-            .missing
-        case .unreadable:
-            .unreadable
-        }
-    }
-}
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 /// Native StoreKit 2 ``/SwiduxPaywall/PaywallService`` with zero third-party
 /// dependencies and zero bundled UI.
 ///
 /// Supports one-time lifetime unlocks, auto-renewable subscriptions,
 /// app-level free trials (anchored to Apple-signed `AppTransaction.shared` or
-/// a ``/Swidux/KeyValueStore``), native StoreKit introductory subscription
+/// a ``/Swidux/SecureKeyValueStore``), native StoreKit introductory subscription
 /// trials, and version-based grandfathering.
 ///
 /// Wire it into ``/SwiduxPaywall/PaywallPlugin`` (ideally wrapped in
@@ -46,7 +27,7 @@ extension KeychainKeyValueStore: TrialDateLookupStore {
 /// ```swift
 /// let storeKit = StoreKitPaywallService {
 ///     Lifetime("com.example.app.lifetime")
-///     Trial.days(14).anchored(.appTransaction(fallbackStore: keychain))
+///     Trial.days(14, anchor: .appTransaction(fallbackStore: keychain))
 /// }
 ///
 /// let paywallPlugin = PaywallPlugin<AppState, AppAction>(
@@ -64,6 +45,7 @@ public actor StoreKitPaywallService: PaywallService {
     public let configuration: StoreKitPaywallConfiguration
 
     private let backend: any StoreKitBackend
+    private let mockConfiguration: StoreKitMockBehavior?
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     private let logger: Logger
@@ -120,9 +102,44 @@ public actor StoreKitPaywallService: PaywallService {
         )
     }
 
+    /// Creates a deterministic mock `StoreKitPaywallService` for tests and
+    /// SwiftUI previews without contacting StoreKit or App Store Connect.
+    ///
+    /// - Parameters:
+    ///   - configuration: Product, trial, and grandfathering rules exposed via ``configuration``.
+    ///   - products: Preconfigured products returned by ``products()`` and ``product(for:)``.
+    ///   - isPro: Whether the mock user holds an active pro subscription.
+    ///   - hasPermanentLicense: Whether the mock user owns a permanent license.
+    ///   - isInBillingGracePeriod: Whether the mock subscription is in a billing grace period.
+    ///   - trial: Mock trial status reported in entitlement snapshots.
+    /// - Returns: A configured mock ``StoreKitPaywallService``.
+    public static func mock(
+        configuration: StoreKitPaywallConfiguration = .init(),
+        products: [StoreKitProduct] = [],
+        isPro: Bool = false,
+        hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
+        trial: TrialStatus = .none
+    ) -> StoreKitPaywallService {
+        let snapshot = EntitlementSnapshot(
+            isPro: isPro || isInBillingGracePeriod,
+            hasPermanentLicense: hasPermanentLicense,
+            isInBillingGracePeriod: isInBillingGracePeriod,
+            trial: trial,
+            source: .live
+        )
+        let behavior = StoreKitMockBehavior(products: products, snapshot: snapshot)
+        return StoreKitPaywallService(
+            configuration: configuration,
+            backend: MockStoreKitBackend(behavior: behavior),
+            mockBehavior: behavior
+        )
+    }
+
     init(
         configuration: StoreKitPaywallConfiguration,
         backend: any StoreKitBackend,
+        mockBehavior: StoreKitMockBehavior? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await ContinuousClock().sleep(for: $0)
@@ -132,6 +149,7 @@ public actor StoreKitPaywallService: PaywallService {
     ) {
         self.configuration = configuration
         self.backend = backend
+        self.mockConfiguration = mockBehavior
         self.now = now
         self.sleep = sleep
         self.logger = Logger(subsystem: subsystem, category: category)
@@ -225,6 +243,12 @@ public actor StoreKitPaywallService: PaywallService {
     ///
     /// - Returns: Loaded ``StoreKitProduct`` values for configured products.
     public func products() async throws -> [StoreKitProduct] {
+        if let mockConfiguration {
+            return mockConfiguration.products.sorted { lhs, rhs in
+                if lhs.price != rhs.price { return lhs.price < rhs.price }
+                return lhs.id < rhs.id
+            }
+        }
         let ids = configuration.allProductIDs
         guard !ids.isEmpty else { return [] }
         let metadata = try await backend.products(for: ids)
@@ -243,10 +267,11 @@ public actor StoreKitPaywallService: PaywallService {
                 description: item.description,
                 displayPrice: item.displayPrice,
                 price: item.price,
-                currencyCode: item.currencyCode,
                 kind: kind,
+                currencyCode: item.currencyCode,
                 subscriptionPeriod: item.subscriptionPeriod,
-                introductoryOffer: item.introductoryOffer
+                introductoryOffer: item.introductoryOffer,
+                isEligibleForIntroductoryOffer: item.isEligibleForIntroductoryOffer
             )
         }
         .sorted { lhs, rhs in
@@ -265,6 +290,12 @@ public actor StoreKitPaywallService: PaywallService {
     ///   ``StoreKitPaywallError/productNotFound(_:)`` if StoreKit returned no
     ///   product for it.
     public func product(for productID: String) async throws -> StoreKitProduct {
+        if let mockConfiguration {
+            guard let found = mockConfiguration.products.first(where: { $0.id == productID }) else {
+                throw StoreKitPaywallError.productNotFound(productID)
+            }
+            return found
+        }
         guard configuration.allProductIDs.contains(productID) else {
             throw StoreKitPaywallError.unconfiguredProduct(productID)
         }
@@ -280,10 +311,11 @@ public actor StoreKitPaywallService: PaywallService {
             description: item.description,
             displayPrice: item.displayPrice,
             price: item.price,
-            currencyCode: item.currencyCode,
             kind: kind,
+            currencyCode: item.currencyCode,
             subscriptionPeriod: item.subscriptionPeriod,
-            introductoryOffer: item.introductoryOffer
+            introductoryOffer: item.introductoryOffer,
+            isEligibleForIntroductoryOffer: item.isEligibleForIntroductoryOffer
         )
     }
 
@@ -298,11 +330,93 @@ public actor StoreKitPaywallService: PaywallService {
     /// - Returns: The purchase outcome (`.purchased`, `.pending`, or `.userCancelled`).
     /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
     ///   the purchase cannot be completed or verified.
+    @available(visionOS, unavailable, message: "Use purchase(_:confirmIn:) on visionOS.")
     public func purchase(_ productID: String) async throws -> StoreKitPurchaseResult {
+        #if os(visionOS)
+        fatalError("Use purchase(_:confirmIn:) on visionOS.")
+        #else
+        if let mockConfiguration {
+            guard
+                mockConfiguration.products.contains(where: { $0.id == productID })
+                    || configuration.allProductIDs.contains(productID)
+            else {
+                throw StoreKitPaywallError.unconfiguredProduct(productID)
+            }
+            return .purchased(mockConfiguration.snapshot)
+        }
         guard configuration.allProductIDs.contains(productID) else {
             throw StoreKitPaywallError.unconfiguredProduct(productID)
         }
         let outcome = try await backend.purchase(productID: productID)
+        return try await completePurchase(productID: productID, outcome: outcome)
+        #endif
+    }
+
+    /// Initiates a StoreKit purchase for a previously fetched
+    /// ``StoreKitProduct``.
+    ///
+    /// - Parameter product: The product to purchase.
+    /// - Returns: The purchase outcome.
+    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
+    ///   the purchase cannot be completed or verified.
+    @available(visionOS, unavailable, message: "Use purchase(_:confirmIn:) on visionOS.")
+    public func purchase(_ product: StoreKitProduct) async throws -> StoreKitPurchaseResult {
+        try await purchase(product.id)
+    }
+
+    #if canImport(UIKit) && !os(watchOS)
+    /// Initiates a StoreKit purchase confirmed in the specified `UIWindowScene`.
+    ///
+    /// Required on visionOS and preferred in multi-window iOS/iPadOS/Mac Catalyst
+    /// scenes so StoreKit anchors the payment sheet to `scene`.
+    ///
+    /// - Parameters:
+    ///   - productID: A product identifier listed in ``configuration``.
+    ///   - scene: Window scene confirming the purchase sheet.
+    /// - Returns: The purchase outcome (`.purchased`, `.pending`, or `.userCancelled`).
+    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
+    ///   the purchase cannot be completed or verified.
+    public func purchase(
+        _ productID: String,
+        confirmIn scene: UIWindowScene
+    ) async throws -> StoreKitPurchaseResult {
+        if let mockConfiguration {
+            guard
+                mockConfiguration.products.contains(where: { $0.id == productID })
+                    || configuration.allProductIDs.contains(productID)
+            else {
+                throw StoreKitPaywallError.unconfiguredProduct(productID)
+            }
+            return .purchased(mockConfiguration.snapshot)
+        }
+        guard configuration.allProductIDs.contains(productID) else {
+            throw StoreKitPaywallError.unconfiguredProduct(productID)
+        }
+        let outcome = try await backend.purchase(productID: productID, confirmIn: scene)
+        return try await completePurchase(productID: productID, outcome: outcome)
+    }
+
+    /// Initiates a StoreKit purchase for a previously fetched ``StoreKitProduct``
+    /// confirmed in the specified `UIWindowScene`.
+    ///
+    /// - Parameters:
+    ///   - product: The product to purchase.
+    ///   - scene: Window scene confirming the purchase sheet.
+    /// - Returns: The purchase outcome.
+    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
+    ///   the purchase cannot be completed or verified.
+    public func purchase(
+        _ product: StoreKitProduct,
+        confirmIn scene: UIWindowScene
+    ) async throws -> StoreKitPurchaseResult {
+        try await purchase(product.id, confirmIn: scene)
+    }
+    #endif
+
+    private func completePurchase(
+        productID: String,
+        outcome: StoreKitBackendPurchaseOutcome
+    ) async throws -> StoreKitPurchaseResult {
         switch outcome {
         case .success(let transaction):
             guard transaction.isVerified else {
@@ -331,17 +445,6 @@ public actor StoreKitPaywallService: PaywallService {
         case .unknown:
             throw StoreKitPaywallError.unknownPurchaseResult
         }
-    }
-
-    /// Initiates a StoreKit purchase for a previously fetched
-    /// ``StoreKitProduct``.
-    ///
-    /// - Parameter product: The product to purchase.
-    /// - Returns: The purchase outcome.
-    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
-    ///   the purchase cannot be completed or verified.
-    public func purchase(_ product: StoreKitProduct) async throws -> StoreKitPurchaseResult {
-        try await purchase(product.id)
     }
 
     // MARK: - Stream lifecycle
@@ -489,6 +592,9 @@ public actor StoreKitPaywallService: PaywallService {
     private func evaluateSnapshot(
         including justPurchased: StoreKitTransactionRecord? = nil
     ) async -> EntitlementSnapshot {
+        if let mockConfiguration {
+            return mockConfiguration.snapshot
+        }
         let currentTime = now()
         var records = await backend.currentEntitlements()
         if let justPurchased, !records.contains(where: { $0.id == justPurchased.id }) {
@@ -497,6 +603,7 @@ public actor StoreKitPaywallService: PaywallService {
 
         var isPro = false
         var hasPermanentLicense = false
+        var isInBillingGracePeriod = false
         var nativeSubTrial: (startedAt: Date, expiresAt: Date)?
 
         for record in records {
@@ -530,10 +637,13 @@ public actor StoreKitPaywallService: PaywallService {
         if !isPro, !configuration.subscriptionProductIDs.isEmpty {
             if await backend.isInBillingGracePeriod(for: configuration.subscriptionProductIDs) {
                 isPro = true
+                isInBillingGracePeriod = true
             }
         }
 
-        if !hasPermanentLicense, let cutoff = configuration.grandfatherBeforeAppVersion {
+        if !hasPermanentLicense,
+            let cutoff = configuration.grandfather?.originalAppVersionBefore
+        {
             if let appTx = await resolvedAppTransaction(),
                 appTx.environment == .production,
                 StoreKitAppVersion.isEarlier(appTx.originalAppVersion, than: cutoff)
@@ -552,6 +662,7 @@ public actor StoreKitPaywallService: PaywallService {
         return EntitlementSnapshot(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
+            isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial,
             source: .live
         )
@@ -595,7 +706,7 @@ public actor StoreKitPaywallService: PaywallService {
             return .expired(endedAt: expiresAt)
         }
 
-        let anchorStore: (any KeyValueStore)? =
+        let anchorStore: any SecureKeyValueStore =
             switch trialConfig.anchor {
             case .appTransaction(let fallbackStore):
                 fallbackStore
@@ -604,13 +715,11 @@ public actor StoreKitPaywallService: PaywallService {
             }
 
         var highWater = highestObservedClock
-        if let anchorStore {
-            switch readDate(.storeKitTrialLastSeenDate, from: anchorStore) {
-            case .found(let persistedLastSeen):
-                highWater = highWater.map { max($0, persistedLastSeen) } ?? persistedLastSeen
-            case .missing, .unreadable:
-                break
-            }
+        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
+        case .found(let persistedLastSeen):
+            highWater = highWater.map { max($0, persistedLastSeen) } ?? persistedLastSeen
+        case .missing, .unreadable, .undecodable:
+            break
         }
 
         if let highWater,
@@ -620,17 +729,15 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         highestObservedClock = highWater.map { max($0, currentTime) } ?? currentTime
-        if let anchorStore {
-            switch readDate(.storeKitTrialLastSeenDate, from: anchorStore) {
-            case .found(let persistedLastSeen):
-                if currentTime > persistedLastSeen {
-                    _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
-                }
-            case .missing:
+        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
+        case .found(let persistedLastSeen):
+            if currentTime > persistedLastSeen {
                 _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
-            case .unreadable:
-                break
             }
+        case .missing, .undecodable:
+            _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
+        case .unreadable:
+            break
         }
 
         if currentTime >= expiresAt {
@@ -643,16 +750,6 @@ public actor StoreKitPaywallService: PaywallService {
     /// (`2013-08-01T07:00:00Z`), documented by Apple for TestFlight and App
     /// Store Review receipts.
     static let sandboxPlaceholderPurchaseDate = Date(timeIntervalSince1970: 1_375_340_400)
-
-    private func readDate(_ key: KVKey<Date>, from store: any KeyValueStore) -> TrialDateLookupResult {
-        if let lookupStore = store as? any TrialDateLookupStore {
-            return lookupStore.lookupTrialDate(key)
-        }
-        if let date = store.value(key) {
-            return .found(date)
-        }
-        return .missing
-    }
 
     private func resolveTrialStartDate(using trial: Trial, now currentTime: Date) async -> Date? {
         switch trial.anchor {
@@ -670,75 +767,65 @@ public actor StoreKitPaywallService: PaywallService {
                 } else {
                     nil
                 }
-            if let fallbackStore {
-                let storedDate: Date?
-                switch readDate(.storeKitTrialStartDate, from: fallbackStore) {
-                case .found(let date):
-                    storedDate = date
-                case .missing:
-                    storedDate = nil
-                case .unreadable:
-                    logger.warning(
-                        "Unable to read fallback trial start date from Keychain; trial inactive until readable."
-                    )
-                    return nil
-                }
-                let usableStoredDate: Date? =
-                    if let storedDate,
-                        storedDate == Self.sandboxPlaceholderPurchaseDate
-                            || (appTx?.environment != .production
-                                && storedDate == appTx?.originalPurchaseDate)
-                    {
-                        nil
-                    } else {
-                        storedDate
-                    }
-                if let appTxDate {
-                    let earliest = usableStoredDate.map { min($0, appTxDate) } ?? appTxDate
-                    if storedDate != earliest {
-                        _ = fallbackStore.setValue(earliest, for: .storeKitTrialStartDate)
-                    }
-                    return earliest
-                }
-                if let usableStoredDate {
-                    return usableStoredDate
-                }
-                // AppTransaction unavailable (e.g. unsigned dev build) or
-                // non-production (TestFlight / App Review / Xcode); record
-                // first-seen launch timestamp in the fallback store. Fail closed
-                // if the store rejects the write (e.g. locked keychain).
-                guard fallbackStore.setValue(currentTime, for: .storeKitTrialStartDate) else {
-                    logger.warning(
-                        "Unable to persist fallback trial start date; trial inactive until store is writable."
-                    )
-                    return nil
-                }
-                return currentTime
+            let storedDate: Date?
+            switch fallbackStore.lookup(.storeKitTrialStartDate) {
+            case .found(let date):
+                storedDate = date
+            case .missing, .undecodable:
+                storedDate = nil
+            case .unreadable:
+                logger.warning(
+                    "Unable to read fallback trial start date from SecureKeyValueStore; trial inactive until readable."
+                )
+                return nil
             }
-
+            let usableStoredDate: Date? =
+                if let storedDate,
+                    storedDate == Self.sandboxPlaceholderPurchaseDate
+                        || (appTx?.environment != .production
+                            && storedDate == appTx?.originalPurchaseDate)
+                {
+                    nil
+                } else {
+                    storedDate
+                }
             if let appTxDate {
-                return appTxDate
+                let earliest = usableStoredDate.map { min($0, appTxDate) } ?? appTxDate
+                if storedDate != earliest {
+                    _ = fallbackStore.setValue(earliest, for: .storeKitTrialStartDate)
+                }
+                return earliest
             }
-            logger.warning(
-                "AppTransaction.shared unavailable or non-production and no fallbackStore configured; trial fails closed to .none."
-            )
-            return nil
+            if let usableStoredDate {
+                return usableStoredDate
+            }
+            // AppTransaction unavailable (e.g. unsigned dev build) or
+            // non-production (TestFlight / App Review / Xcode); record
+            // first-seen launch timestamp in the fallback store. Fail closed
+            // if the store rejects the write (e.g. locked keychain).
+            guard fallbackStore.setValue(currentTime, for: .storeKitTrialStartDate) else {
+                logger.warning(
+                    "Unable to persist fallback trial start date; trial inactive until store is writable."
+                )
+                return nil
+            }
+            return currentTime
 
         case .keyValueStore(let store):
-            switch readDate(.storeKitTrialStartDate, from: store) {
+            switch store.lookup(.storeKitTrialStartDate) {
             case .found(let storedDate):
                 return storedDate
-            case .missing:
+            case .missing, .undecodable:
                 break
             case .unreadable:
                 logger.warning(
-                    "Unable to read trial start date from Keychain; trial inactive until readable."
+                    "Unable to read trial start date from SecureKeyValueStore; trial inactive until readable."
                 )
                 return nil
             }
             guard store.setValue(currentTime, for: .storeKitTrialStartDate) else {
                 logger.warning(
-                    "Unable to persist trial start date in KeyValueStore; trial inactive until store is writable."
+                    "Unable to persist trial start date in SecureKeyValueStore; trial inactive until store is writable."
                 )
                 return nil
             }
@@ -754,4 +841,44 @@ public actor StoreKitPaywallService: PaywallService {
         cachedAppTransaction = fetched
         return fetched
     }
+}
+
+struct StoreKitMockBehavior: Sendable {
+    let products: [StoreKitProduct]
+    let snapshot: EntitlementSnapshot
+}
+
+private struct MockStoreKitBackend: StoreKitBackend {
+    let behavior: StoreKitMockBehavior
+
+    func currentEntitlements() async -> [StoreKitTransactionRecord] { [] }
+
+    func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
+        AsyncStream { $0.finish() }
+    }
+
+    func appTransaction() async -> StoreKitAppTransactionInfo? { nil }
+
+    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool {
+        behavior.snapshot.isInBillingGracePeriod
+    }
+
+    func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata] { [] }
+
+    #if !os(visionOS)
+    func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome {
+        .userCancelled
+    }
+    #endif
+
+    #if canImport(UIKit) && !os(watchOS)
+    func purchase(
+        productID: String,
+        confirmIn scene: UIWindowScene
+    ) async throws -> StoreKitBackendPurchaseOutcome {
+        .userCancelled
+    }
+    #endif
+
+    func sync() async throws {}
 }

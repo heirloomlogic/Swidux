@@ -24,7 +24,11 @@ struct ResilientPaywallServiceTests {
 
         #expect(snapshot == EntitlementSnapshot(isPro: true))
         #expect(snapshot.source == .live)
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: true, hasPermanentLicense: false))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(isPro: true, hasPermanentLicense: false)
+            ) == true
+        )
     }
 
     @Test("permanent-license holder never degrades to free on transient failure")
@@ -228,7 +232,11 @@ struct ResilientPaywallServiceTests {
         let snapshot = try await service.customerInfo()
 
         #expect(snapshot == EntitlementSnapshot())
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: false))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(isPro: false, hasPermanentLicense: false)
+            ) == true
+        )
     }
 
     // MARK: currentSnapshot
@@ -297,7 +305,11 @@ struct ResilientPaywallServiceTests {
         let received = await collect(service.customerInfoStream())
 
         #expect(received == live)  // empty store → no seed, just the live values
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(live.last!))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(live.last!)
+            ) == true
+        )
     }
 
     @Test("a live snapshot persisted in one session seeds the gate in the next")
@@ -403,7 +415,11 @@ struct ResilientPaywallServiceTests {
         store.isLocked = false
         let offlineUnlocked = try await service.customerInfo()
         #expect(offlineUnlocked == EntitlementSnapshot(isPro: false, source: .cache))
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: false))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(isPro: false, hasPermanentLicense: false)
+            ) == true
+        )
     }
 
     @Test("failed write while locked for newly subscribed user persists once unlocked")
@@ -418,7 +434,11 @@ struct ResilientPaywallServiceTests {
 
         store.isLocked = false
         #expect(try await service.customerInfo() == EntitlementSnapshot(isPro: true, source: .cache))
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: true, hasPermanentLicense: false))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(isPro: true, hasPermanentLicense: false)
+            ) == true
+        )
     }
 
     // MARK: Clock skew and retry hardening
@@ -490,7 +510,11 @@ struct ResilientPaywallServiceTests {
         let snapshot = try await service.restorePurchases()
 
         #expect(snapshot.hasPermanentLicense == true)
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: true))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(isPro: false, hasPermanentLicense: true)
+            ) == true
+        )
     }
 
     @Test("a failed restore rethrows and leaves the cache untouched")
@@ -520,7 +544,11 @@ struct ResilientPaywallServiceTests {
         await #expect(throws: CancellationError.self) {
             _ = try await task.value
         }
-        #expect(store.value(.lastKnownEntitlement) == CachedEntitlement(isPro: false, hasPermanentLicense: false))
+        #expect(
+            store.value(.lastKnownEntitlement)?.hasSameEntitlement(
+                as: CachedEntitlement(isPro: false, hasPermanentLicense: false)
+            ) == true
+        )
     }
 
     @Test("expired cached native introductory trial drops isPro when offline without permanent license")
@@ -551,6 +579,49 @@ struct ResilientPaywallServiceTests {
         #expect(offline.isPaid == false)
         #expect(offline.isGateSatisfied == false)
         #expect(offline.trial == .expired(endedAt: end))
+    }
+
+    @Test(
+        "CachedEntitlement Equatable compares cachedAt, while undecodable cache clears without deleting unreadable items"
+    )
+    func cachedEntitlementEquatableAndLookupHandling() async throws {
+        let earlier = CachedEntitlement(
+            isPro: true,
+            hasPermanentLicense: false,
+            isInBillingGracePeriod: true,
+            cachedAt: Date(timeIntervalSince1970: 100)
+        )
+        let later = CachedEntitlement(
+            isPro: true,
+            hasPermanentLicense: false,
+            isInBillingGracePeriod: true,
+            cachedAt: Date(timeIntervalSince1970: 200)
+        )
+        #expect(earlier != later)
+        #expect(earlier.hasSameEntitlement(as: later))
+
+        // Corrupt JSON payload is removed on lookup; unreadable Keychain item is preserved.
+        let store = InMemoryKeyValueStore([KVKey.lastKnownEntitlement.name: Data("corrupt".utf8)])
+        let service = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: .max),
+            store: store,
+            maxAttempts: 1,
+            now: { later.cachedAt }
+        )
+        await #expect(throws: (any Error).self) {
+            _ = try await service.customerInfo()
+        }
+        #expect(!store.contains(.lastKnownEntitlement))
+
+        store.setValue(later, for: .lastKnownEntitlement)
+        store.setUnreadable(true, for: .lastKnownEntitlement)
+        await #expect(throws: (any Error).self) {
+            _ = try await service.customerInfo()
+        }
+        store.setUnreadable(false, for: .lastKnownEntitlement)
+        #expect(store.contains(.lastKnownEntitlement))
+        let recovered = try await service.customerInfo()
+        #expect(recovered.isInBillingGracePeriod == true)
     }
 }
 
@@ -611,8 +682,8 @@ private final class FlakyPaywallService: PaywallService {
 }
 
 /// Mimics `KeychainKeyValueStore` before first unlock: while locked, reads
-/// return `nil` (as `errSecInteractionNotAllowed` does) and writes fail.
-private final class LockableKeyValueStore: KeyValueStore {
+/// return `.unreadable` (as `errSecInteractionNotAllowed` does) and writes fail.
+private final class LockableKeyValueStore: SecureKeyValueStore {
     private let backing = InMemoryKeyValueStore()
     private let locked = Mutex(false)
 
@@ -621,8 +692,8 @@ private final class LockableKeyValueStore: KeyValueStore {
         set { locked.withLock { $0 = newValue } }
     }
 
-    func value<Value>(_ key: KVKey<Value>) -> Value? {
-        isLocked ? nil : backing.value(key)
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        isLocked ? .unreadable : backing.lookup(key)
     }
 
     @discardableResult

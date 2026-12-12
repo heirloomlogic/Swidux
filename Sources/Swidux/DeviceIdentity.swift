@@ -23,17 +23,23 @@ extension KeyValueStore {
     /// Returns a stable per-install identity, minting and persisting a fresh
     /// UUID string on first call.
     ///
-    /// Call this **once** at launch on a ``KeychainKeyValueStore`` so the value
-    /// survives reinstall, then hydrate it into `AppState`. A `UserDefaults`-backed
-    /// store works but regenerates on reinstall — which silently re-buckets
-    /// feature-flag assignments and breaks anonymous analytics continuity, so it
-    /// is not recommended for identity.
+    /// Call this **once** at launch on a ``KeychainKeyValueStore`` (or another
+    /// ``SecureKeyValueStore``) so the value survives app reinstall, then hydrate
+    /// it into `AppState`. A `UserDefaults`-backed store works but regenerates on
+    /// reinstall — which silently re-buckets feature-flag assignments and breaks
+    /// anonymous analytics continuity, so it is not recommended for identity.
     ///
     /// ```swift
     /// let kv = KeychainKeyValueStore(service: "com.example.myapp")
     /// let deviceID = kv.deviceIdentity()
     /// let initial = AppState(deviceID: deviceID, …)
     /// ```
+    ///
+    /// When ``lookup(_:)`` returns `.unreadable` (such as a locked Keychain before
+    /// first unlock), this helper falls back to a process-scoped session UUID
+    /// memoized per store location without overwriting the underlying item, so
+    /// repeated calls in the same launch agree while preserving any existing
+    /// persisted identity for subsequent unlocked launches.
     ///
     /// Call before spawning concurrency: two concurrent *first* calls can both
     /// mint, and the racers may observe different values for that one session.
@@ -43,118 +49,85 @@ extension KeyValueStore {
     /// - Parameter key: The key to read/write. Defaults to ``KVKey/deviceID``.
     /// - Returns: The existing identity, or a freshly minted-and-persisted one.
     public func deviceIdentity(key: KVKey<String> = .deviceID) -> String {
-        // Dispatched at runtime, not by overload, so an app that holds its
-        // store as `any KeyValueStore` still gets the Keychain's distinction
-        // between "no identity yet" and "couldn't read it right now".
-        if let keychain = self as? KeychainKeyValueStore {
-            return keychain.keychainDeviceIdentity(key: key)
-        }
-        if let existing = value(key) { return existing }
-        let minted = UUID().uuidString
-        // A store that couldn't persist won't have anything to read back, so
-        // skip the round trip and use the minted value for this session. An
-        // unsigned or unentitled build takes this path — see `KeychainKeyValueStore`.
-        guard setValue(minted, for: key) else { return minted }
-        return value(key) ?? minted
-    }
-}
-
-extension KeychainKeyValueStore {
-    /// Mints and persists an identity only when the Keychain confirms none
-    /// exists.
-    ///
-    /// The generic read-or-mint can't tell "no identity yet" from "couldn't
-    /// read it right now" — and, among read failures, can't tell "couldn't
-    /// read it *right now*" from "will never read as `String` again."
-    /// Minting over either would overwrite the real identity through the
-    /// duplicate-then-update path in ``setValue(_:for:)``:
-    ///
-    /// - **`.unreadable`** (a locked keychain before first unlock, a missing
-    ///   entitlement) is transient — a later call, once the environment
-    ///   changes, can read the same item. Mint a session-only identity
-    ///   without writing, so the next call that *can* read gets the real one
-    ///   back. Repeated calls in this process agree with each other (see
-    ///   `sessionIdentity`), so a session that calls this more than once —
-    ///   once for analytics, once for feature-flag bucketing — doesn't
-    ///   fragment into two device identities for the same launch.
-    /// - **`.undecodable`** is permanent — the same bytes fail to decode
-    ///   every time, most commonly a plain UTF-8 string written by an
-    ///   earlier, hand-rolled version of this helper, before this JSON-encoded
-    ///   shape existed. Treating this like `.unreadable` mints a *different*
-    ///   session-only identity on every call and every launch, forever —
-    ///   strictly worse than the one-time overwrite this replaced. Recover
-    ///   the value if it looks like a plain identity string and migrate it to
-    ///   the JSON encoding; otherwise the item is garbage, so mint fresh and
-    ///   overwrite it — that's still a one-time cost, not a per-launch one.
-    func keychainDeviceIdentity(key: KVKey<String>) -> String {
         switch lookup(key) {
         case .found(let existing):
             return existing
         case .undecodable(let data):
-            if let recovered = Self.recoverIdentity(fromUndecodable: data) {
-                setValue(recovered, for: key)
+            if let recovered = DeviceIdentityRecovery.recoverIdentity(fromUndecodable: data) {
+                _ = setValue(recovered, for: key)
                 return recovered
             }
             let minted = UUID().uuidString
             guard setValue(minted, for: key) else { return minted }
             return value(key) ?? minted
         case .unreadable:
-            return sessionIdentity(for: key)
+            return DeviceIdentitySessionCache.identity(for: self, key: key)
         case .missing:
             let minted = UUID().uuidString
             guard setValue(minted, for: key) else { return minted }
             return value(key) ?? minted
         }
     }
+}
 
-    /// Attempts to recover an identity from a Keychain item that failed to
-    /// decode as JSON — most often a plain UTF-8 string an earlier,
-    /// hand-rolled wrapper wrote directly, before ``deviceIdentity(key:)``
-    /// existed. Returns the recovered identity, or `nil` if the bytes don't
-    /// look like one, in which case the caller should treat the item as
-    /// unrecoverable and overwrite it.
-    ///
-    /// Pure and Keychain-free: this is the seam covered by
-    /// `RecoverIdentityTests`, which exercise it directly without touching
-    /// the Keychain.
-    ///
-    /// - Parameter data: The raw bytes an undecodable item holds.
-    /// - Returns: The recovered identity, or `nil`.
+private enum DeviceIdentityStoreLocation: Hashable, Sendable {
+    case keychain(KeychainKeyValueStore.StoreIdentity)
+    case object(ObjectIdentifier)
+    case valueType(ObjectIdentifier)
+
+    init(store: any KeyValueStore) {
+        if let keychain = store as? KeychainKeyValueStore {
+            self = .keychain(keychain.storeIdentity)
+        } else {
+            let anyObj = store as AnyObject
+            // `AnyObject` boxes value types into transient heap boxes; distinguish
+            // class instances via `type(of: store) is AnyClass`.
+            if type(of: store) is AnyClass {
+                self = .object(ObjectIdentifier(anyObj))
+            } else {
+                self = .valueType(ObjectIdentifier(type(of: store)))
+            }
+        }
+    }
+}
+
+private enum DeviceIdentityRecovery {
     static func recoverIdentity(fromUndecodable data: Data) -> String? {
         guard let string = String(data: data, encoding: .utf8) else { return nil }
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, UUID(uuidString: trimmed) != nil else { return nil }
         return trimmed
     }
+}
 
+private enum DeviceIdentitySessionCache {
     private struct SessionIdentityKey: Hashable, Sendable {
-        let store: StoreIdentity
+        let store: DeviceIdentityStoreLocation
         let keyName: String
     }
 
-    /// A per-process, per-store-location cache of minted session-only
-    /// identities, so repeated `.unreadable` calls for the same key agree
-    /// with each other for the life of the process — instead of each call
-    /// minting its own UUID, which would let analytics and feature-flag
-    /// bucketing diverge within a single launch.
     private static let sessionIdentities = Mutex<[SessionIdentityKey: String]>([:])
 
-    /// Returns this process's session-only identity for `key`, minting one
-    /// on first use and remembering it for later calls against the same
-    /// store location — see ``sessionIdentities``.
-    ///
-    /// Not `private`: this is the seam `SessionIdentityTests` calls
-    /// directly, bypassing `lookup(_:)`, so the memoization itself is
-    /// unit-testable without ever reaching the Keychain — including on a
-    /// host where `.unreadable` can't be produced (see the type's own
-    /// `.unreadable`/`.missing` distinction in ``LookupResult``).
-    func sessionIdentity(for key: KVKey<String>) -> String {
-        let cacheKey = SessionIdentityKey(store: storeIdentity, keyName: key.name)
-        return Self.sessionIdentities.withLock { cache in
+    static func identity(for store: any KeyValueStore, key: KVKey<String>) -> String {
+        let cacheKey = SessionIdentityKey(
+            store: DeviceIdentityStoreLocation(store: store),
+            keyName: key.name
+        )
+        return sessionIdentities.withLock { cache in
             if let cached = cache[cacheKey] { return cached }
             let minted = UUID().uuidString
             cache[cacheKey] = minted
             return minted
         }
+    }
+}
+
+extension KeychainKeyValueStore {
+    static func recoverIdentity(fromUndecodable data: Data) -> String? {
+        DeviceIdentityRecovery.recoverIdentity(fromUndecodable: data)
+    }
+
+    func sessionIdentity(for key: KVKey<String>) -> String {
+        DeviceIdentitySessionCache.identity(for: self, key: key)
     }
 }

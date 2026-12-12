@@ -16,6 +16,11 @@ import os
 /// Swidux state is the source of truth; `@AppStorage` would be a parallel
 /// observation channel that drifts.
 ///
+/// This type intentionally does **not** conform to ``SecureKeyValueStore``:
+/// `UserDefaults` is stored as a user-editable property list and included in
+/// unencrypted device backups. Use ``KeychainKeyValueStore`` for cached
+/// entitlements, trial anchors, and install identity.
+///
 /// ```swift
 /// let prefs = UserDefaultsKeyValueStore()                       // .standard
 /// let prefs = UserDefaultsKeyValueStore(suite: .init(suiteName: "group.app")!)
@@ -47,23 +52,23 @@ public struct UserDefaultsKeyValueStore: KeyValueStore, @unchecked Sendable {
         self.logger = logger
     }
 
-    /// Returns the decoded value, or `nil` if absent or undecodable as `Value`.
+    /// Reads `key`, distinguishing absent keys from corrupt or undecodable payloads.
     /// Decode failures and non-`Data` payloads are logged.
-    public func value<Value>(_ key: KVKey<Value>) -> Value? {
-        guard let raw = defaults.object(forKey: key.name) else { return nil }
+    public func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        guard let raw = defaults.object(forKey: key.name) else { return .missing }
         guard let data = raw as? Data else {
             logger.error(
                 "Decode failed for key '\(key.name, privacy: .public)': stored value is not JSON Data"
             )
-            return nil
+            return .undecodable(Data())
         }
         do {
-            return try decoder.decode(Value.self, from: data)
+            return .found(try decoder.decode(Value.self, from: data))
         } catch {
             logger.error(
                 "Decode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription, privacy: .public)"
             )
-            return nil
+            return .undecodable(data)
         }
     }
 

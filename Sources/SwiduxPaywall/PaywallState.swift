@@ -15,47 +15,45 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     public static var restoresOnUndo: Bool { false }
 
     /// `true` when the active entitlement grants pro access.
-    public var isPro: Bool = false
+    public internal(set) var isPro: Bool = false
     /// `true` when the user owns a permanent license.
-    public var hasPermanentLicense: Bool = false
+    public internal(set) var hasPermanentLicense: Bool = false
+    /// `true` when the user's active pro subscription is in a billing grace period.
+    public internal(set) var isInBillingGracePeriod: Bool = false
     /// Lifecycle state of the user's free trial, if any.
-    public var trial: TrialStatus = .none
-    /// `true` while the paywall sheet is presented.
-    public var isPresented: Bool = false
-    /// Reason supplied when the paywall was requested.
-    public var requestedReason: String? = nil
+    public internal(set) var trial: TrialStatus = .none
+    /// Reason supplied when the paywall was requested. Non-`nil` while presented.
+    public internal(set) var requestedReason: String? = nil
     /// `true` while an async purchase/restore is in flight.
-    public var isLoading: Bool = false
+    public internal(set) var isLoading: Bool = false
     /// Human-readable error description, or `nil`.
-    public var error: String? = nil
+    public internal(set) var error: String? = nil
     /// `true` while the customer-center sheet is presented.
-    public var isCustomerCenterPresented: Bool = false
-    /// `true` once `.observeCustomerInfo` has started its long-lived stream.
-    /// Guards against double-subscription; maintained by ``PaywallPlugin``.
-    public var isObservingCustomerInfo: Bool = false
+    public internal(set) var isCustomerCenterPresented: Bool = false
 
     /// Creates a paywall state; defaults represent a free, non-presented state.
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
-        isPresented: Bool = false,
         requestedReason: String? = nil,
         isLoading: Bool = false,
         error: String? = nil,
-        isCustomerCenterPresented: Bool = false,
-        isObservingCustomerInfo: Bool = false
+        isCustomerCenterPresented: Bool = false
     ) {
         self.isPro = isPro
         self.hasPermanentLicense = hasPermanentLicense
+        self.isInBillingGracePeriod = isInBillingGracePeriod
         self.trial = trial
-        self.isPresented = isPresented
         self.requestedReason = requestedReason
         self.isLoading = isLoading
         self.error = error
         self.isCustomerCenterPresented = isCustomerCenterPresented
-        self.isObservingCustomerInfo = isObservingCustomerInfo
     }
+
+    /// `true` while the paywall sheet is presented.
+    public var isPresented: Bool { requestedReason != nil }
 
     /// `true` when the user holds a paid subscription or permanent license
     /// (excludes an active unpaid or introductory free trial).
@@ -67,6 +65,9 @@ public nonisolated struct PaywallState: Sendable, Equatable {
 }
 
 extension PaywallStateObserver {
+    /// `true` while the paywall sheet is presented.
+    public var isPresented: Bool { requestedReason != nil }
+
     /// `true` when the user holds a paid subscription or permanent license
     /// (excludes an active unpaid or introductory free trial).
     public var isPaid: Bool { hasPermanentLicense || (isPro && !trial.isActive) }
