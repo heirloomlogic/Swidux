@@ -26,9 +26,9 @@ public import Foundation
 ///
 ///     static let manifest: [FlagDescriptor] = [
 ///         .bool(newOnboarding, owner: "growth",
-///               expires: .init(timeIntervalSince1970: 1_788_000_000), purpose: "New onboarding flow"),
+///               expires: FlagGovernance.date(year: 2028, month: 1, day: 1), purpose: "New onboarding flow"),
 ///         .variant(checkoutLayout, owner: "checkout",
-///                  expires: .init(timeIntervalSince1970: 1_785_000_000), purpose: "Checkout layout A/B"),
+///                  expires: FlagGovernance.date(year: 2028, month: 1, day: 1), purpose: "Checkout layout A/B"),
 ///     ]
 /// }
 /// ```
@@ -171,6 +171,7 @@ public enum FlagGovernance {
             )
         }
         if let knownConfig {
+            issues.append(contentsOf: knownConfig.validationErrors())
             let declaredKeys = Set(manifest.map(\.key))
             let undeclared = knownConfig.flags.keys.filter { !declaredKeys.contains($0) }.sorted()
             for key in undeclared {

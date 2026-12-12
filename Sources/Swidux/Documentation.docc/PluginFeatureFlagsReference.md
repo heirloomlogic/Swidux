@@ -130,10 +130,10 @@ Owner and expiry are **required** metadata for every flag, enforced by a single 
 enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(.newOnboarding, owner: "growth",
-              expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+              expires: FlagGovernance.date(year: 2028, month: 1, day: 1),
               purpose: "New onboarding flow"),
         .variant(.checkoutLayout, owner: "checkout",
-                 expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+                 expires: FlagGovernance.date(year: 2028, month: 1, day: 1),
                  purpose: "Checkout A/B"),
     ]
 }
@@ -144,7 +144,7 @@ enum FlagManifest {
 }
 ```
 
-When a flag passes its expiry, duplicates a key, or leaves its `owner` or `purpose` empty/whitespace, the governance test fails naming each issue, flag, and owner — so stale, malformed, or duplicate flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also catches unmanifested remote keys. This has no effect on runtime evaluation.
+When a flag passes its expiry, duplicates a key, or leaves its `owner` or `purpose` empty/whitespace, the governance test fails naming each issue, flag, and owner — so stale, malformed, or duplicate flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also validates `knownConfig`'s schema version and flag invariants (`validationErrors()`) and catches unmanifested remote keys. This has no effect on runtime evaluation (except `FlagEvaluator`, which enforces `version == 1` even on directly constructed `FeatureFlagsState`).
 
 > The manifest is the single declaration site, so a typed flag key never added to it escapes governance. Closing that gap fully would need a macro; until then, convention plus code review covers it.
 
@@ -266,4 +266,4 @@ Reads are pure synchronous functions. Observation is per *property* of the slice
 
 ## Action semantics (selected)
 
-`refreshSucceeded(FeatureFlagsConfig, fetchedAt:)` rejects configs whose `version != 1` or that contain non-finite `Double` values, and is otherwise dispatched for every fetch that succeeds, including one that returns an unchanged config. Cancelling an in-flight refresh dispatches `.refreshCancelled`, clearing `isFetching` without altering `config` or `lastFetchError`. A `.refresh` that is debounced by `RefreshPolicy.automatic`, or that arrives while a fetch is already in flight, does not fetch and dispatches nothing. Consume config transitions by observing `FeatureFlagsState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
+`refreshSucceeded(FeatureFlagsConfig, fetchedAt:)` validates all `FeatureFlagsConfig` invariants — rejecting configs whose `version != 1`, boolean rollouts outside `0...100`, empty or `> 256` variant arrays, variant weights outside `0...100` or not summing to `100`, or non-finite `Double` values — and is otherwise dispatched for every fetch that succeeds, including one that returns an unchanged config. Cancelling an in-flight refresh dispatches `.refreshCancelled`, clearing `isFetching` without altering `config` or `lastFetchError`. A `.refresh` that is debounced by `RefreshPolicy.automatic`, or that arrives while a fetch is already in flight, does not fetch and dispatches nothing. Consume config transitions by observing `FeatureFlagsState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.

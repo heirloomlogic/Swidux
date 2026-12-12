@@ -9,7 +9,7 @@ extension Store where State == AppState, Action == AppAction {
         let reducer = AppReducer()
         let subsystem = Bundle.main.bundleIdentifier ?? "counter"
 
-        // Logs every dispatched action in `didReduce` after reductions commit.
+        // Logs every dispatched action in `willReduce` before reductions run.
         // Undo snapshots are captured first via `Store(undo:)`.
         let loggingPlugin = LoggingPlugin<AppState, AppAction>(
             subsystem: subsystem,

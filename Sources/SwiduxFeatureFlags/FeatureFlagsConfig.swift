@@ -62,43 +62,54 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey { case version, flags }
 
-    /// `false` when any scalar flag value holds a non-finite `Double`.
-    var hasOnlyFiniteDoubles: Bool { flags.values.allSatisfy(\.isFinite) }
+    /// Returns all diagnostic messages for unsupported config versions or invalid
+    /// programmatic flag definitions, sorted deterministically by flag key.
+    func validationErrors() -> [String] {
+        guard version == 1 else {
+            return ["Unsupported feature-flags config version \(version)."]
+        }
+        var errors: [String] = []
+        for key in flags.keys.sorted() {
+            guard let definition = flags[key] else { continue }
+            switch definition {
+            case .boolean(let rollout):
+                if !(0...100).contains(rollout) {
+                    errors.append(
+                        "Feature flag '\(key)' has invalid boolean rollout \(rollout) (must be in 0...100)."
+                    )
+                }
+            case .variant(let variants):
+                if variants.isEmpty {
+                    errors.append("Feature flag '\(key)' has no variants.")
+                } else if variants.count > 256 {
+                    errors.append("Feature flag '\(key)' exceeds 256 variants.")
+                } else if !variants.allSatisfy({ (0...100).contains($0.weight) }) {
+                    errors.append("Feature flag '\(key)' has variant weight outside 0...100.")
+                } else {
+                    let total = variants.reduce(0) { min(101, $0 + $1.weight) }
+                    if total > 100 {
+                        errors.append(
+                            "Feature flag '\(key)' variant weights exceeded 100."
+                        )
+                    } else if total != 100 {
+                        errors.append(
+                            "Feature flag '\(key)' variant weights must sum to 100 (got \(total))."
+                        )
+                    }
+                }
+            case .value(let value):
+                if !value.isFinite {
+                    errors.append("Feature flag '\(key)' contains a non-finite Double.")
+                }
+            }
+        }
+        return errors
+    }
 
     /// Returns a diagnostic message when the config has an unsupported version
     /// or contains an invalid programmatic flag definition, or `nil` when valid.
     func validationErrorMessage() -> String? {
-        guard version == 1 else {
-            return "Unsupported feature-flags config version \(version)."
-        }
-        for (key, definition) in flags {
-            switch definition {
-            case .boolean(let rollout):
-                guard (0...100).contains(rollout) else {
-                    return
-                        "Feature flag '\(key)' has invalid boolean rollout \(rollout) (must be in 0...100)."
-                }
-            case .variant(let variants):
-                guard !variants.isEmpty else {
-                    return "Feature flag '\(key)' has no variants."
-                }
-                guard variants.count <= 256 else {
-                    return "Feature flag '\(key)' exceeds 256 variants."
-                }
-                guard variants.allSatisfy({ (0...100).contains($0.weight) }) else {
-                    return "Feature flag '\(key)' has variant weight outside 0...100."
-                }
-                let total = variants.reduce(0) { min(101, $0 + $1.weight) }
-                guard total == 100 else {
-                    return "Feature flag '\(key)' variant weights must sum to 100 (got \(total))."
-                }
-            case .value(let value):
-                guard value.isFinite else {
-                    return "Feature-flags config contains a non-finite Double."
-                }
-            }
-        }
-        return nil
+        validationErrors().first
     }
 
     /// `true` when the config passes structural and semantic validation.
@@ -216,10 +227,14 @@ public enum FlagDefinition: Sendable, Equatable, Hashable, Codable {
             // decoded array cannot overflow the accumulator.
             let total = variants.reduce(0) { min(101, $0 + $1.weight) }
             guard total == 100 else {
+                let reason =
+                    total > 100
+                    ? "variant weights exceeded 100"
+                    : "variant weights must sum to 100 (got \(total))"
                 throw DecodingError.dataCorruptedError(
                     forKey: .variants,
                     in: container,
-                    debugDescription: "variant weights must sum to 100 (got \(total))"
+                    debugDescription: reason
                 )
             }
             self = .variant(variants: variants)
@@ -234,12 +249,6 @@ public enum FlagDefinition: Sendable, Equatable, Hashable, Codable {
             }
             self = .value(value)
         }
-    }
-
-    /// `false` when this definition holds a non-finite `Double` value.
-    var isFinite: Bool {
-        if case .value(let value) = self { return value.isFinite }
-        return true
     }
 
     /// Encodes the flag definition with its `type` discriminator.

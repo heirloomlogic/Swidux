@@ -1459,6 +1459,72 @@ struct FeatureFlagsPluginTests {
         #expect(log.all.count == 1)
         #expect(recordedActions == [.exposed("flag", .bool(true))])
     }
+
+    @Test("store.cancelEffects() rolls back unsettled exposure dedup synchronously for immediate re-dispatch")
+    func storeCancelEffectsRollsBackExposureSynchronously() async throws {
+        let log = ExposureLog()
+        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: {
+                if case .featureFlags(let a) = $0 { return a }
+                return nil
+            },
+            service: MockFeatureFlagsService(outcome: .success(.empty)),
+            deviceIDKeyPath: \.deviceID,
+            keyValueStore: InMemoryKeyValueStore(),
+            onExposure: { key, value in
+                log.append(key, value)
+                return nil
+            }
+        )
+        let store = Store(
+            initialState: ExposureModifierRoot(
+                featureFlags: FeatureFlagsState(
+                    config: FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)]),
+                    resolvedDeviceID: "device-1"
+                )
+            ),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        store.send(.featureFlags(.recordExposure(of: BoolFlag("flag"))))
+        store.cancelEffects()
+        // Immediately re-dispatch on @MainActor without awaiting detached cancellation tasks.
+        store.send(.featureFlags(.recordExposure(of: BoolFlag("flag"))))
+        try await store.waitForEffects()
+
+        #expect(log.all.count == 1)
+        #expect(log.all.first?.key == "flag")
+        #expect(log.all.first?.value == .bool(true))
+    }
+
+    @Test("ExposureModifier.trigger changes when Store instance changes even with identical slice state")
+    func exposureTriggerChangesWhenStoreSwaps() {
+        let storeA = Store<ExposureModifierRoot, ExposureModifierAction>(
+            initialState: ExposureModifierRoot(),
+            reducer: { _, _ in nil }
+        )
+        let storeB = Store<ExposureModifierRoot, ExposureModifierAction>(
+            initialState: ExposureModifierRoot(),
+            reducer: { _, _ in nil }
+        )
+
+        let triggerA = ExposureModifier.trigger(
+            for: storeA,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "flag",
+            bucketingID: nil
+        )
+        let triggerB = ExposureModifier.trigger(
+            for: storeB,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "flag",
+            bucketingID: nil
+        )
+        #expect(triggerA != triggerB)
+    }
 }
 
 @Swidux

@@ -88,10 +88,24 @@ struct StoreKillswitchBlockerModifier<
     let killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>
     @ViewBuilder let blocker: (_ title: String?, _ message: String?, _ hasUpdateURL: Bool) -> Blocker
 
+    private var supportsUpdateURLAction: Bool {
+        if let plugin = store.plugins.first(where: { $0 is KillswitchPlugin<RootState, RootAction> })
+            as? KillswitchPlugin<RootState, RootAction>
+        {
+            return plugin.canOpenUpdateURL
+        }
+        #if os(watchOS)
+        return false
+        #else
+        return true
+        #endif
+    }
+
     func body(content: Content) -> some View {
         content.modifier(
             KillswitchBlockerModifier(
                 verdict: store.observer[keyPath: killswitch].verdict,
+                canOpenUpdateURL: supportsUpdateURLAction,
                 blocker: blocker
             )
         )
@@ -100,6 +114,7 @@ struct StoreKillswitchBlockerModifier<
 
 struct KillswitchBlockerModifier<Blocker: View>: ViewModifier {
     let verdict: KillswitchVerdict
+    var canOpenUpdateURL: Bool = true
     @ViewBuilder let blocker: (_ title: String?, _ message: String?, _ hasUpdateURL: Bool) -> Blocker
 
     func body(content: Content) -> some View {
@@ -109,10 +124,11 @@ struct KillswitchBlockerModifier<Blocker: View>: ViewModifier {
             .allowsHitTesting(!verdict.isBlocked)
             .overlay {
                 if case .blocked(let title, let message, _) = verdict {
-                    // Offer the Update button only for URLs the plugin will
+                    // Offer the Update button only for URLs the plugin can
                     // actually open — a remote config with a disallowed scheme
-                    // must not render a dead button on a non-dismissible blocker.
-                    blocker(title, message, verdict.openableUpdateURL != nil)
+                    // (or watchOS without a custom openURL) must not render a
+                    // dead button on a non-dismissible blocker.
+                    blocker(title, message, canOpenUpdateURL && verdict.openableUpdateURL != nil)
                         .accessibilityAddTraits(.isModal)
                 }
             }
@@ -139,21 +155,24 @@ struct KillswitchBlockerView: View {
                 .ignoresSafeArea()
 
             ScrollView {
-                VStack(spacing: 16) {
-                    Text(title ?? "Update Required")
-                        .font(.title2.bold())
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
+                ZStack {
+                    Color.clear
+                        .containerRelativeFrame(.vertical)
+                    VStack(spacing: 16) {
+                        Text(title ?? "Update Required")
+                            .font(.title2.bold())
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
 
-                    Text(message ?? "This version is no longer supported.")
-                        .font(.body)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
+                        Text(message ?? "This version is no longer supported.")
+                            .font(.body)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, verticalPadding)
-                .frame(maxWidth: .infinity)
-                .containerRelativeFrame(.vertical)
             }
             .safeAreaInset(edge: .bottom) {
                 if let onUpdate {

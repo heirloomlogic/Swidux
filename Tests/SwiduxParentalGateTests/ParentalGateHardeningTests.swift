@@ -334,11 +334,35 @@ struct ParentalGateHardeningTests {
         #expect(parseParentalAnswer("२५") == 25)
         #expect(parseParentalAnswer("２５") == 25)
         #expect(parseParentalAnswer("\u{2212}12") == -12)
+        #expect(parseParentalAnswer("\u{FF0D}２５") == -25)
         #expect(parseParentalAnswer("-12") == -12)
+        #expect(parseParentalAnswer("+42") == 42)
+        #expect(parseParentalAnswer("\u{FF0B}42") == 42)
+        #expect(parseParentalAnswer("+") == nil)
         #expect(parseParentalAnswer("5️⃣") == nil)
         #expect(parseParentalAnswer("12a") == nil)
         #expect(parseParentalAnswer("-") == nil)
         #expect(parseParentalAnswer("") == nil)
+    }
+
+    @Test("parentalGateCooldownSeconds clamps extreme future timestamps without trapping")
+    func cooldownSecondsClampsExtremeFutureWithoutTrapping() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(parentalGateCooldownSeconds(until: now.addingTimeInterval(-10), now: now) == 0)
+        #expect(parentalGateCooldownSeconds(until: now, now: now) == 0)
+        #expect(parentalGateCooldownSeconds(until: now.addingTimeInterval(0.1), now: now) == 1)
+        #expect(
+            parentalGateCooldownSeconds(until: Date(timeIntervalSinceReferenceDate: 1e20), now: now)
+                == Int.max
+        )
+        #expect(
+            parentalGateCooldownSeconds(
+                until: now.addingTimeInterval(Double(Int.max)),
+                now: now
+            ) == Int.max
+        )
+        #expect(parentalGateCooldownSeconds(until: .distantFuture, now: now) > 60_000_000_000)
+        #expect(parentalGateCooldownSeconds(until: .distantPast, now: now) == 0)
     }
 
     @Test("zero cooldown clears hydrated cooldownUntil synchronously on regenerate and request")

@@ -242,14 +242,15 @@ public struct Trial: StoreKitPaywallRule, Sendable {
 /// > number, e.g. `"42"`). On macOS and Mac Catalyst, it contains
 /// > `CFBundleShortVersionString` (the marketing version, e.g. `"1.9"`). For
 /// > Universal Purchase apps, prefer
-/// > ``init(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)``,
-/// > which checks `AppTransaction.originalPlatform` at runtime and fails closed
-/// > for any platform whose cutoff was omitted.
+/// > ``init(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)``
+/// > (or one of the platform-specific overloads), which checks
+/// > `AppTransaction.originalPlatform` at runtime and fails closed for any
+/// > omitted or unrecognized platform.
 public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     /// Exclusive version cutoff for the current platform; users with an earlier
-    /// `originalAppVersion` receive a permanent license. Empty when
-    /// constructed with platform-specific cutoffs that omit the current platform.
-    public let originalAppVersionBefore: String
+    /// `originalAppVersion` receive a permanent license. `nil` when constructed
+    /// with platform-specific cutoffs that omit the current compiled platform.
+    public let originalAppVersionBefore: String?
 
     /// Exclusive iOS (`CFBundleVersion`) build-number cutoff when constructed
     /// with platform-specific cutoffs.
@@ -287,12 +288,13 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
         self.usesPlatformCutoffs = false
     }
 
-    /// Creates a grandfathering rule with explicit per-platform cutoffs.
+    /// Creates a grandfathering rule with explicit per-platform cutoffs,
+    /// starting with an iOS cutoff.
     ///
     /// At evaluation time, the cutoff matching `AppTransaction.originalPlatform`
     /// is selected so Universal Purchase apps compare each receipt against the
     /// numbering scheme of the platform on which it was originally acquired.
-    /// Platforms whose cutoff is `nil` fail closed (never grant permanent access).
+    /// Omitted or unrecognized platforms fail closed (never grant permanent access).
     ///
     /// - Parameters:
     ///   - iOSBuildBefore: Exclusive iOS (`CFBundleVersion`) build-number cutoff.
@@ -301,30 +303,99 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     ///   - tvOSBuildBefore: Exclusive tvOS (`CFBundleVersion`) build-number cutoff.
     ///   - visionOSBuildBefore: Exclusive visionOS (`CFBundleVersion`) build-number cutoff.
     public init(
-        iOSBuildBefore: String? = nil,
+        iOSBuildBefore: String,
         macOSVersionBefore: String? = nil,
         tvOSBuildBefore: String? = nil,
         visionOSBuildBefore: String? = nil
     ) {
-        self.originalAppVersionBefore =
-            Self.currentCompiledPlatformCutoff(
-                iOSBuildBefore: iOSBuildBefore,
-                macOSVersionBefore: macOSVersionBefore,
-                tvOSBuildBefore: tvOSBuildBefore,
-                visionOSBuildBefore: visionOSBuildBefore
-            ) ?? ""
+        self.init(
+            platformCutoffs: (),
+            iOSBuildBefore: iOSBuildBefore,
+            macOSVersionBefore: macOSVersionBefore,
+            tvOSBuildBefore: tvOSBuildBefore,
+            visionOSBuildBefore: visionOSBuildBefore
+        )
+    }
+
+    /// Creates a grandfathering rule with explicit per-platform cutoffs,
+    /// starting with a macOS/Mac Catalyst cutoff.
+    ///
+    /// Omitted or unrecognized platforms fail closed (never grant permanent access).
+    ///
+    /// - Parameters:
+    ///   - macOSVersionBefore: Exclusive macOS and Mac Catalyst
+    ///     (`CFBundleShortVersionString`) marketing-version cutoff.
+    ///   - tvOSBuildBefore: Exclusive tvOS (`CFBundleVersion`) build-number cutoff.
+    ///   - visionOSBuildBefore: Exclusive visionOS (`CFBundleVersion`) build-number cutoff.
+    public init(
+        macOSVersionBefore: String,
+        tvOSBuildBefore: String? = nil,
+        visionOSBuildBefore: String? = nil
+    ) {
+        self.init(
+            platformCutoffs: (),
+            iOSBuildBefore: nil,
+            macOSVersionBefore: macOSVersionBefore,
+            tvOSBuildBefore: tvOSBuildBefore,
+            visionOSBuildBefore: visionOSBuildBefore
+        )
+    }
+
+    /// Creates a grandfathering rule with explicit per-platform cutoffs,
+    /// starting with a tvOS cutoff.
+    ///
+    /// Omitted or unrecognized platforms fail closed (never grant permanent access).
+    ///
+    /// - Parameters:
+    ///   - tvOSBuildBefore: Exclusive tvOS (`CFBundleVersion`) build-number cutoff.
+    ///   - visionOSBuildBefore: Exclusive visionOS (`CFBundleVersion`) build-number cutoff.
+    public init(
+        tvOSBuildBefore: String,
+        visionOSBuildBefore: String? = nil
+    ) {
+        self.init(
+            platformCutoffs: (),
+            iOSBuildBefore: nil,
+            macOSVersionBefore: nil,
+            tvOSBuildBefore: tvOSBuildBefore,
+            visionOSBuildBefore: visionOSBuildBefore
+        )
+    }
+
+    /// Creates a grandfathering rule with a visionOS cutoff.
+    ///
+    /// All other platforms fail closed (never grant permanent access).
+    ///
+    /// - Parameter visionOSBuildBefore: Exclusive visionOS (`CFBundleVersion`)
+    ///   build-number cutoff.
+    public init(visionOSBuildBefore: String) {
+        self.init(
+            platformCutoffs: (),
+            iOSBuildBefore: nil,
+            macOSVersionBefore: nil,
+            tvOSBuildBefore: nil,
+            visionOSBuildBefore: visionOSBuildBefore
+        )
+    }
+
+    private init(
+        platformCutoffs _: (),
+        iOSBuildBefore: String?,
+        macOSVersionBefore: String?,
+        tvOSBuildBefore: String?,
+        visionOSBuildBefore: String?
+    ) {
+        self.originalAppVersionBefore = Self.currentCompiledPlatformCutoff(
+            iOSBuildBefore: iOSBuildBefore,
+            macOSVersionBefore: macOSVersionBefore,
+            tvOSBuildBefore: tvOSBuildBefore,
+            visionOSBuildBefore: visionOSBuildBefore
+        )
         self.iOSBuildBefore = iOSBuildBefore
         self.macOSVersionBefore = macOSVersionBefore
         self.tvOSBuildBefore = tvOSBuildBefore
         self.visionOSBuildBefore = visionOSBuildBefore
         self.usesPlatformCutoffs = true
-        #if DEBUG
-        if iOSBuildBefore == nil, macOSVersionBefore == nil, tvOSBuildBefore == nil, visionOSBuildBefore == nil {
-            Logger(subsystem: "Swidux", category: "StoreKitPaywall").warning(
-                "Grandfather has no platform cutoffs configured and will never grant permanent access."
-            )
-        }
-        #endif
     }
 
     func cutoff(for originalPlatform: StoreKitOriginalPlatform?) -> String? {
@@ -341,12 +412,7 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
         case .visionOS:
             return visionOSBuildBefore
         case .unknown, nil:
-            return Self.currentCompiledPlatformCutoff(
-                iOSBuildBefore: iOSBuildBefore,
-                macOSVersionBefore: macOSVersionBefore,
-                tvOSBuildBefore: tvOSBuildBefore,
-                visionOSBuildBefore: visionOSBuildBefore
-            )
+            return nil
         }
     }
 

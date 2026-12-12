@@ -36,10 +36,13 @@ extension KeyValueStore {
     /// ```
     ///
     /// When ``lookup(_:)`` returns `.unreadable` (such as a locked Keychain before
-    /// first unlock), this helper falls back to a process-scoped session UUID
-    /// memoized per store location without overwriting the underlying item, so
-    /// repeated calls in the same launch agree while preserving any existing
-    /// persisted identity for subsequent unlocked launches.
+    /// first unlock) or persisting a newly minted identity fails (`setValue(_:for:)`
+    /// returns `false`, such as on an unentitled host or
+    /// `.whenPasscodeSetThisDeviceOnly` without a passcode), this helper falls back
+    /// to a process-scoped session UUID memoized per store location without
+    /// overwriting the underlying item, so repeated calls in the same launch agree
+    /// while preserving any existing persisted identity for subsequent unlocked
+    /// launches.
     ///
     /// Call before spawning concurrency: two concurrent *first* calls can both
     /// mint, and the racers may observe different values for that one session.
@@ -58,13 +61,17 @@ extension KeyValueStore {
                 return recovered
             }
             let minted = UUID().uuidString
-            guard setValue(minted, for: key) else { return minted }
+            guard setValue(minted, for: key) else {
+                return DeviceIdentitySessionCache.identity(for: self, key: key)
+            }
             return value(key) ?? minted
         case .unreadable:
             return DeviceIdentitySessionCache.identity(for: self, key: key)
         case .missing:
             let minted = UUID().uuidString
-            guard setValue(minted, for: key) else { return minted }
+            guard setValue(minted, for: key) else {
+                return DeviceIdentitySessionCache.identity(for: self, key: key)
+            }
             return value(key) ?? minted
         }
     }
@@ -111,8 +118,17 @@ enum DeviceIdentitySessionCache {
         if type(of: store) is AnyClass {
             let object = store as AnyObject
             let id = ObjectIdentifier(object)
-            return objectSessionIdentities.withLock { slots in
-                slots = slots.filter { $0.value.object != nil }
+            var survivingObjects: [AnyObject] = []
+            let resolved = objectSessionIdentities.withLock { slots in
+                var nextSlots: [ObjectIdentifier: WeakObjectSlot] = [:]
+                nextSlots.reserveCapacity(slots.count)
+                for (slotID, slot) in slots {
+                    if let alive = slot.object {
+                        survivingObjects.append(alive)
+                        nextSlots[slotID] = slot
+                    }
+                }
+                slots = nextSlots
                 if var slot = slots[id], slot.object === object {
                     if let cached = slot.values[key.name] {
                         return cached
@@ -126,6 +142,8 @@ enum DeviceIdentitySessionCache {
                 slots[id] = WeakObjectSlot(object: object, values: [key.name: minted])
                 return minted
             }
+            _ = survivingObjects
+            return resolved
         }
         return cachedValue(for: .valueType(ObjectIdentifier(type(of: store))), keyName: key.name)
     }

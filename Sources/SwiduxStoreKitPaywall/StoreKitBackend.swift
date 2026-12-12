@@ -181,6 +181,7 @@ extension StoreKitBackend {
 actor LiveStoreKitBackend: StoreKitBackend {
     private var cachedProducts: [String: Product] = [:]
     private var cachedStorefrontID: String?
+    private var productCacheEpoch: UInt64 = 0
 
     func currentEntitlements() async -> [StoreKitTransactionRecord] {
         var records: [StoreKitTransactionRecord] = []
@@ -352,22 +353,36 @@ actor LiveStoreKitBackend: StoreKitBackend {
         try await AppStore.sync()
         cachedProducts.removeAll()
         cachedStorefrontID = nil
+        productCacheEpoch &+= 1
     }
 
     private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
-        let storefrontID = (await Storefront.current)?.id
-        if storefrontID != cachedStorefrontID {
-            cachedProducts.removeAll()
-            cachedStorefrontID = storefrontID
-        }
-        let missing = ids.filter { cachedProducts[$0] == nil }
-        if !missing.isEmpty {
-            let fetched = try await Product.products(for: missing)
-            for product in fetched {
-                cachedProducts[product.id] = product
+        var lastFetchedByID: [String: Product] = [:]
+        for _ in 0..<4 {
+            let storefrontID = (await Storefront.current)?.id
+            if storefrontID != cachedStorefrontID {
+                cachedProducts.removeAll()
+                cachedStorefrontID = storefrontID
+                productCacheEpoch &+= 1
             }
+            let missing = ids.filter { cachedProducts[$0] == nil }
+            if !missing.isEmpty {
+                let fetchEpoch = productCacheEpoch
+                let fetched = try await Product.products(for: missing)
+                guard productCacheEpoch == fetchEpoch else {
+                    lastFetchedByID = Dictionary(
+                        fetched.map { ($0.id, $0) },
+                        uniquingKeysWith: { _, latest in latest }
+                    )
+                    continue
+                }
+                for product in fetched {
+                    cachedProducts[product.id] = product
+                }
+            }
+            return ids.compactMap { cachedProducts[$0] }
         }
-        return ids.compactMap { cachedProducts[$0] }
+        return ids.compactMap { lastFetchedByID[$0] ?? cachedProducts[$0] }
     }
 
     private static func environment(

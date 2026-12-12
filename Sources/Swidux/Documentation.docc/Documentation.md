@@ -20,8 +20,9 @@ View → store.send(.action)
   → willReduce hooks
   → reducer mutates state in place, optionally returns Effect
   → plugin reducers handle their own actions
-  → afterReduce / didReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
+  → afterReduce hooks
   → observer tree projects only changed properties (per-property observation)
+  → didReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
   → effects run on Swift concurrency’s cooperative thread pool; results dispatch back via @MainActor send
 ```
 

@@ -9,7 +9,7 @@ public import Foundation
 public import Swidux
 
 #if os(watchOS)
-import WatchKit
+import os
 #elseif canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -31,6 +31,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     private let service: KillswitchService
     private let appVersion: @MainActor () -> String
     private let openURL: @MainActor (URL) async -> Void
+    let canOpenUpdateURL: Bool
     private let now: @MainActor () -> Date
     private let fetchID = UUID()
     /// Logs failed network fetches. Internal so a test can read what it logged.
@@ -54,7 +55,11 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ///     `.allowed` — a broken config channel never locks users out.
     ///   - openURL: Opens the blocked verdict's update URL. Defaults to an
     ///     app-extension-safe platform opener (`UIApplication` via dynamic
-    ///     lookup, `NSWorkspace`, or `WKApplication`).
+    ///     lookup or `NSWorkspace`). On watchOS, `WKApplication.openSystemURL`
+    ///     only handles `tel:`/`sms:`, so the default store-wired blocker hides
+    ///     the Update button unless a custom `openURL` handler is provided. On
+    ///     tvOS, `UIApplication.open` supports `itms-apps://` store links rather
+    ///     than `https://`.
     ///   - now: Wall-clock source used for cache freshness checks and
     ///     ``KillswitchState/lastFetchedAt`` timestamps.
     public init(
@@ -74,12 +79,19 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         self.service = service
         self.appVersion = appVersion
         self.openURL = openURL ?? Self.defaultOpenURL
+        #if os(watchOS)
+        self.canOpenUpdateURL = openURL != nil
+        #else
+        self.canOpenUpdateURL = true
+        #endif
         self.now = now
     }
 
     private static func defaultOpenURL(_ url: URL) async {
         #if os(watchOS)
-        WKApplication.shared().openSystemURL(url)
+        Logger(subsystem: "Swidux", category: "killswitch").notice(
+            "Ignoring update URL \(url.absoluteString, privacy: .private): watchOS cannot open external web or App Store URLs without a custom openURL handler."
+        )
         #elseif canImport(UIKit)
         let selector = NSSelectorFromString("sharedApplication")
         guard UIApplication.responds(to: selector),

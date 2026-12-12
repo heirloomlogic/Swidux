@@ -72,47 +72,10 @@ private func needsEscaping(
     structName: String,
     nestedFunctionTypeAliases: Set<String>
 ) -> Bool {
-    if type.is(FunctionTypeSyntax.self) {
-        return true
-    }
-    if let tuple = type.as(TupleTypeSyntax.self),
-        tuple.elements.count == 1,
-        let only = tuple.elements.first,
-        only.firstName == nil,
-        only.secondName == nil
-    {
-        return needsEscaping(
-            only.type,
-            structName: structName,
-            nestedFunctionTypeAliases: nestedFunctionTypeAliases
-        )
-    }
-    if let attributed = type.as(AttributedTypeSyntax.self) {
-        let hasEscaping = attributed.attributes.contains { attr in
-            guard case .attribute(let syntax) = attr else { return false }
-            return syntax.attributeName.trimmedDescription == "escaping"
-        }
-        if hasEscaping {
-            return false
-        }
-        return needsEscaping(
-            attributed.baseType,
-            structName: structName,
-            nestedFunctionTypeAliases: nestedFunctionTypeAliases
-        )
-    }
-    if let identifier = type.as(IdentifierTypeSyntax.self),
-        identifier.genericArgumentClause == nil
-    {
-        return nestedFunctionTypeAliases.contains(unquotedIdentifier(identifier.name.text))
-    }
-    if let member = type.as(MemberTypeSyntax.self),
-        member.genericArgumentClause == nil,
-        let base = member.baseType.as(IdentifierTypeSyntax.self),
-        base.genericArgumentClause == nil,
-        base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
-    {
-        return nestedFunctionTypeAliases.contains(unquotedIdentifier(member.name.text))
-    }
-    return false
+    isFunctionLikeType(
+        type,
+        structName: structName,
+        stopAtEscapingAttribute: true,
+        isFunctionAlias: { nestedFunctionTypeAliases.contains($0) }
+    )
 }

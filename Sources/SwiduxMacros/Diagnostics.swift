@@ -16,8 +16,7 @@ enum SwiduxDiagnostic: DiagnosticMessage {
     case restrictedAccessContainer
     case sliceRequiresNamedType
     case sliceMisused
-    case slicePropertyShadowsType(name: String)
-    case propertyShadowsSliceType(propertyName: String, typeName: String)
+    case swiftModuleShadowedByProperty
     case observationStorageCollision(name: String)
 
     var severity: DiagnosticSeverity { .error }
@@ -67,12 +66,9 @@ enum SwiduxDiagnostic: DiagnosticMessage {
                 "@Slice requires the property's type to name a @Swidux struct directly (UIState or Feature.UIState), not an optional, collection, or generic type"
         case .sliceMisused:
             return "@Slice can only be applied to a stored instance 'var' property"
-        case .slicePropertyShadowsType(let name):
+        case .swiftModuleShadowedByProperty:
             return
-                "@Slice property '\(name)' cannot share the same name as its type '\(name)'; the generated methods refer to the type by name. Rename the property"
-        case .propertyShadowsSliceType(let propertyName, let typeName):
-            return
-                "Property '\(propertyName)' shadows '\(typeName)' inside generated observer methods; rename '\(propertyName)'"
+                "Property 'Swift' shadows the 'Swift' module inside generated '@Slice' methods ('Swift.type(of:)'); rename 'Swift'"
         case .observationStorageCollision(let name):
             return
                 "Property '\(name)' collides with storage synthesized by @Observable on the generated observer class; rename '\(name)'"
@@ -98,8 +94,7 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .restrictedAccessContainer: return "restrictedAccessContainer"
         case .sliceRequiresNamedType: return "sliceRequiresNamedType"
         case .sliceMisused: return "sliceMisused"
-        case .slicePropertyShadowsType: return "slicePropertyShadowsType"
-        case .propertyShadowsSliceType: return "propertyShadowsSliceType"
+        case .swiftModuleShadowedByProperty: return "swiftModuleShadowedByProperty"
         case .observationStorageCollision: return "observationStorageCollision"
         }
     }

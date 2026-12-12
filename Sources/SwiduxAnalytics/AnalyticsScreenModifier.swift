@@ -24,17 +24,65 @@ extension View {
         store: Store<RootState, RootAction>,
         action toRootAction: @escaping (AnalyticsAction) -> RootAction
     ) -> some View {
-        let trigger = ScreenTrigger(name: name, properties: properties)
-        return onAppear {
-            store.send(toRootAction(.screenView(name, properties: properties)))
-        }
-        .onChange(of: trigger) { _, next in
-            store.send(toRootAction(.screenView(next.name, properties: next.properties)))
-        }
+        modifier(
+            TrackScreenModifier(
+                store: store,
+                name: name,
+                properties: properties,
+                toRootAction: toRootAction
+            )
+        )
     }
 }
 
-private struct ScreenTrigger: Equatable {
+private struct TrackScreenModifier<RootState: SwiduxObservable, RootAction: Sendable>: ViewModifier {
+    let store: Store<RootState, RootAction>
+    let name: String
+    let properties: [String: AnalyticsValue]
+    let toRootAction: (AnalyticsAction) -> RootAction
+
+    @SwiftUI.State private var gate = ScreenVisibilityGate()
+
+    func body(content: Content) -> some View {
+        let trigger = ScreenTrigger(
+            storeID: ObjectIdentifier(store),
+            name: name,
+            properties: properties
+        )
+        content
+            .onAppear {
+                store.send(toRootAction(gate.onAppear(name: name, properties: properties)))
+            }
+            .onDisappear {
+                gate.onDisappear()
+            }
+            .onChange(of: trigger) { _, next in
+                guard let action = gate.onChange(trigger: next) else { return }
+                store.send(toRootAction(action))
+            }
+    }
+}
+
+struct ScreenVisibilityGate: Equatable {
+    private(set) var isVisible = false
+
+    mutating func onAppear(name: String, properties: [String: AnalyticsValue]) -> AnalyticsAction {
+        isVisible = true
+        return .screenView(name, properties: properties)
+    }
+
+    mutating func onDisappear() {
+        isVisible = false
+    }
+
+    func onChange(trigger: ScreenTrigger) -> AnalyticsAction? {
+        guard isVisible else { return nil }
+        return .screenView(trigger.name, properties: trigger.properties)
+    }
+}
+
+struct ScreenTrigger: Equatable {
+    let storeID: ObjectIdentifier
     let name: String
     let properties: [String: AnalyticsValue]
 }

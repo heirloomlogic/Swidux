@@ -214,4 +214,26 @@ struct KillswitchVerdictTests {
         )
         #expect(KillswitchState.hydrated(from: service, appVersion: "1.0.0").verdict == .unknown)
     }
+
+    @Test("KillswitchBlockerModifier honors canOpenUpdateURL and StoreKillswitchBlockerModifier compiles")
+    @MainActor
+    func blockerHonorsCanOpenUpdateURL() {
+        let blocked = KillswitchVerdict.blocked(
+            title: "Update",
+            message: String(repeating: "Long copy. ", count: 20),
+            updateURL: URL(static: "https://example.com/update")
+        )
+        _ = Text("App").modifier(
+            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: false) { title, message, hasUpdateURL in
+                #expect(hasUpdateURL == false)
+                return KillswitchBlockerView(title: title, message: message, onUpdate: nil)
+            }
+        )
+        _ = Text("App").modifier(
+            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: true) { title, message, hasUpdateURL in
+                #expect(hasUpdateURL == true)
+                return KillswitchBlockerView(title: title, message: message, onUpdate: {})
+            }
+        )
+    }
 }

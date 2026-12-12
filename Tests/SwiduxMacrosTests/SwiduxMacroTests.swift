@@ -3012,5 +3012,82 @@ final class SwiduxMacroTests: XCTestCase {
             macros: macros
         )
     }
+
+    func testGenericAndOuterQualifiedNestedFunctionTypeAliasesReceiveEscaping() throws {
+        assertMacroExpansion(
+            """
+            enum OuterNS {
+                @Swidux
+                struct NestedAliasState: Equatable, Sendable {
+                    typealias Handler<T> = @Sendable (T) -> Void
+                    typealias IntHandler = Handler<Int>
+                    var onInt: Handler<Int> = { _ in }
+                    var onIntAlias: IntHandler = { _ in }
+                    var onQualified: OuterNS.NestedAliasState.Handler<Int> = { _ in }
+                }
+            }
+            """,
+            expandedSource: """
+                enum OuterNS {
+                    struct NestedAliasState: Equatable, Sendable {
+                        typealias Handler<T> = @Sendable (T) -> Void
+                        typealias IntHandler = Handler<Int>
+                        var onInt: Handler<Int> = { _ in }
+                        var onIntAlias: IntHandler = { _ in }
+                        var onQualified: OuterNS.NestedAliasState.Handler<Int> = { _ in }
+                    }
+
+                    @Observable
+                    @MainActor
+                    final class NestedAliasStateObserver: Sendable {
+                        fileprivate(set) var onInt: NestedAliasState.Handler<Int>
+                        fileprivate(set) var onIntAlias: NestedAliasState.IntHandler
+                        fileprivate(set) var onQualified: OuterNS.NestedAliasState.Handler<Int>
+
+                        fileprivate init(onInt: @escaping NestedAliasState.Handler<Int>, onIntAlias: \
+                @escaping NestedAliasState.IntHandler, onQualified: @escaping OuterNS.NestedAliasState.Handler<Int>) {
+                            self.onInt = onInt
+                            self.onIntAlias = onIntAlias
+                            self.onQualified = onQualified
+                        }
+                    }
+                }
+
+                extension OuterNS.NestedAliasState: SwiduxObservable {
+                    typealias Observer = OuterNS.NestedAliasStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> OuterNS.NestedAliasStateObserver {
+                        OuterNS.NestedAliasStateObserver(
+                            onInt: state.onInt,
+                            onIntAlias: state.onIntAlias,
+                            onQualified: state.onQualified
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: OuterNS.NestedAliasStateObserver) {
+                        observer.onInt = snapshot.onInt
+                        observer.onIntAlias = snapshot.onIntAlias
+                        observer.onQualified = snapshot.onQualified
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.onInt = _SwiduxRestore.restored(current.onInt, from: snapshot.onInt)
+                        self.onIntAlias = _SwiduxRestore.restored(current.onIntAlias, from: snapshot.onIntAlias)
+                        self.onQualified = _SwiduxRestore.restored(current.onQualified, from: snapshot.onQualified)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
 }
 #endif

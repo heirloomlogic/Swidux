@@ -113,8 +113,18 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         {
             config = legacyV1
         } else {
-            let validDefault = defaultConfig.flatMap { isValidConfig($0) ? $0 : nil }
-            config = validDefault ?? .empty
+            if let defaultConfig {
+                if let errorMessage = defaultConfig.validationErrorMessage() {
+                    stateLogger.error(
+                        "Ignored invalid defaultConfig during hydration: \(errorMessage, privacy: .public)"
+                    )
+                    config = .empty
+                } else {
+                    config = defaultConfig
+                }
+            } else {
+                config = .empty
+            }
         }
 
         return FeatureFlagsState(
@@ -181,6 +191,7 @@ enum FlagEvaluator {
         bucketingID: String
     ) -> Bool? {
         if case .bool(let v) = localOverrides[flag.key] { return v }
+        guard config.version == 1 else { return nil }
         guard case .boolean(let rollout) = config.flags[flag.key] else { return nil }
         #if DEBUG
         if bucketingID.isEmpty {
@@ -207,6 +218,7 @@ enum FlagEvaluator {
         {
             return parsed
         }
+        guard config.version == 1 else { return nil }
         guard case .variant(let variants) = config.flags[flag.key], !variants.isEmpty else {
             return nil
         }
@@ -242,6 +254,7 @@ enum FlagEvaluator {
         {
             return coerced
         }
+        guard config.version == 1 else { return nil }
         if case .value(let raw) = config.flags[flag.key],
             let coerced: Value = raw.scalar()
         {

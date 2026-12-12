@@ -131,4 +131,25 @@ struct FeatureFlagsReadTests {
         let state = makeState(flags: [:], overrides: ["ratio": .int(3)])
         #expect(state.value(of: ValueFlag<Double>("ratio", default: 1.0)) == 3.0)
     }
+
+    @Test("unsupported config version falls back to Swift defaults while preserving local overrides")
+    func unsupportedVersionFallsBackToDefaultsAndHonorsOverrides() {
+        let v2Config = FeatureFlagsConfig(
+            version: 2,
+            flags: [
+                "flag": .boolean(rollout: 100),
+                "variant": .variant(variants: [.init(value: "treatment", weight: 100)]),
+                "limit": .value(.int(42)),
+            ]
+        )
+        let state = FeatureFlagsState(
+            config: v2Config,
+            localOverrides: ["flag": .bool(true)],
+            resolvedDeviceID: Self.fixedDeviceID
+        )
+        #expect(state.isEnabled(BoolFlag("flag", default: false)) == true)
+        #expect(state.isEnabled(BoolFlag("other", default: false)) == false)
+        #expect(state.variant(of: VariantFlag<CheckoutVariant>("variant", default: .control)) == .control)
+        #expect(state.value(of: ValueFlag<Int>("limit", default: 5)) == 5)
+    }
 }

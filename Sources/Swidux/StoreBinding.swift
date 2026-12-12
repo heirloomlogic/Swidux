@@ -165,22 +165,26 @@ final class BoundStoreTracker<State: SwiduxObservable, Action: Sendable> {
 
     func bind(store: Store<State, Action>, undoManager: UndoManager?) {
         if let previous = self.store, previous !== store,
-            previous.undoManager === self.undoManager || previous.undoManager === undoManager
+            previous.undoManager === self.undoManager
         {
             previous.undoManager = nil
         }
-        store.undoManager = undoManager
+        if let undoManager {
+            store.undoManager = undoManager
+        } else if store.undoManager === self.undoManager {
+            store.undoManager = nil
+        }
         self.store = store
         self.undoManager = undoManager
     }
 
     func detach(store: Store<State, Action>, undoManager: UndoManager?) {
-        if let previous = self.store,
-            previous.undoManager === self.undoManager || previous.undoManager === undoManager
-        {
+        if let previous = self.store, previous.undoManager === self.undoManager {
             previous.undoManager = nil
         }
-        if store.undoManager === undoManager {
+        if store.undoManager === undoManager
+            || (undoManager == nil && store.undoManager === self.undoManager)
+        {
             store.undoManager = nil
         }
         self.store = nil

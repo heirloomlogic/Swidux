@@ -10,7 +10,7 @@ Public API surface for the `SwiduxKillswitch` library — the plugin, its state 
 import SwiduxKillswitch
 ```
 
-The target depends on `Swidux` and links against `UIKit` (iOS, tvOS, visionOS, Mac Catalyst), `AppKit` (macOS), or `WatchKit` (watchOS) for the default URL-opening behavior.
+The target depends on `Swidux` and links against `UIKit` (iOS, tvOS, visionOS, Mac Catalyst) or `AppKit` (macOS) for the default URL-opening behavior. On watchOS, `WKApplication.openSystemURL(_:)` only supports `tel:`/`sms:`, so the default store-wired blocker hides the Update button unless you supply a custom `openURL` handler; on tvOS, `UIApplication.open(_:)` supports `itms-apps://` store links rather than `https://`.
 
 ## Types
 

@@ -302,6 +302,20 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(normalized.isInBillingGracePeriod == true)
         #expect(normalized.isPro == true)
     }
+
+    @Test("setTrial with already-expired active trial broadcasts expired snapshot")
+    func setTrialWithExpiredActiveBroadcastsExpired() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+        let service = SimulatedPaywallService(now: { expiry.addingTimeInterval(10) })
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        _ = await iterator.next()
+
+        await service.setTrial(.active(startedAt: start, expiresAt: expiry))
+        let streamed = await iterator.next()
+        #expect(streamed?.trial == .expired(endedAt: expiry))
+        #expect(streamed?.isGateSatisfied == false)
+    }
 }
 
 private struct TestState: Sendable, Equatable {

@@ -144,11 +144,11 @@ Give every flag a required owner and expiry, and add one CI test that fails when
 enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(.newOnboarding, owner: "growth",
-              expires: FlagGovernance.date(year: 2027, month: 1, day: 1), purpose: "New onboarding flow"),
+              expires: FlagGovernance.date(year: 2028, month: 1, day: 1), purpose: "New onboarding flow"),
         .variant(.checkoutLayout, owner: "checkout",
-                 expires: FlagGovernance.date(year: 2027, month: 1, day: 1), purpose: "Checkout A/B"),
+                 expires: FlagGovernance.date(year: 2028, month: 1, day: 1), purpose: "Checkout A/B"),
         .value(.maxFreeUploads, owner: "platform",
-               expires: FlagGovernance.date(year: 2027, month: 1, day: 1), purpose: "Free upload cap"),
+               expires: FlagGovernance.date(year: 2028, month: 1, day: 1), purpose: "Free upload cap"),
     ]
 }
 

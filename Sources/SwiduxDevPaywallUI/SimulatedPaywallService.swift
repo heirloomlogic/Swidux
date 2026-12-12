@@ -324,28 +324,33 @@ public actor SimulatedPaywallService: PaywallService {
     // MARK: - Internals
 
     private func resolvedSnapshot() -> EntitlementSnapshot {
+        resolvedSnapshot(for: current)
+    }
+
+    private func resolvedSnapshot(for snapshot: EntitlementSnapshot) -> EntitlementSnapshot {
         let currentTime = now()
-        guard case .active(_, let expiresAt) = current.trial, currentTime >= expiresAt else {
-            return current
+        guard case .active(_, let expiresAt) = snapshot.trial, currentTime >= expiresAt else {
+            return snapshot
         }
         return EntitlementSnapshot(
             isPro: false,
-            hasPermanentLicense: current.hasPermanentLicense,
+            hasPermanentLicense: snapshot.hasPermanentLicense,
             isInBillingGracePeriod: false,
             trial: .expired(endedAt: expiresAt),
-            source: current.source
+            source: snapshot.source
         )
     }
 
     private func update(_ snapshot: EntitlementSnapshot, label: String) {
-        guard snapshot != current else {
+        let resolved = resolvedSnapshot(for: snapshot)
+        guard resolved != current else {
             logger.info("\(label, privacy: .public) -> unchanged")
             return
         }
-        current = snapshot
-        logger.info("\(label, privacy: .public) -> \(self.describe(snapshot), privacy: .public)")
+        current = resolved
+        logger.info("\(label, privacy: .public) -> \(self.describe(resolved), privacy: .public)")
         for continuation in continuations.values {
-            continuation.yield(snapshot)
+            continuation.yield(resolved)
         }
     }
 

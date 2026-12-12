@@ -412,6 +412,51 @@ struct AnalyticsHardeningTests {
         _ = TrackScreenTestView(store: store).body
     }
 
+    @Test("ScreenVisibilityGate ignores offscreen trigger changes and re-triggers when store changes while visible")
+    func screenVisibilityGateBlocksOffscreenAndTracksVisibleStoreChanges() {
+        let storeA = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
+        let storeB = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
+        var gate = ScreenVisibilityGate()
+
+        // Change before initial appear or after disappear does not fire phantom screenView.
+        let triggerBeforeAppear = ScreenTrigger(
+            storeID: ObjectIdentifier(storeA),
+            name: "List",
+            properties: ["count": .int(1)]
+        )
+        #expect(gate.onChange(trigger: triggerBeforeAppear) == nil)
+
+        #expect(
+            gate.onAppear(name: "List", properties: ["count": .int(0)])
+                == .screenView("List", properties: ["count": .int(0)])
+        )
+        #expect(
+            gate.onChange(trigger: triggerBeforeAppear)
+                == .screenView("List", properties: ["count": .int(1)])
+        )
+
+        gate.onDisappear()
+        let offscreenChange = ScreenTrigger(
+            storeID: ObjectIdentifier(storeA),
+            name: "List",
+            properties: ["count": .int(2)]
+        )
+        #expect(gate.onChange(trigger: offscreenChange) == nil)
+
+        // Re-appearing and swapping Store triggers screenView on the new store.
+        _ = gate.onAppear(name: "List", properties: ["count": .int(2)])
+        let swappedStoreTrigger = ScreenTrigger(
+            storeID: ObjectIdentifier(storeB),
+            name: "List",
+            properties: ["count": .int(2)]
+        )
+        #expect(offscreenChange != swappedStoreTrigger)
+        #expect(
+            gate.onChange(trigger: swappedStoreTrigger)
+                == .screenView("List", properties: ["count": .int(2)])
+        )
+    }
+
     @Test("flush(timeout:) returns true on completion and false on timeout or cancellation")
     func flushTimeoutReturnValue() async {
         let fastService = RecordingAnalyticsService()

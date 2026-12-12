@@ -130,7 +130,7 @@ struct StoreKitPaywallConfigurationTests {
         #expect(maxWeeks.duration == .seconds(Int64(5_200) * 7 * 86_400))
     }
 
-    @Test("Grandfather platform initializer selects build on iOS and version on macOS/Catalyst")
+    @Test("Grandfather platform initializers select per-platform cutoffs and fail closed on unknown")
     func grandfatherPlatformInitializer() {
         let rule = Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
         #expect(rule.iOSBuildBefore == "100")
@@ -139,6 +139,8 @@ struct StoreKitPaywallConfigurationTests {
         #expect(rule.visionOSBuildBefore == nil)
         #if os(macOS) || targetEnvironment(macCatalyst)
         #expect(rule.originalAppVersionBefore == "2.0")
+        #elseif os(tvOS) || os(visionOS)
+        #expect(rule.originalAppVersionBefore == nil)
         #else
         #expect(rule.originalAppVersionBefore == "100")
         #endif
@@ -146,8 +148,24 @@ struct StoreKitPaywallConfigurationTests {
         #expect(rule.cutoff(for: .iOS) == "100")
         #expect(rule.cutoff(for: .tvOS) == nil)
         #expect(rule.cutoff(for: .visionOS) == nil)
-        #expect(rule.cutoff(for: .unknown) == rule.originalAppVersionBefore)
-        #expect(rule.cutoff(for: nil) == rule.originalAppVersionBefore)
+        #expect(rule.cutoff(for: .unknown) == nil)
+        #expect(rule.cutoff(for: nil) == nil)
+
+        let macOnly = Grandfather(macOSVersionBefore: "2.0", visionOSBuildBefore: "50")
+        #expect(macOnly.iOSBuildBefore == nil)
+        #expect(macOnly.cutoff(for: .macOS) == "2.0")
+        #expect(macOnly.cutoff(for: .visionOS) == "50")
+        #if !os(macOS) && !targetEnvironment(macCatalyst) && !os(visionOS)
+        #expect(macOnly.originalAppVersionBefore == nil)
+        #endif
+
+        let tvOnly = Grandfather(tvOSBuildBefore: "200")
+        #expect(tvOnly.cutoff(for: .tvOS) == "200")
+        #expect(tvOnly.cutoff(for: .iOS) == nil)
+
+        let visionOnly = Grandfather(visionOSBuildBefore: "300")
+        #expect(visionOnly.cutoff(for: .visionOS) == "300")
+        #expect(visionOnly.cutoff(for: .macOS) == nil)
 
         let explicit = Grandfather(
             iOSBuildBefore: "100",

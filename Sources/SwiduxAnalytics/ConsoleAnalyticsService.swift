@@ -116,7 +116,8 @@ func sanitizeConsoleText(_ text: String) -> String {
         let boundedScalars = character.unicodeScalars.prefix(32)
         if boundedScalars.allSatisfy({ controlScalarReplacement($0) == nil }) {
             let token =
-                character.unicodeScalars.count > 32 ? String(boundedScalars) : String(character)
+                boundedScalars.endIndex != character.unicodeScalars.endIndex
+                ? String(boundedScalars) : String(character)
             if let truncated = push(token, width: 1) { return truncated }
             continue
         }
