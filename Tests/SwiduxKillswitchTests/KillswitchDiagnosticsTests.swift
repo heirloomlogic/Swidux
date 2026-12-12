@@ -101,7 +101,7 @@ struct KillswitchDiagnosticsTests {
         #expect(plugin.failureLog.lastLogged != nil)
     }
 
-    @Test("a cancelled fetch is not logged")
+    @Test("a cancelled fetch is not logged and clears loading without recording failure")
     func cancelledFetchIsNotLogged() async throws {
         let plugin = makePlugin(service: service(throwing: CancellationError()))
         var state = TestState()
@@ -109,7 +109,8 @@ struct KillswitchDiagnosticsTests {
         try await forceFetch(plugin, state: &state)
 
         #expect(plugin.failureLog.lastLogged == nil)
-        #expect(state.killswitch.lastFetchError != nil, "state still records the failure")
+        #expect(state.killswitch.lastFetchError == nil)
+        #expect(state.killswitch.isFetching == false)
     }
 
     @Test("the live service knows its endpoint; a hand-built one doesn't")

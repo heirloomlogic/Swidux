@@ -62,25 +62,29 @@ public enum Bucketing {
     }
 
     /// Maps a bucket onto a weighted variant index, or `nil` if `bucket` is
-    /// negative, `weights` is empty, or all weights are zero or negative.
+    /// outside `0..<10_000`, `weights` is empty, or all weights are zero or negative.
     ///
     /// `weights` are percentages. Walks cumulative weights and returns the
     /// first index whose cumulative weight covers `bucket`. Falls back to the
-    /// last index if positive weights sum to less than 100 (defensive).
+    /// last positive-weight index if positive weights sum to less than 100.
     public static func variantIndex(bucket: Int, weights: [Int]) -> Int? {
         variantIndex(bucket: bucket, variantWeights: weights)
     }
 
     /// Zero-allocation sequence variant of ``variantIndex(bucket:weights:)``.
     static func variantIndex(bucket: Int, variantWeights weights: some Sequence<Int>) -> Int? {
-        guard bucket >= 0 else { return nil }
+        guard (0..<bucketCount).contains(bucket) else { return nil }
         var cumulative = 0
         var count = 0
+        var lastPositiveIndex: Int?
         for weight in weights {
             let clamped = max(weight, 0)
+            if clamped > 0 {
+                lastPositiveIndex = count
+            }
             let (nextCumulative, addOverflow) = cumulative.addingReportingOverflow(clamped)
             if addOverflow {
-                return count
+                return lastPositiveIndex
             }
             let (threshold, mulOverflow) = nextCumulative.multipliedReportingOverflow(by: bucketsPerPercent)
             if mulOverflow || bucket < threshold {
@@ -89,8 +93,7 @@ public enum Bucketing {
             cumulative = nextCumulative
             count += 1
         }
-        guard count > 0, cumulative > 0 else { return nil }
-        return count - 1
+        return lastPositiveIndex
     }
 
     /// MurmurHash3's 64-bit finalizer: mixes every input bit across the output.

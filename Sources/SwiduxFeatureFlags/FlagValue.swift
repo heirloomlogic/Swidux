@@ -9,12 +9,65 @@ import Foundation
 ///
 /// Conforming types shipped by `SwiduxFeatureFlags` are `Bool`, `Int`,
 /// `Double`, and `String`.
-public protocol FlagScalar: Sendable, Hashable {}
+public protocol FlagScalar: Sendable, Hashable {
+    /// Converts this scalar value into its ``FlagValue`` wire representation.
+    var flagValue: FlagValue { get }
 
-extension Bool: FlagScalar {}
-extension Int: FlagScalar {}
-extension Double: FlagScalar {}
-extension String: FlagScalar {}
+    /// Extracts a scalar of this type from a ``FlagValue``, returning `nil`
+    /// if the representation is incompatible.
+    init?(flagValue: FlagValue)
+}
+
+extension Bool: FlagScalar {
+    /// Wire representation of this boolean scalar.
+    public var flagValue: FlagValue { .bool(self) }
+
+    /// Extracts a `Bool` from ``FlagValue/bool(_:)``.
+    public init?(flagValue: FlagValue) {
+        guard case .bool(let value) = flagValue else { return nil }
+        self = value
+    }
+}
+
+extension Int: FlagScalar {
+    /// Wire representation of this integer scalar.
+    public var flagValue: FlagValue { .int(self) }
+
+    /// Extracts an `Int` from ``FlagValue/int(_:)``.
+    public init?(flagValue: FlagValue) {
+        guard case .int(let value) = flagValue else { return nil }
+        self = value
+    }
+}
+
+extension Double: FlagScalar {
+    /// Wire representation of this floating-point scalar.
+    public var flagValue: FlagValue { .double(self) }
+
+    /// Extracts a `Double` from ``FlagValue/double(_:)`` or coerces a
+    /// whole-number ``FlagValue/int(_:)``.
+    public init?(flagValue: FlagValue) {
+        switch flagValue {
+        case .double(let value):
+            self = value
+        case .int(let value):
+            self = Double(value)
+        case .bool, .string:
+            return nil
+        }
+    }
+}
+
+extension String: FlagScalar {
+    /// Wire representation of this string scalar.
+    public var flagValue: FlagValue { .string(self) }
+
+    /// Extracts a `String` from ``FlagValue/string(_:)``.
+    public init?(flagValue: FlagValue) {
+        guard case .string(let value) = flagValue else { return nil }
+        self = value
+    }
+}
 
 /// A typed value for a feature flag — boolean, integer, double, or string.
 ///
@@ -88,25 +141,12 @@ public enum FlagValue: Sendable, Hashable, Codable {
 
     /// Wraps a supported scalar flag value into its wire enum representation.
     package init?<Value: FlagScalar>(scalar value: Value) {
-        switch value {
-        case let v as Bool: self = .bool(v)
-        case let v as Int: self = .int(v)
-        case let v as Double: self = .double(v)
-        case let v as String: self = .string(v)
-        default: return nil
-        }
+        self = value.flagValue
     }
 
     /// Extracts a supported scalar flag value, coercing whole-number `.int`
     /// values to `Double` when reading as `Double`.
     package func scalar<Value: FlagScalar>(as type: Value.Type = Value.self) -> Value? {
-        switch (type, self) {
-        case (is Bool.Type, .bool(let v)): return v as? Value
-        case (is Int.Type, .int(let v)): return v as? Value
-        case (is Double.Type, .double(let v)): return v as? Value
-        case (is Double.Type, .int(let v)): return Double(v) as? Value
-        case (is String.Type, .string(let v)): return v as? Value
-        default: return nil
-        }
+        Value(flagValue: self)
     }
 }

@@ -35,7 +35,7 @@ extension FeatureFlagsService {
 ///
 /// Useful for SwiftUI previews, tests, bundled defaults, and offline-first setups
 /// where flags ship inside the app binary without a network endpoint.
-public struct StaticFeatureFlagsService: FeatureFlagsService {
+public struct StaticFeatureFlagsService: FeatureFlagsService, Equatable, Hashable {
     /// Fixed config returned by ``fetch()``.
     public let config: FeatureFlagsConfig
 

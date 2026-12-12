@@ -76,7 +76,7 @@ struct FeatureFlagsDiagnosticsTests {
         #expect(plugin.failureLog.lastLogged != nil)
     }
 
-    @Test("a cancelled refresh is not logged")
+    @Test("a cancelled refresh is not logged and clears loading without recording failure")
     func cancelledRefreshIsNotLogged() async throws {
         let plugin = makePlugin(service: MockFeatureFlagsService(outcome: .failure(CancellationError())))
         var state = TestState()
@@ -84,7 +84,8 @@ struct FeatureFlagsDiagnosticsTests {
         try await refresh(plugin, state: &state)
 
         #expect(plugin.failureLog.lastLogged == nil)
-        #expect(state.featureFlags.lastFetchError != nil, "state still records the failure")
+        #expect(state.featureFlags.lastFetchError == nil)
+        #expect(state.featureFlags.isFetching == false)
     }
 
     @Test("the endpoint is known for the HTTP service and absent for a custom one")

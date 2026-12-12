@@ -151,22 +151,26 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             return startRefresh(state: &state)
 
         case .refreshSucceeded(let config, let fetchedAt):
+            guard config.version == 1 else {
+                logger.error(
+                    "Refusing feature-flags config with unsupported version \(config.version)."
+                )
+                state.isFetching = false
+                state.lastFetchError = "Unsupported feature-flags config version \(config.version)."
+                return nil
+            }
+            guard config.hasOnlyFiniteDoubles else {
+                logger.error("Refusing feature-flags config containing a non-finite Double.")
+                state.isFetching = false
+                state.lastFetchError = "Feature-flags config contains a non-finite Double."
+                return nil
+            }
             let isRedundant = state.lastFetchedAt != nil && state.config == config
             state.config = config
             state.lastFetchedAt = fetchedAt
             state.lastFetchError = nil
             state.isFetching = false
             guard !isRedundant else { return nil }
-            guard config.version == 1 else {
-                logger.error(
-                    "Refusing to persist feature-flags config with unsupported version \(config.version)."
-                )
-                return nil
-            }
-            guard config.hasOnlyFiniteDoubles else {
-                logger.error("Refusing to persist feature-flags config containing a non-finite Double.")
-                return nil
-            }
             let writer = self.configWriter
             writer.stage(config)
             return Effect { _ in
@@ -175,6 +179,10 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
 
         case .refreshFailed(let message):
             state.lastFetchError = message
+            state.isFetching = false
+            return nil
+
+        case .refreshCancelled:
             state.isFetching = false
             return nil
 
@@ -209,21 +217,19 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         let failureLog = self.failureLog
         let endpoint = self.endpoint
         let now = self.now
-        return Effect { send in
+        return Effect.cancellable(
+            id: FeatureFlagsRefreshID(),
+            cancelInFlight: true,
+            onCancel: lift(.refreshCancelled)
+        ) { send in
             do {
                 let config = try await Self.fetch(from: service, timeout: timeout)
                 failureLog.succeeded()
                 await send(lift(.refreshSucceeded(config, fetchedAt: now())))
+            } catch is CancellationError {
+                await send(lift(.refreshCancelled))
             } catch {
                 failureLog.failed(error, endpoint: endpoint)
-                // Deliberately unfiltered, cancellation included:
-                // `isFetching` is cleared by `.refreshSucceeded` or
-                // `.refreshFailed` and by nothing else, so an effect torn
-                // down mid-flight — `Store.cancelEffects()` on scene
-                // teardown is the ordinary way — has to land here or the
-                // flag stays latched for the session. Dispatching from a
-                // cancelled effect works; `StoreEffectLifecycleTests` pins
-                // that, because this depends on it.
                 await send(lift(.refreshFailed(FetchFailureLog.summary(of: error))))
             }
         }
@@ -321,6 +327,8 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         return elapsed >= 0 && elapsed < minInterval.timeInterval
     }
 }
+
+private struct FeatureFlagsRefreshID: Hashable, Sendable {}
 
 private struct ExposureKey: Hashable {
     let bucketingID: String

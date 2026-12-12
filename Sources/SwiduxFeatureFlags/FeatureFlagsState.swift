@@ -90,11 +90,26 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         service: any FeatureFlagsService,
         defaultConfig: FeatureFlagsConfig? = nil
     ) -> FeatureFlagsState {
+        let isValidConfig: (FeatureFlagsConfig) -> Bool = { config in
+            config.version == 1 && config.hasOnlyFiniteDoubles
+        }
         let config: FeatureFlagsConfig
         if let cached = store.value(.featureFlagsConfigV3),
-            cached.cacheScope == service.cacheScope
+            cached.cacheScope == service.cacheScope,
+            isValidConfig(cached.config)
         {
             config = cached.config
+        } else if let scope = service.cacheScope,
+            let legacyV2 = store.value(.legacyFeatureFlagsConfigV2),
+            legacyV2.endpointDigest == scope,
+            isValidConfig(legacyV2.config)
+        {
+            config = legacyV2.config
+        } else if service.cacheScope == nil,
+            let legacyV1 = store.value(.legacyFeatureFlagsConfigV1),
+            isValidConfig(legacyV1)
+        {
+            config = legacyV1
         } else {
             config = defaultConfig ?? .empty
         }
@@ -124,6 +139,24 @@ struct CachedFeatureFlagsConfig: Codable, Equatable, Sendable {
 extension KVKey where Value == CachedFeatureFlagsConfig {
     /// Service-scoped cached feature-flags envelope.
     static let featureFlagsConfigV3 = KVKey<CachedFeatureFlagsConfig>("swidux.featureFlags.config.v3")
+}
+
+/// Legacy v2 endpoint-scoped cache format for one-way hydration fallback.
+private struct LegacyV2CachedFeatureFlagsConfig: Codable, Sendable {
+    let endpointDigest: String
+    let config: FeatureFlagsConfig
+}
+
+extension KVKey where Value == LegacyV2CachedFeatureFlagsConfig {
+    fileprivate static let legacyFeatureFlagsConfigV2 = KVKey<LegacyV2CachedFeatureFlagsConfig>(
+        "swidux.featureFlags.config.v2"
+    )
+}
+
+extension KVKey where Value == FeatureFlagsConfig {
+    fileprivate static let legacyFeatureFlagsConfigV1 = KVKey<FeatureFlagsConfig>(
+        "swidux.featureFlags.config"
+    )
 }
 
 // MARK: - Read API (shared evaluation)

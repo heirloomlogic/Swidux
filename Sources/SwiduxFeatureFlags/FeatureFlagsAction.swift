@@ -6,7 +6,7 @@
 public import Foundation
 
 /// Actions handled by ``FeatureFlagsPlugin``.
-public enum FeatureFlagsAction: Sendable, Equatable {
+public enum FeatureFlagsAction: Sendable, Equatable, Hashable {
     /// Trigger a fetch. Debounced against `lastFetchedAt + minInterval`
     /// when the plugin's `refreshPolicy` is `.automatic`.
     case refresh
@@ -21,6 +21,10 @@ public enum FeatureFlagsAction: Sendable, Equatable {
 
     /// Service threw. Plugin keeps last-known-good config.
     case refreshFailed(String)
+
+    /// Refresh was cancelled before completing; clears `isFetching` without
+    /// modifying `config` or `lastFetchError`.
+    case refreshCancelled
 
     /// Set a local override that beats remote evaluation.
     case setLocalOverride(key: String, value: FlagValue)
@@ -55,10 +59,7 @@ public enum FeatureFlagsAction: Sendable, Equatable {
         _ flag: ValueFlag<Value>,
         to value: Value
     ) -> FeatureFlagsAction {
-        guard let encoded = FlagValue(scalar: value) else {
-            preconditionFailure("Unsupported FlagScalar type \(Value.self)")
-        }
-        return .setLocalOverride(key: flag.key, value: encoded)
+        .setLocalOverride(key: flag.key, value: value.flagValue)
     }
 
     /// Clears a local override using a typed boolean flag key.

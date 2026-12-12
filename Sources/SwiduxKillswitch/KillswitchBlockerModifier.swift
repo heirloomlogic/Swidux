@@ -41,10 +41,16 @@ extension View {
         state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
         action: @escaping (KillswitchAction) -> RootAction
     ) -> some View {
-        let verdict = store.observer[keyPath: killswitch].verdict
-        return killswitchBlocker(verdict: verdict) {
-            store.send(action(.openUpdateURL))
-        }
+        modifier(
+            StoreKillswitchBlockerModifier(store: store, killswitch: killswitch) {
+                title, message, hasUpdateURL in
+                KillswitchBlockerView(
+                    title: title,
+                    message: message,
+                    onUpdate: hasUpdateURL ? { store.send(action(.openUpdateURL)) } : nil
+                )
+            }
+        )
     }
 
     /// Overlays a custom non-dismissible blocker driven by a
@@ -60,15 +66,34 @@ extension View {
                 _ onUpdate: (() -> Void)?
             ) -> Blocker
     ) -> some View {
-        let verdict = store.observer[keyPath: killswitch].verdict
-        return modifier(
-            KillswitchBlockerModifier(verdict: verdict) { title, message, hasUpdateURL in
+        modifier(
+            StoreKillswitchBlockerModifier(store: store, killswitch: killswitch) {
+                title, message, hasUpdateURL in
                 blocker(
                     title,
                     message,
                     hasUpdateURL ? { store.send(action(.openUpdateURL)) } : nil
                 )
             }
+        )
+    }
+}
+
+struct StoreKillswitchBlockerModifier<
+    RootState: SwiduxObservable,
+    RootAction: Sendable,
+    Blocker: View
+>: ViewModifier {
+    let store: Store<RootState, RootAction>
+    let killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>
+    @ViewBuilder let blocker: (_ title: String?, _ message: String?, _ hasUpdateURL: Bool) -> Blocker
+
+    func body(content: Content) -> some View {
+        content.modifier(
+            KillswitchBlockerModifier(
+                verdict: store.observer[keyPath: killswitch].verdict,
+                blocker: blocker
+            )
         )
     }
 }

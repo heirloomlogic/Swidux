@@ -6,7 +6,7 @@
 //
 
 /// Actions that drive the killswitch feature.
-public enum KillswitchAction: Sendable, Equatable {
+public enum KillswitchAction: Sendable, Equatable, Hashable {
     /// Fetch config, using cache when fresh.
     case fetch
     /// Fetch config from the network, bypassing the cache freshness check.
@@ -20,6 +20,9 @@ public enum KillswitchAction: Sendable, Equatable {
     case verdictReceived(KillswitchVerdict, fromNetwork: Bool)
     /// The fetch failed with an error message.
     case fetchFailed(String)
+    /// The network fetch was cancelled before completing; clears `isFetching`
+    /// without changing `verdict` or `lastFetchError`.
+    case fetchCancelled
     /// Open the update URL from the current blocked verdict.
     case openUpdateURL
 }

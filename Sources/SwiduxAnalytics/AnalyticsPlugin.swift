@@ -117,7 +117,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     /// In-flight `service.flush()` helper tasks and their completion streams,
     /// tracked so ``cancel()`` can abort an already-running trailing flush.
     private var serviceFlushTasks: [UUID: Task<Void, Never>] = [:]
-    private var serviceFlushFinishers: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var serviceFlushFinishers: [UUID: AsyncStream<Bool>.Continuation] = [:]
     /// The derived user ID in effect when an explicit `.identify` named a
     /// different user, wrapped so a derived `nil` is distinguishable from no
     /// override. Auto-identify defers to the explicit identity until the
@@ -179,6 +179,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
             break
         }
         reduceLocal(state: &state[keyPath: stateKeyPath], action: local)
+        if case .setOptedOut(false) = local {
+            runAutoIdentify(state: &state)
+        }
         return nil
     }
 
@@ -226,7 +229,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
             enqueue(.identity) { await service.identify(userID: userID, properties: properties) }
 
         case .alias(let newID, let previousID):
-            guard !state.isOptedOut else { return }
+            guard !state.isOptedOut, Self.normalizedUserID(newID) != nil else { return }
             enqueue(.identity) { await service.alias(newID: newID, previousID: previousID) }
 
         case .reset:
@@ -333,9 +336,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     /// ``flush(timeout:)`` there.
     public func flush() async {
         let startGeneration = generation
-        await drainInflight(timeout: nil)
+        _ = await drainInflight(timeout: nil, expectedGeneration: startGeneration)
         guard generation == startGeneration, !Task.isCancelled else { return }
-        await runServiceFlush(timeout: nil, expectedGeneration: startGeneration)
+        _ = await runServiceFlush(timeout: nil, expectedGeneration: startGeneration)
     }
 
     /// As ``flush()``, but gives up once `timeout` elapses. Queued service calls
@@ -345,15 +348,22 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     ///
     /// - Parameter timeout: Total time budget across the in-flight drain and
     ///   the service's own `flush()`.
-    public func flush(timeout: Duration) async {
+    /// - Returns: `true` if queued work and `service.flush()` finished before
+    ///   `timeout` elapsed and without cancellation; `false` otherwise.
+    @discardableResult
+    public func flush(timeout: Duration) async -> Bool {
         let startGeneration = generation
         let bounded = min(max(.zero, timeout), Self.maxFlushTimeout)
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: bounded)
-        await drainInflight(timeout: bounded)
+        guard await drainInflight(timeout: bounded, expectedGeneration: startGeneration) else {
+            return false
+        }
         let remaining = clock.now.duration(to: deadline)
-        guard generation == startGeneration, remaining > .zero, !Task.isCancelled else { return }
-        await runServiceFlush(timeout: remaining, expectedGeneration: startGeneration)
+        guard generation == startGeneration, remaining > .zero, !Task.isCancelled else {
+            return false
+        }
+        return await runServiceFlush(timeout: remaining, expectedGeneration: startGeneration)
     }
 
     /// Cancels any running worker and consent tasks, drops pending queued calls,
@@ -529,17 +539,19 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     /// or the calling task is cancelled. Removal from `flushWaiters` is the
     /// claim ticket — MainActor serialization makes drain, timeout, and
     /// cancellation resume a waiter exactly once.
-    private func drainInflight(timeout: Duration?) async {
+    private func drainInflight(timeout: Duration?, expectedGeneration: UInt64) async -> Bool {
         let targetCallSeq = enqueuedCallSeq
         let targetConsentSeq = enqueuedConsentSeq
-        guard !hasSatisfied(targetCallSeq: targetCallSeq, targetConsentSeq: targetConsentSeq),
-            !Task.isCancelled
-        else { return }
-        if let timeout, timeout <= .zero { return }
+        if hasSatisfied(targetCallSeq: targetCallSeq, targetConsentSeq: targetConsentSeq) {
+            return !Task.isCancelled && generation == expectedGeneration
+        }
+        guard !Task.isCancelled, generation == expectedGeneration else { return false }
+        if let timeout, timeout <= .zero { return false }
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled,
+                    generation == expectedGeneration,
                     !hasSatisfied(targetCallSeq: targetCallSeq, targetConsentSeq: targetConsentSeq)
                 else {
                     continuation.resume()
@@ -566,6 +578,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
                 self?.resumeWaiter(id)
             }
         }
+        return !Task.isCancelled
+            && generation == expectedGeneration
+            && hasSatisfied(targetCallSeq: targetCallSeq, targetConsentSeq: targetConsentSeq)
     }
 
     private func resumeWaiter(_ id: UUID) {
@@ -576,22 +591,22 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
 
     /// Awaits `service.flush()`, optionally bounded by `timeout`, while letting
     /// ``cancel()`` or caller cancellation unblock the awaiter immediately.
-    private func runServiceFlush(timeout: Duration?, expectedGeneration: UInt64) async {
-        guard generation == expectedGeneration, !Task.isCancelled else { return }
-        if let timeout, timeout <= .zero { return }
+    private func runServiceFlush(timeout: Duration?, expectedGeneration: UInt64) async -> Bool {
+        guard generation == expectedGeneration, !Task.isCancelled else { return false }
+        if let timeout, timeout <= .zero { return false }
         let id = UUID()
-        let (winner, finishLine) = AsyncStream<Void>.makeStream()
+        let (winner, finishLine) = AsyncStream<Bool>.makeStream()
         let service = self.service
         let workTask = Task { @concurrent in
             await service.flush()
-            finishLine.yield()
+            finishLine.yield(true)
         }
         serviceFlushTasks[id] = workTask
         serviceFlushFinishers[id] = finishLine
         let timerTask: Task<Void, any Error>? = timeout.map { budget in
             Task { @concurrent in
                 try await Task.sleep(for: budget)
-                finishLine.yield()
+                finishLine.yield(false)
             }
         }
         defer {
@@ -601,14 +616,15 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
             timerTask?.cancel()
             finishLine.finish()
         }
-        await withTaskCancellationHandler {
+        let completed = await withTaskCancellationHandler {
             var signals = winner.makeAsyncIterator()
-            _ = await signals.next()
+            return await signals.next()
         } onCancel: {
             workTask.cancel()
             timerTask?.cancel()
             finishLine.finish()
         }
+        return completed == true && generation == expectedGeneration && !Task.isCancelled
     }
 }
 

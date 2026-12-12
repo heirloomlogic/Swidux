@@ -120,7 +120,9 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         let lift = self.toRootAction
         let onAccepted = self.onAccepted
         return Effect { send in
+            try Task.checkCancellation()
             await send(lift(.answerAccepted(reason: reason)))
+            try Task.checkCancellation()
             if let followUp = onAccepted?(reason) {
                 await send(followUp)
             }
@@ -152,7 +154,15 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             state.challenge = nil
 
         case .regenerateChallenge:
-            guard state.pendingReason != nil, state.cooldownUntil == nil else { return nil }
+            let hadCooldown = state.cooldownUntil != nil
+            let activeDeadline = cooldownDeadline(&state)
+            let cancelStaleExpiry: Effect<RootAction>? =
+                (hadCooldown && activeDeadline == nil)
+                ? Effect.cancel(id: expiryID).map(toRootAction)
+                : nil
+            guard state.pendingReason != nil, activeDeadline == nil else {
+                return cancelStaleExpiry
+            }
             let previous = state.challenge
             var next = challengeSource.generate()
             for _ in 0..<8 {
@@ -160,8 +170,10 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 next = challengeSource.generate()
             }
             state.challenge = next
+            return cancelStaleExpiry
 
         case .submitAnswer(let answer):
+            let hadCooldown = state.cooldownUntil != nil
             if let deadline = cooldownDeadline(&state) {
                 // Answers are refused during cooldown — even correct ones —
                 // so the limit can't be raced. `.cooldownExpired` clears it.
@@ -169,7 +181,12 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 state.cooldownUntil = nil
                 cooldownClock.clear()
             }
-            guard let challenge = state.challenge, let reason = state.pendingReason else { return nil }
+            let expiredCooldown = hadCooldown && state.cooldownUntil == nil
+            let cancelStaleExpiry: Effect<RootAction>? =
+                expiredCooldown ? Effect.cancel(id: expiryID).map(toRootAction) : nil
+            guard let challenge = state.challenge, let reason = state.pendingReason else {
+                return cancelStaleExpiry
+            }
             if answer == challenge.expected {
                 if passPolicy == .perSession {
                     state.passedReasons.insert(reason)
@@ -177,7 +194,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 state.pendingReason = nil
                 state.challenge = nil
                 state.attempts = 0
-                return acceptedEffect(for: reason)
+                return .merge(cancelStaleExpiry, acceptedEffect(for: reason))
             }
 
             // Commit the attempt synchronously. A delayed notification must
@@ -194,6 +211,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 }
             }
             return .merge(
+                deadline == nil ? cancelStaleExpiry : nil,
                 Effect.send(toRootAction(.answerRejected)),
                 deadline.map { expiry(at: $0).map(toRootAction) }
             )

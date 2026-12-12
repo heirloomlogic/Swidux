@@ -107,10 +107,54 @@ struct FeatureFlagsStateTests {
         #expect(mismatchedStatic.config == fallback)
     }
 
-    @Test("StaticFeatureFlagsService returns configured flags")
+    @Test("StaticFeatureFlagsService returns configured flags and conforms to Hashable")
     func staticFeatureFlagsService() async throws {
         let expected = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 100)])
         let service = StaticFeatureFlagsService(config: expected)
         #expect(try await service.fetch() == expected)
+        #expect(Set([service, StaticFeatureFlagsService(config: expected)]).count == 1)
+    }
+
+    @Test("hydrated falls back one-way to legacy v2 and v1 caches while enforcing scope and validity")
+    func hydratedLegacyV2AndV1Fallback() {
+        let endpointA = URL(static: "https://a.example.test/flags.json")
+        let serviceA = HTTPFeatureFlagsService(url: endpointA)
+        let serviceB = HTTPFeatureFlagsService(url: URL(static: "https://b.example.test/flags.json"))
+        let legacyConfig = FeatureFlagsConfig(version: 1, flags: ["legacy": .boolean(rollout: 100)])
+
+        // Legacy v2 cache with matching endpointDigest hydrates scoped HTTP service.
+        let v2Store = InMemoryKeyValueStore()
+        struct V2Envelope: Codable {
+            let endpointDigest: String
+            let config: FeatureFlagsConfig
+        }
+        v2Store.setValue(
+            V2Envelope(
+                endpointDigest: FeatureFlagsState.endpointDigest(for: endpointA),
+                config: legacyConfig
+            ),
+            for: KVKey<V2Envelope>("swidux.featureFlags.config.v2")
+        )
+        #expect(FeatureFlagsState.hydrated(from: v2Store, deviceID: "d", service: serviceA).config == legacyConfig)
+        #expect(FeatureFlagsState.hydrated(from: v2Store, deviceID: "d", service: serviceB).config == .empty)
+        #expect(
+            FeatureFlagsState.hydrated(
+                from: v2Store,
+                deviceID: "d",
+                service: StaticFeatureFlagsService()
+            ).config == .empty
+        )
+
+        // Legacy v1 cache hydrates unscoped services only, and invalid version is ignored.
+        let v1Store = InMemoryKeyValueStore()
+        v1Store.setValue(legacyConfig, for: KVKey<FeatureFlagsConfig>("swidux.featureFlags.config"))
+        #expect(
+            FeatureFlagsState.hydrated(
+                from: v1Store,
+                deviceID: "d",
+                service: StaticFeatureFlagsService()
+            ).config == legacyConfig
+        )
+        #expect(FeatureFlagsState.hydrated(from: v1Store, deviceID: "d", service: serviceA).config == .empty)
     }
 }

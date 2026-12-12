@@ -32,14 +32,13 @@ extension View {
         bucketingID: String? = nil,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
-        action: @escaping (FeatureFlagsAction) -> RootAction
+        action: (FeatureFlagsAction) -> RootAction
     ) -> some View where Variant: RawRepresentable & Sendable, Variant.RawValue == String {
         modifier(
             ExposureModifier(
                 store: store,
                 sliceKeyPath: flags,
                 flagKey: flag.key,
-                usesBucketing: true,
                 bucketingID: bucketingID,
                 recordAction: action(.recordExposure(of: flag, bucketingID: bucketingID))
             )
@@ -55,14 +54,13 @@ extension View {
         bucketingID: String? = nil,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
-        action: @escaping (FeatureFlagsAction) -> RootAction
+        action: (FeatureFlagsAction) -> RootAction
     ) -> some View {
         modifier(
             ExposureModifier(
                 store: store,
                 sliceKeyPath: flags,
                 flagKey: flag.key,
-                usesBucketing: true,
                 bucketingID: bucketingID,
                 recordAction: action(.recordExposure(of: flag, bucketingID: bucketingID))
             )
@@ -75,14 +73,13 @@ extension View {
         of flag: ValueFlag<Value>,
         store: Store<RootState, RootAction>,
         state flags: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
-        action: @escaping (FeatureFlagsAction) -> RootAction
+        action: (FeatureFlagsAction) -> RootAction
     ) -> some View {
         modifier(
             ExposureModifier(
                 store: store,
                 sliceKeyPath: flags,
                 flagKey: flag.key,
-                usesBucketing: false,
                 bucketingID: nil,
                 recordAction: action(.recordExposure(of: flag))
             )
@@ -98,6 +95,7 @@ struct ExposureSliceKey: Equatable {
 }
 
 struct ExposureTrigger: Equatable {
+    let flagKey: String
     let slice: ExposureSliceKey
     let bucketingID: String?
 }
@@ -106,7 +104,6 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
     let store: Store<RootState, RootAction>
     let sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>
     let flagKey: String
-    let usesBucketing: Bool
     let bucketingID: String?
     let recordAction: RootAction
 
@@ -115,7 +112,6 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
             for: store,
             sliceKeyPath: sliceKeyPath,
             flagKey: flagKey,
-            usesBucketing: usesBucketing,
             bucketingID: bucketingID
         )
         content
@@ -131,16 +127,16 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
         for store: Store<RootState, RootAction>,
         sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
         flagKey: String,
-        usesBucketing: Bool = true,
         bucketingID: String?
     ) -> ExposureTrigger {
         let observer = store.observer[keyPath: sliceKeyPath]
         return ExposureTrigger(
+            flagKey: flagKey,
             slice: ExposureSliceKey(
                 scopedDefinition: observer.config.flags[flagKey],
                 scopedOverride: observer.localOverrides[flagKey],
-                resolvedUserID: usesBucketing ? observer.resolvedUserID : nil,
-                resolvedDeviceID: usesBucketing ? observer.resolvedDeviceID : ""
+                resolvedUserID: observer.resolvedUserID,
+                resolvedDeviceID: observer.resolvedDeviceID
             ),
             bucketingID: bucketingID
         )

@@ -404,13 +404,13 @@ struct KillswitchPluginTests {
         #expect(pending.wasCancelled)
         #expect(plugin.failureLog.lastLogged == nil)
         #expect(dispatched.count == 1)
-        if case .killswitch(.fetchFailed(let message)) = dispatched.first {
-            #expect(message != FetchFailureLog.summary(of: URLError(.timedOut)))
-        } else {
-            Issue.record("Expected fetchFailed with CancellationError, got \(dispatched)")
+        guard case .killswitch(.fetchCancelled) = dispatched.first else {
+            Issue.record("Expected fetchCancelled, got \(dispatched)")
+            return
         }
         for action in dispatched { _ = plugin.reduce(state: &state, action: action) }
         #expect(state.killswitch.isFetching == false)
+        #expect(state.killswitch.lastFetchError == nil)
     }
 
     @Test("Store.cancelEffects() cancels a hanging killswitch fetch without waiting for fetchTimeout")
@@ -716,6 +716,35 @@ struct KillswitchPluginTests {
         ) { title, _, onUpdate in
             Button(title ?? "Update") { onUpdate?() }
         }
+    }
+
+    @Test("KillswitchAction Hashable and cancelled fetch skips cache fallback")
+    func actionHashableAndCancelledFetchSkipsCacheFallback() async throws {
+        let actionSet: Set<KillswitchAction> = [
+            .fetch,
+            .forceFetch,
+            .verdictReceived(.allowed, fromNetwork: true),
+            .fetchFailed("err"),
+            .fetchCancelled,
+            .openUpdateURL,
+        ]
+        #expect(actionSet.count == 6)
+
+        let service = KillswitchService.mock(
+            result: { throw CancellationError() },
+            cached: KillswitchConfig(minimumSupportedVersion: "2.0.0")
+        )
+        let plugin = makePlugin(service: service)
+        var state = TestState(killswitch: KillswitchState(verdict: .allowed))
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.forceFetch)))
+        let actions = try await collectActions(from: effect)
+        #expect(actions == [.fetchCancelled])
+        for action in actions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(state.killswitch.verdict == .allowed)
+        #expect(state.killswitch.isFetching == false)
+        #expect(state.killswitch.lastFetchError == nil)
     }
 }
 

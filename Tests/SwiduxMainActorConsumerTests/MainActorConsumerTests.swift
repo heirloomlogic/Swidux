@@ -117,7 +117,10 @@ private struct ConsumerRootView: View {
         .parentalGate(
             store: store,
             state: \.parentalGate,
-            action: ConsumerAction.parentalGate
+            action: { action in
+                closureBox.count += 1
+                return .parentalGate(action)
+            }
         )
         .paywallSheet(
             store: store,
@@ -263,6 +266,47 @@ struct MainActorConsumerTests {
             $0.phase = .loaded
         }
         try await testStore.finish()
+
+        let challenge = MathChallenge(left: 2, right: 3, op: .plus)
+        let pluginTestStore = TestStore(
+            initialState: ConsumerState(deviceID: "test-device"),
+            reducer: { _, _ in nil },
+            plugins: [
+                PaywallPlugin<ConsumerState, ConsumerAction>(
+                    state: \.paywall,
+                    action: ConsumerAction.paywall,
+                    extractAction: {
+                        if case .paywall(let a) = $0 { return a }
+                        return nil
+                    },
+                    service: MockPaywallService(isPro: true)
+                ),
+                ParentalGatePlugin<ConsumerState, ConsumerAction>(
+                    state: \.parentalGate,
+                    action: ConsumerAction.parentalGate,
+                    extractAction: {
+                        if case .parentalGate(let a) = $0 { return a }
+                        return nil
+                    },
+                    challengeSource: .fixed(challenge)
+                ),
+            ]
+        )
+
+        try pluginTestStore.send(.paywall(.request(reason: "pro"))) {
+            $0.paywall = PaywallState(requestedReason: "pro")
+        }
+        try pluginTestStore.send(.parentalGate(.request(reason: "buy"))) {
+            $0.parentalGate = ParentalGateState(pendingReason: "buy", challenge: challenge)
+        }
+        try pluginTestStore.send(.parentalGate(.submitAnswer(5))) {
+            $0.parentalGate = ParentalGateState()
+        }
+        try await pluginTestStore.receive(.parentalGate(.answerAccepted(reason: "buy")))
+        try pluginTestStore.send(.featureFlags(.refreshCancelled))
+        try pluginTestStore.send(.killswitch(.fetchCancelled))
+        try pluginTestStore.send(.analytics(.reset))
+        try await pluginTestStore.finish()
     }
 
     @Test("LoggingPlugin, UndoPlugin, SwiduxReducer, bindings, and value conformances work under @MainActor default")

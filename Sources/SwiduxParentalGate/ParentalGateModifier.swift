@@ -20,7 +20,7 @@ extension View {
     public func parentalGate<RootState: SwiduxObservable, RootAction: Sendable>(
         store: Store<RootState, RootAction>,
         state gate: KeyPath<RootState.Observer, ParentalGateStateObserver>,
-        action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction
+        action toRootAction: @escaping (ParentalGateAction) -> RootAction
     ) -> some View {
         parentalGate(store: store, state: gate, action: toRootAction) {
             ParentalGateStoreSheet(store: store, gate: gate, toRootAction: toRootAction)
@@ -40,7 +40,7 @@ extension View {
     public func parentalGate<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         state gate: KeyPath<RootState.Observer, ParentalGateStateObserver>,
-        action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction,
+        action toRootAction: @escaping (ParentalGateAction) -> RootAction,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         sheet(
@@ -98,7 +98,7 @@ extension View {
 private struct ParentalGateStoreSheet<RootState: SwiduxObservable, RootAction: Sendable>: View {
     let store: Store<RootState, RootAction>
     let gate: KeyPath<RootState.Observer, ParentalGateStateObserver>
-    let toRootAction: @Sendable (ParentalGateAction) -> RootAction
+    let toRootAction: (ParentalGateAction) -> RootAction
 
     var body: some View {
         ParentalGateSheetContent(gate: store.observer[keyPath: gate]) { action in
@@ -143,7 +143,7 @@ private struct ParentalGateSheetContent: View {
                     #if !os(tvOS) && !os(watchOS)
                 .textFieldStyle(.roundedBorder)
                     #endif
-                    #if os(iOS) || os(tvOS)
+                    #if os(iOS) || os(tvOS) || os(visionOS)
                 .keyboardType(.numberPad)
                 #endif
                 .disabled(gate.isInCooldown)

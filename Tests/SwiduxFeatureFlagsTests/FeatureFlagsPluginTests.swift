@@ -225,8 +225,8 @@ struct FeatureFlagsPluginTests {
         #expect(plugin.reduce(state: &state, action: .featureFlags(.refresh)) != nil)
     }
 
-    @Test("cancelling the refresh effect reports a failure even if the service ignores it")
-    func cancelledRefreshOfHungServiceReportsFailure() async throws {
+    @Test("cancelling the refresh effect dispatches refreshCancelled even if the service ignores it")
+    func cancelledRefreshOfHungServiceDispatchesRefreshCancelled() async throws {
         let plugin = makePlugin(service: HangingFeatureFlagsService(), fetchTimeout: .seconds(30))
         var state = TestState()
 
@@ -241,10 +241,13 @@ struct FeatureFlagsPluginTests {
             waited += .milliseconds(5)
         }
 
-        guard case .featureFlags(.refreshFailed)? = dispatched.first else {
-            Issue.record("expected refreshFailed after cancellation, got \(dispatched)")
+        guard case .featureFlags(.refreshCancelled)? = dispatched.first else {
+            Issue.record("expected refreshCancelled after cancellation, got \(dispatched)")
             return
         }
+        _ = plugin.reduce(state: &state, action: dispatched[0])
+        #expect(state.featureFlags.isFetching == false)
+        #expect(state.featureFlags.lastFetchError == nil)
     }
 
     @Test("manual policy never debounces")
@@ -1138,7 +1141,6 @@ struct FeatureFlagsPluginTests {
                 for: store,
                 sliceKeyPath: \.featureFlags,
                 flagKey: "target",
-                usesBucketing: true,
                 bucketingID: nil
             )
         } onChange: {
@@ -1152,7 +1154,6 @@ struct FeatureFlagsPluginTests {
             for: store,
             sliceKeyPath: \.featureFlags,
             flagKey: "target",
-            usesBucketing: true,
             bucketingID: nil
         )
         // Updating an unrelated flag leaves the scoped trigger equal.
@@ -1162,7 +1163,6 @@ struct FeatureFlagsPluginTests {
             for: store,
             sliceKeyPath: \.featureFlags,
             flagKey: "target",
-            usesBucketing: true,
             bucketingID: nil
         )
         #expect(afterOther == before)
@@ -1174,7 +1174,6 @@ struct FeatureFlagsPluginTests {
                 for: store,
                 sliceKeyPath: \.featureFlags,
                 flagKey: "target",
-                usesBucketing: true,
                 bucketingID: nil
             )
         } onChange: {
@@ -1192,7 +1191,6 @@ struct FeatureFlagsPluginTests {
             for: store,
             sliceKeyPath: \.featureFlags,
             flagKey: "target",
-            usesBucketing: true,
             bucketingID: nil
         )
         #expect(afterTarget != before)
@@ -1203,7 +1201,6 @@ struct FeatureFlagsPluginTests {
                 for: store,
                 sliceKeyPath: \.featureFlags,
                 flagKey: "target",
-                usesBucketing: true,
                 bucketingID: nil
             ) != afterTarget
         )
@@ -1213,17 +1210,78 @@ struct FeatureFlagsPluginTests {
                 for: store,
                 sliceKeyPath: \.featureFlags,
                 flagKey: "target",
-                usesBucketing: true,
                 bucketingID: "team-a"
             )
                 != ExposureModifier.trigger(
                     for: store,
                     sliceKeyPath: \.featureFlags,
                     flagKey: "target",
-                    usesBucketing: true,
                     bucketingID: "team-b"
                 )
         )
+
+        #expect(
+            ExposureModifier.trigger(
+                for: store,
+                sliceKeyPath: \.featureFlags,
+                flagKey: "missing_a",
+                bucketingID: nil
+            )
+                != ExposureModifier.trigger(
+                    for: store,
+                    sliceKeyPath: \.featureFlags,
+                    flagKey: "missing_b",
+                    bucketingID: nil
+                )
+        )
+    }
+
+    @Test(".refreshSucceeded rejects invalid version or non-finite doubles before mutating state")
+    func refreshSucceededRejectsInvalidVersionAndNonFiniteDouble() {
+        let plugin = makePlugin()
+        let initialConfig = FeatureFlagsConfig(version: 1, flags: ["safe": .boolean(rollout: 100)])
+        let initialDate = Date(timeIntervalSince1970: 1_000)
+        var state = TestState(
+            featureFlags: FeatureFlagsState(config: initialConfig, lastFetchedAt: initialDate, isFetching: true)
+        )
+
+        let badVersion = FeatureFlagsConfig(version: 2, flags: ["safe": .boolean(rollout: 0)])
+        #expect(
+            plugin.reduce(
+                state: &state,
+                action: .featureFlags(.refreshSucceeded(badVersion, fetchedAt: Date(timeIntervalSince1970: 2_000)))
+            ) == nil
+        )
+        #expect(state.featureFlags.config == initialConfig)
+        #expect(state.featureFlags.lastFetchedAt == initialDate)
+        #expect(state.featureFlags.isFetching == false)
+        #expect(state.featureFlags.lastFetchError != nil)
+
+        state.featureFlags.isFetching = true
+        let badFloat = FeatureFlagsConfig(version: 1, flags: ["f": .value(.double(.nan))])
+        #expect(
+            plugin.reduce(
+                state: &state,
+                action: .featureFlags(.refreshSucceeded(badFloat, fetchedAt: Date(timeIntervalSince1970: 3_000)))
+            ) == nil
+        )
+        #expect(state.featureFlags.config == initialConfig)
+        #expect(state.featureFlags.lastFetchedAt == initialDate)
+        #expect(state.featureFlags.isFetching == false)
+        #expect(state.featureFlags.lastFetchError != nil)
+    }
+
+    @Test("FeatureFlagsAction and FlagExposure conform to Hashable")
+    func actionAndExposureHashable() {
+        let exposureAction = FeatureFlagsAction.recordExposure(of: BoolFlag("flag_a"))
+        let actions: Set<FeatureFlagsAction> = [
+            .refresh,
+            .forceRefresh,
+            .refreshCancelled,
+            exposureAction,
+            exposureAction,
+        ]
+        #expect(actions.count == 4)
     }
 }
 

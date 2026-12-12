@@ -41,7 +41,7 @@ import os
 /// > ``ConsoleAnalyticsService`` does.
 public actor RecordingAnalyticsService: AnalyticsService {
     /// One recorded call.
-    public enum Call: Sendable, Equatable {
+    public enum Call: Sendable, Equatable, Hashable {
         /// `track(_:)` with its event.
         case track(AnalyticsEvent)
         /// `identify(userID:properties:)` with its arguments.
@@ -57,7 +57,7 @@ public actor RecordingAnalyticsService: AnalyticsService {
     }
 
     /// The arguments of one `identify(userID:properties:)` call.
-    public struct IdentifyCall: Sendable, Equatable {
+    public struct IdentifyCall: Sendable, Equatable, Hashable {
         /// The user ID passed to `identify`.
         public let userID: String
         /// The people properties passed to `identify`.
@@ -71,7 +71,7 @@ public actor RecordingAnalyticsService: AnalyticsService {
     }
 
     /// The arguments of one `alias(newID:previousID:)` call.
-    public struct AliasCall: Sendable, Equatable {
+    public struct AliasCall: Sendable, Equatable, Hashable {
         /// The new ID passed to `alias`.
         public let newID: String
         /// The previous ID passed to `alias`, or `nil`.

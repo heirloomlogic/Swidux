@@ -111,4 +111,20 @@ struct FlagGovernanceTests {
         #expect(issues.contains { $0.contains("core") && $0.contains("Empty") })
         #expect(issues.contains { $0.contains("ui") && $0.contains("Empty") })
     }
+
+    @Test("invalid calendar dates return .distantPast and audit flags blank owner or purpose")
+    func invalidDatesAndBlankOwnerOrPurpose() {
+        #expect(FlagGovernance.date(year: 2025, month: 2, day: 29) == .distantPast)
+        #expect(FlagGovernance.date(year: 2026, month: 2, day: 30) == .distantPast)
+        #expect(FlagGovernance.date(year: 2026, month: 13, day: 1) == .distantPast)
+
+        let manifest = [
+            FlagDescriptor(key: "missing_owner", owner: "  ", expires: Self.days(30), purpose: "valid"),
+            FlagDescriptor(key: "missing_purpose", owner: "core", expires: Self.days(30), purpose: "\n\t"),
+        ]
+        let issues = FlagGovernance.audit(manifest, asOf: Self.now)
+        #expect(issues.count == 2)
+        #expect(issues.contains { $0.contains("missing_owner") && $0.contains("owner") })
+        #expect(issues.contains { $0.contains("missing_purpose") && $0.contains("purpose") })
+    }
 }

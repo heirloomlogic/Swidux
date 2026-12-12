@@ -208,4 +208,13 @@ struct SemanticVersionTests {
         let buildWithLeadingZeros = try #require(SemanticVersion("1.2.3+001.build-42"))
         #expect(buildWithLeadingZeros == SemanticVersion(major: 1, minor: 2, patch: 3))
     }
+
+    @Test(
+        "rejects invalid characters in prerelease identifiers",
+        arguments: ["1.0.0-bad_id", "1.0.0-a$b", "1.0.0-rc.1_2"]
+    )
+    func rejectsInvalidPrereleaseChars(input: String) {
+        #expect(SemanticVersion(input) == nil)
+        #expect(SemanticVersion(tolerant: input) == nil)
+    }
 }
