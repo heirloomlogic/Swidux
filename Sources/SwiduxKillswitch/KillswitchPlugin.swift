@@ -5,8 +5,8 @@
 //  Swidux plugin for remote killswitch enforcement.
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 
 #if os(watchOS)
 import WatchKit
@@ -53,7 +53,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ///     `.allowed` — a broken config channel never locks users out.
     ///   - openURL: Opens the blocked verdict's update URL. Defaults to an
     ///     app-extension-safe platform opener (`UIApplication` via dynamic
-    ///     lookup, `NSWorkspace`, or `WKExtension`).
+    ///     lookup, `NSWorkspace`, or `WKApplication`).
     ///   - now: Wall-clock source used for cache freshness checks and
     ///     ``KillswitchState/lastFetchedAt`` timestamps.
     public init(
@@ -64,22 +64,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         appVersion: @escaping @Sendable () -> String = {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         },
-        openURL: @escaping @Sendable (URL) async -> Void = { url in
-            #if os(watchOS)
-            await MainActor.run { WKExtension.shared().openSystemURL(url) }
-            #elseif canImport(UIKit)
-            await Task { @MainActor in
-                let selector = NSSelectorFromString("sharedApplication")
-                guard UIApplication.responds(to: selector),
-                    let application = UIApplication.perform(selector)?
-                        .takeUnretainedValue() as? UIApplication
-                else { return }
-                _ = await application.open(url)
-            }.value
-            #elseif canImport(AppKit)
-            await MainActor.run { _ = NSWorkspace.shared.open(url) }
-            #endif
-        },
+        openURL: (@Sendable (URL) async -> Void)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.stateKeyPath = state
@@ -87,8 +72,25 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         self.extractAction = extractAction
         self.service = service
         self.appVersion = appVersion
-        self.openURL = openURL
+        self.openURL = openURL ?? Self.defaultOpenURL
         self.now = now
+    }
+
+    private nonisolated static func defaultOpenURL(_ url: URL) async {
+        #if os(watchOS)
+        await MainActor.run { WKApplication.shared().openSystemURL(url) }
+        #elseif canImport(UIKit)
+        await Task { @MainActor in
+            let selector = NSSelectorFromString("sharedApplication")
+            guard UIApplication.responds(to: selector),
+                let application = UIApplication.perform(selector)?
+                    .takeUnretainedValue() as? UIApplication
+            else { return }
+            _ = await application.open(url)
+        }.value
+        #elseif canImport(AppKit)
+        await MainActor.run { _ = NSWorkspace.shared.open(url) }
+        #endif
     }
 
     /// Routes killswitch actions and returns effects for async work.

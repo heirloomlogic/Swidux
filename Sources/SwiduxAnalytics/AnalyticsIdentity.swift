@@ -49,7 +49,7 @@ extension AnalyticsIdentity {
     /// `nil → value` fires `identify`; `value → nil` fires `reset`. For an
     /// always-present ID, use the `KeyPath<State, String>` overload.
     public init(
-        userID keyPath: KeyPath<State, String?> & Sendable,
+        userID keyPath: any KeyPath<State, String?> & Sendable,
         userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
     ) {
         self.init(
@@ -63,7 +63,7 @@ extension AnalyticsIdentity {
     /// `String`. Use the `KeyPath<State, String?>` overload for IDs that may
     /// be absent (signed-out auth).
     public init(
-        userID keyPath: KeyPath<State, String> & Sendable,
+        userID keyPath: any KeyPath<State, String> & Sendable,
         userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
     ) {
         self.init(

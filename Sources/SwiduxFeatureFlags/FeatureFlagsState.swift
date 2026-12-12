@@ -4,8 +4,8 @@
 //
 
 import CryptoKit
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 import os
 
 private let stateLogger = Logger(subsystem: "swidux", category: "featureflags")

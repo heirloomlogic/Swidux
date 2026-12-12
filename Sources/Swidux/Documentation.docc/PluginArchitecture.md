@@ -8,20 +8,22 @@ Swidux's plugin system centers on ``SwiduxPlugin`` with five lifecycle hooks pas
 
 ## The Dispatch Lifecycle
 
-Every call to `store.send()` drives plugins through a four-phase lifecycle:
+Every call to `store.send()` drives plugins through the dispatch lifecycle:
 
 ```
-plugins.willReduce(state:action:)      // 1. Pre-reduce (read-only state)
-appReducer.reduce(state:action:...)    // 2. App reducer runs
-pluginEffects = plugins.reduce(...)    // 3. Plugin reducers run
-plugins.afterReduce(state:action:)     // 4. Post-reduce cleanup
+undo?.record(state:action:)               // 1. Snapshot before mutation (if UndoPlugin provided)
+plugins.willReduce(state:action:)         // 2. Pre-reduce (read-only state)
+appReducer.reduce(state:action:...)       // 3. App reducer runs
+pluginEffects = plugins.reduce(...)       // 4. Plugin reducers run
+plugins.afterReduce(state:action:)        // 5. Post-reduce hooks (e.g. identity sync)
+plugins.didReduce(before:after:action:)   // 6. Final diff & observation (after == final state)
 ```
 
 The generic ``Store`` implements this lifecycle internally. You don't write `send()` by hand — `Store.send()` handles packing, reducing, plugin hooks, unpacking, and effect dispatch.
 
-A fifth method, `flush()`, runs once at shutdown to drain async buffers.
+Two additional lifecycle methods — `flush()` and `cancel()` — drain async buffers at shutdown and tear down background tasks when `Store` cancels effects or deinitializes.
 
-All four hooks have default no-op implementations. Each plugin overrides only what it needs.
+All protocol hooks have default no-op implementations. Each plugin overrides only what it needs.
 
 ## Core Plugins vs Domain Plugins
 
@@ -73,7 +75,7 @@ The fix is to add `import Swidux<Plugin>` to that file.
 | | Core Plugins | Domain Plugins |
 |---|---|---|
 | **Action knowledge** | None | Full — extracts and lifts actions |
-| **Lifecycle hooks** | `willReduce` or `afterReduce` | `reduce`, plus `afterReduce` to react to every dispatch |
+| **Lifecycle hooks** | `willReduce`, `afterReduce`, or `didReduce` | `reduce`, plus `afterReduce` / `didReduce` to react to every dispatch |
 | **Returns effects** | No | Yes |
 | **State coupling** | `Equatable` constraint on root state | Keypath to plugin's own state slice |
 | **Wiring** | Construction only | Keypath + action lifter + action extractor |
@@ -82,14 +84,16 @@ The fix is to add `import Swidux<Plugin>` to that file.
 
 ## The Decision Rule
 
-> Important: Does the plugin need to know your action type? If **no**, it's a core plugin — put it in `Swidux` and use `willReduce` or `afterReduce`. If **yes**, it's a domain plugin — give it its own target and handle its own actions in `reduce`. A domain plugin that must also react to every dispatch, as `AnalyticsPlugin` and `FeatureFlagsPlugin` do, adds `afterReduce`.
+> Important: Does the plugin need to know your action type? If **no**, it's a core plugin — put it in `Swidux` and use `willReduce`, `afterReduce`, or `didReduce`. If **yes**, it's a domain plugin — give it its own target and handle its own actions in `reduce`. A domain plugin that must also react to every dispatch adds `afterReduce` or `didReduce` (for example `AnalyticsPlugin` syncs identity in `afterReduce` and runs mappers in `didReduce`, and `FeatureFlagsPlugin` keeps its bucketing identity in sync in `afterReduce`).
 
 ## Hook Selection Guide
 
-- **`willReduce(state:action:)`** — Capture state *before* the reducer mutates it. State is read-only. Use for snapshots (undo) or action logging.
+- **`willReduce(state:action:)`** — Observe state *before* reducers mutate it. State is read-only. Use for action logging (`UndoPlugin` snapshots automatically via `Store`'s `undo:` parameter).
 - **`reduce(state:action:) -> Effect?`** — Handle domain-specific actions *after* the app reducer. Mutate the plugin's state slice and return effects. This is the only hook that can dispatch actions or do async work.
-- **`afterReduce(state:action:)`** — Observe state *after* all reducing is done. Use for event mapping, identity sync, or metrics. Cannot return effects.
-- **`flush() async`** — Shutdown hook. Flush pending async buffers (analytics batches, etc.). Called once when the app exits.
+- **`afterReduce(state:action:)`** — Observe or normalize state *after* all reducing is done. Cannot return effects.
+- **`didReduce(before:after:action:)`** — Compare pre-reduce `before` state against the final committed `after` state once all `afterReduce` hooks have finished (used by `AnalyticsPlugin` mappers and diff-mode `LoggingPlugin`).
+- **`flush() async`** — Shutdown hook. Flush pending async buffers (analytics batches, lockout persistence, etc.).
+- **`cancel()`** — Teardown hook invoked on `Store.cancelEffects()` / deinit to cancel internal tasks.
 
 ## Configuring Plugins and Undo
 

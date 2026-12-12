@@ -55,17 +55,17 @@ enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(
             .showCelebrationEmoji, owner: "growth",
-            expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+            expires: FlagGovernance.date(year: 2028, month: 1, day: 1),
             purpose: "Celebrate non-zero counts with 🎉"
         ),
         .variant(
             .counterButtonStyle, owner: "design",
-            expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+            expires: FlagGovernance.date(year: 2028, month: 1, day: 1),
             purpose: "Borderless vs. bordered counter buttons (A/B)"
         ),
         .value(
             .maxCounters, owner: "platform",
-            expires: FlagGovernance.date(year: 2027, month: 1, day: 1),
+            expires: FlagGovernance.date(year: 2028, month: 1, day: 1),
             purpose: "Remote cap on the number of counters"
         ),
     ]

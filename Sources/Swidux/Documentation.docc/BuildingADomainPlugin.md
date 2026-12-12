@@ -77,7 +77,7 @@ public struct AnnouncementService: Sendable {
 import Swidux
 
 @MainActor
-public struct AnnouncementPlugin<RootState, RootAction>: SwiduxPlugin {
+public struct AnnouncementPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     public typealias State = RootState
     public typealias Action = RootAction
 
@@ -152,7 +152,7 @@ The public `reduce` method follows a fixed pattern: guard-extract the local acti
 
 `isLoading` doubles as the in-flight guard. It is cleared only by the fetch's own outcome, `.messageReceived` or `.fetchFailed`, and the effect sends one of the two on every path — including cancellation, which a URLSession-backed service reports by throwing — so the flag can't latch. Give the service a bounded timeout, too: a request that never returns holds the guard for as long as it runs.
 
-> Important: A domain plugin's own actions go through `reduce`. Leave `willReduce` to infrastructure like undo, which must see state before any reducer runs. Implement `afterReduce` only when the plugin has to react to *every* dispatch rather than its own actions: `AnalyticsPlugin` runs its event mapper and auto-identify there, and `FeatureFlagsPlugin` keeps its bucketing identity in sync. See <doc:PluginArchitecture> for the full distinction.
+> Important: A domain plugin's own actions go through `reduce`. Keep `willReduce` for observation (while ``UndoPlugin`` snapshots via `Store`'s `undo:` slot before reduction). Implement `afterReduce` or `didReduce(before:after:action:)` when the plugin has to react to *every* dispatch: `AnalyticsPlugin` syncs identity in `afterReduce` and runs its event mapper in `didReduce`, and `FeatureFlagsPlugin` keeps its bucketing identity in sync in `afterReduce`. See <doc:PluginArchitecture> for the full distinction.
 
 ## Step 5: Wire Into the Host App
 
@@ -160,23 +160,23 @@ The public `reduce` method follows a fixed pattern: guard-extract the local acti
 
 ```swift
 @Swidux
-struct AppState: Equatable, Sendable {
+nonisolated struct AppState: Equatable, Sendable {
     var items: [Item] = []
     // ...
-    var announcements: AnnouncementState = .init()
+    @Slice var announcements: AnnouncementState = .init()
 }
 
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case items(ItemAction)
     // ...
     case announcements(AnnouncementAction)
 }
 ```
 
-### Register the plugin
+### Pass the plugin to `Store`
 
 ```swift
-plugins.register(AnnouncementPlugin(
+let announcementPlugin = AnnouncementPlugin(
     state: \.announcements,
     action: AppAction.announcements,
     extractAction: {
@@ -184,7 +184,12 @@ plugins.register(AnnouncementPlugin(
         return nil
     },
     service: .init { try await api.fetchAnnouncement() }
-))
+)
+let store = Store(
+    initialState: AppState(),
+    reducer: { ... },
+    plugins: [announcementPlugin]
+)
 ```
 
 ### Dispatch from views

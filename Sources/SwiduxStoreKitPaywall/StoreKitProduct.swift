@@ -3,8 +3,8 @@
 //  SwiduxStoreKitPaywall
 //
 
-import Foundation
-import SwiduxPaywall
+public import Foundation
+public import SwiduxPaywall
 
 /// Lightweight, `Sendable` product metadata fetched from StoreKit for custom
 /// app paywall UIs.

@@ -32,7 +32,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         appVersion: @escaping @Sendable () -> String = {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         },
-        openURL: @escaping @Sendable (URL) async -> Void = { /* app-extension-safe opener */ },
+        openURL: (@Sendable (URL) async -> Void)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     )
 }

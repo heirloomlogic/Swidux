@@ -5,7 +5,7 @@
 //  Swidux plugin that logs dispatched actions and optional state diffs.
 //
 
-import Foundation
+public import Foundation
 import os
 
 /// A built-in ``SwiduxPlugin`` that observes every dispatched action (and

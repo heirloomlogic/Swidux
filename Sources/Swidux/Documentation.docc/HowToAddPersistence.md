@@ -4,7 +4,7 @@ Store domain records in the database of your choice (`GRDB`, `SQLiteData`, Swift
 
 ## Overview
 
-Swidux 2.0 intentionally does **not** ship a database ORM, change-tracking collection, or CloudKit mirror. Your persistence layer lives in `AppEnvironment` as the single source of truth, and state reflects what the database emits.
+Swidux 3.0 intentionally does **not** ship a database ORM, change-tracking collection, or CloudKit mirror. Your persistence layer lives in `AppEnvironment` as the single source of truth, and state reflects what the database emits.
 
 This keeps persistence explicit and lets you use full database features — SQL queries, migrations, relations, full-text search, or CloudKit sync — with zero framework translation layer.
 
@@ -102,7 +102,7 @@ struct AppReducer: SwiduxReducer {
     ) -> Effect<AppAction>? {
         switch action {
         case .startObserving:
-            return cancellable(id: ObserveNotesID(), cancelInFlight: true) { send in
+            return Effect.cancellable(id: ObserveNotesID(), cancelInFlight: true) { send in
                 for await notes in environment.notes.observeAll() {
                     await send(.notesUpdated(notes))
                 }

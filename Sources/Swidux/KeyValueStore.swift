@@ -6,9 +6,9 @@
 //  Production backend: `UserDefaultsKeyValueStore`. Test backend: `InMemoryKeyValueStore`.
 //
 
-import Foundation
+public import Foundation
 import Synchronization
-import os
+public import os
 
 /// A type-safe key for ``KeyValueStore``.
 ///

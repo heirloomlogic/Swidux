@@ -8,13 +8,13 @@ This guide walks through the four steps to integrate Swidux: add the package, de
 
 ## Add the Package
 
-**Xcode:** File > Add Package Dependencies, paste `https://github.com/heirloomlogic/Swidux`, set **Up to Next Major** from `2.0.0`.
+**Xcode:** File > Add Package Dependencies, paste `https://github.com/heirloomlogic/Swidux`, set **Up to Next Major** from `3.0.0`.
 
 **Package.swift:**
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/heirloomlogic/Swidux", from: "2.0.0"),
+    .package(url: "https://github.com/heirloomlogic/Swidux", from: "3.0.0"),
 ]
 ```
 
@@ -28,7 +28,7 @@ import Foundation
 @_exported import Swidux
 
 @Swidux
-struct AppState: Equatable, Sendable {
+nonisolated struct AppState: Equatable, Sendable {
     var items: [Item] = []
     var tags: [Tag] = []
     @Slice var ui: UIState = .init()
@@ -54,7 +54,7 @@ Define your action tree and root reducer:
 
 ```swift
 // App/AppAction.swift
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case items(ItemAction)
     case tags(TagAction)
 }
@@ -107,15 +107,15 @@ extension Store where State == AppState, Action == AppAction {
         let reducer = AppReducer()
         let environment = AppEnvironment.live()
 
-        let plugins = PluginHost<AppState, AppAction>()
-        // Register UndoPlugin and any domain plugins here.
+        let undoPlugin = UndoPlugin<AppState, AppAction>(isUndoable: { ... })
 
         return Store(
             initialState: AppState(),
             reducer: { state, action in
                 reducer.reduce(state: &state, action: action, environment: environment)
             },
-            plugins: plugins
+            undo: undoPlugin,
+            plugins: []
         )
     }
 }

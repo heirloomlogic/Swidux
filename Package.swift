@@ -4,11 +4,20 @@ import CompilerPluginSupport
 import Foundation
 import PackageDescription
 
+let librarySwiftSettings: [SwiftSetting] = [
+    .enableUpcomingFeature("ExistentialAny"),
+    .enableUpcomingFeature("InternalImportsByDefault"),
+]
+
 let package = Package(
     name: "Swidux",
     platforms: [
         .macOS(.v15),
         .iOS(.v18),
+        .tvOS(.v18),
+        .watchOS(.v11),
+        .visionOS(.v2),
+        .macCatalyst(.v18),
     ],
     products: [
         .library(name: "Swidux", targets: ["Swidux"]),
@@ -32,19 +41,27 @@ let package = Package(
                 .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
             ]
         ),
-        .target(name: "Swidux", dependencies: ["SwiduxMacros"]),
+        .target(name: "Swidux", dependencies: ["SwiduxMacros"], swiftSettings: librarySwiftSettings),
         .target(
             name: "SwiduxMacroAccessFixtures",
             dependencies: ["Swidux"],
             path: "Tests/SwiduxMacroAccessFixtures"
         ),
-        .target(name: "SwiduxAnalytics", dependencies: ["Swidux"]),
-        .target(name: "SwiduxFeatureFlags", dependencies: ["Swidux"]),
-        .target(name: "SwiduxKillswitch", dependencies: ["Swidux"]),
-        .target(name: "SwiduxParentalGate", dependencies: ["Swidux"]),
-        .target(name: "SwiduxPaywall", dependencies: ["Swidux"]),
-        .target(name: "SwiduxStoreKitPaywall", dependencies: ["Swidux", "SwiduxPaywall"]),
-        .target(name: "SwiduxDevPaywallUI", dependencies: ["Swidux", "SwiduxPaywall"]),
+        .target(name: "SwiduxAnalytics", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
+        .target(name: "SwiduxFeatureFlags", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
+        .target(name: "SwiduxKillswitch", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
+        .target(name: "SwiduxParentalGate", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
+        .target(name: "SwiduxPaywall", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
+        .target(
+            name: "SwiduxStoreKitPaywall",
+            dependencies: ["Swidux", "SwiduxPaywall"],
+            swiftSettings: librarySwiftSettings
+        ),
+        .target(
+            name: "SwiduxDevPaywallUI",
+            dependencies: ["Swidux", "SwiduxPaywall"],
+            swiftSettings: librarySwiftSettings
+        ),
         .testTarget(name: "SwiduxTests", dependencies: ["Swidux"]),
         .testTarget(
             name: "SwiduxMacroAccessTests",
@@ -69,6 +86,20 @@ let package = Package(
         .testTarget(
             name: "SwiduxDevPaywallUITests",
             dependencies: ["Swidux", "SwiduxPaywall", "SwiduxDevPaywallUI"]
+        ),
+        .testTarget(
+            name: "SwiduxMainActorConsumerTests",
+            dependencies: [
+                "Swidux",
+                "SwiduxAnalytics",
+                "SwiduxFeatureFlags",
+                "SwiduxKillswitch",
+                "SwiduxParentalGate",
+                "SwiduxPaywall",
+                "SwiduxStoreKitPaywall",
+                "SwiduxDevPaywallUI",
+            ],
+            swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
     ]
 )

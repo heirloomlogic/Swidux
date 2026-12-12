@@ -5,7 +5,7 @@
 //  Verdict produced by evaluating a killswitch config.
 //
 
-import Foundation
+public import Foundation
 import os
 
 /// Logs killswitch evaluation diagnostics.

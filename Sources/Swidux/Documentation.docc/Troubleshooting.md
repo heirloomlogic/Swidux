@@ -34,6 +34,11 @@ mode** (`SWIFT_VERSION = 6.0`); under Swift 5 mode the macro's state
 reconstruction can't call it, and adding an explicit `nonisolated init` does
 not rescue it. Switch the target to Swift 6 mode.
 
+Under Swift 6 mode with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, also mark
+`Equatable` action enums as `nonisolated enum AppAction: Sendable, Equatable` so
+`Equatable` conformance is not isolated to `@MainActor` when passed to
+`TestStore.receive(_:)`.
+
 ## Error: "stored properties need an explicit type annotation"
 
 `var flag = false` gives the compiler an inferred type, but macros can't see

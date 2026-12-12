@@ -4,7 +4,7 @@
 //
 
 import Foundation
-import Swidux
+public import Swidux
 
 /// State slice owned by ``AnalyticsPlugin``.
 ///

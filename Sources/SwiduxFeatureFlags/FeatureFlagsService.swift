@@ -3,7 +3,7 @@
 //  SwiduxFeatureFlags
 //
 
-import Foundation
+public import Foundation
 import Swidux
 
 /// Provider-agnostic feature-flags backend.

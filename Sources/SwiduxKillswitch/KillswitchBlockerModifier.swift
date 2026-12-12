@@ -5,8 +5,8 @@
 //  View modifier that enforces killswitch blocking at the UI layer.
 //
 
-import Swidux
-import SwiftUI
+public import Swidux
+public import SwiftUI
 
 extension View {
     /// Overlays a non-dismissible blocker when the killswitch verdict is `.blocked`.

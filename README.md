@@ -7,7 +7,7 @@
 **Redux-style state management for SwiftUI.** State lives in one observable store, mutations go through reducers, and side effects run as async closures. Macros generate the observability boilerplate. Built-in `UndoPlugin` handles undo/redo, and optional plugins ship ready-made paywalls, version killswitches, parental gates, analytics, and feature flags.
 
 [![Swift 6.2](https://img.shields.io/badge/Swift-6.2-orange.svg)](https://swift.org)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20|%20iOS-blue.svg)](https://swift.org)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20|%20iOS%20|%20tvOS%20|%20watchOS%20|%20visionOS%20|%20Catalyst-blue.svg)](https://swift.org)
 [![Tests](https://github.com/heirloomlogic/Swidux/actions/workflows/test.yml/badge.svg)](https://github.com/heirloomlogic/Swidux/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Documentation-DocC-blue.svg)](https://heirloomlogic.github.io/Swidux/documentation/swidux/)
@@ -17,13 +17,13 @@
 - **Predictable mutations.** Reducers are pure and synchronous. Async work is explicit, off the MainActor, and dispatches results back through actions.
 - **No observer-class boilerplate.** `@Swidux` writes the `@Observable` companion class for you. SwiftUI gets per-property observation without hand-maintained class trees.
 - **Bring your own database.** Your persistence layer (`GRDB`, `SQLiteData`, SwiftData, or files) lives in `AppEnvironment` and runs through explicit `Effect`s — no framework ORM or hidden mirror. Scalar preferences (theme, sort order) and device identity get a testable abstraction: `KeyValueStore`.
-- **Batteries included.** Undo/redo, action logging, version killswitches, parental gates, RevenueCat or StoreKit 2 paywalls, analytics, and remote feature flags are one `plugins.register(...)` away.
+- **Batteries included.** Undo/redo, action logging, version killswitches, parental gates, RevenueCat or StoreKit 2 paywalls, analytics, and remote feature flags plug cleanly into `Store(undo:plugins:)`.
 - **Deterministic testing & SwiftUI ergonomics.** Test async effects and state transitions step by step with `TestStore`, compose effects with `Effect.merge` / `Effect.concatenate` / `Effect.send`, bind controls with `store.binding` and `.bindUndoManager(to: store)`, and wire UI with `.paywallSheet`, `.parentalGate`, `.trackScreen`, `.killswitchBlocker`, `.recordsExposure`, and `.storeKitPaywallService`.
 - **Strict-concurrency-native.** Built for Swift 6 from the ground up. `Sendable`, `@MainActor`, and `@concurrent` are wired into the dispatch cycle so your app composes safely with async/await.
 
 ## Installation
 
-**Xcode.** File > Add Package Dependencies, paste `https://github.com/heirloomlogic/Swidux`, set **Up to Next Major** from `2.0.0`. Add the products you need:
+**Xcode.** File > Add Package Dependencies, paste `https://github.com/heirloomlogic/Swidux`, set **Up to Next Major** from `3.0.0`. Add the products you need:
 
 - `Swidux` — core
 - `SwiduxKillswitch` — version-blocking plugin (optional)
@@ -37,7 +37,7 @@
 **Package.swift.**
 
 ```swift
-.package(url: "https://github.com/heirloomlogic/Swidux", from: "2.0.0"),
+.package(url: "https://github.com/heirloomlogic/Swidux", from: "3.0.0"),
 ```
 
 ```swift
@@ -64,7 +64,7 @@ nonisolated struct AppState: Equatable, Sendable {
     var counters: [Counter] = []
 }
 
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case increment(UUID)
 }
 
@@ -89,9 +89,12 @@ Walk through a complete counter app — actions, reducer, plugins, views, `TestS
 
 ```swift
 // Built-in action logging + undo in Store.configured()
-let plugins = PluginHost<AppState, AppAction>()
-plugins.register(LoggingPlugin<AppState, AppAction>(category: "dispatch"))
-plugins.register(UndoPlugin(isUndoable: ...))
+let store = Store(
+    initialState: AppState(),
+    reducer: reduce,
+    undo: UndoPlugin(isUndoable: ...),
+    plugins: [LoggingPlugin<AppState, AppAction>(category: "dispatch")]
+)
 
 // Compose async work in reducers without boilerplate
 return .merge(
@@ -120,58 +123,91 @@ try await testStore.finish()
 
 ## Plugins
 
-Optional plugins ship as separate library targets. Wire any of the cross-cutting ones with keypath/closure pieces and a `plugins.register(...)` call.
+Optional plugins ship as separate library targets. Wire any of the cross-cutting ones with keypath/closure pieces and pass them in `Store(..., plugins: [...])`.
 
 ### Killswitch
 
-Block users on outdated app versions by checking remote config (`minimumSupportedVersion`, `blockedVersions`, `blockedRanges`) against the current `CFBundleShortVersionString`. Cache-aware (`.fetch` uses the local cache when fresh; `.forceFetch` always hits the network), with cached fallback on network failure so a flaky launch still yields a usable verdict. Drop in the `killswitchBlocker(verdict:onUpdate:)` view modifier and the blocker overlays automatically when blocked. See [Add a Version Killswitch](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaversionkillswitch).
+Block users on outdated app versions by checking remote config (`minimumSupportedVersion`, `blockedVersions`, `blockedRanges`) against the current `CFBundleShortVersionString`. Cache-aware (`.fetch` uses the local cache when fresh; `.forceFetch` always hits the network), with cached fallback on network failure so a flaky launch still yields a usable verdict. Drop in `.killswitchBlocker(store:state:action:)` and the blocker overlays automatically when blocked. See [Add a Version Killswitch](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaversionkillswitch).
 
 ```swift
-plugins.register(KillswitchPlugin(state: \.killswitch, action: AppAction.killswitch, extractAction: { if case .killswitch(let a) = $0 { return a }; return nil }, service: .live(endpoint: configURL), appVersion: { Bundle.main.shortVersion }))
+let killswitch = KillswitchPlugin(
+    state: \.killswitch,
+    action: AppAction.killswitch,
+    extractAction: { if case .killswitch(let a) = $0 { return a }; return nil },
+    service: .live(endpoint: configURL),
+    appVersion: { Bundle.main.shortVersion }
+)
 ```
 
 ### Parental gate
 
-Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Passed reasons are remembered for the session — once `"purchase"` clears, subsequent `.request(reason: "purchase")` auto-pass. Drop in `.parentalGate(store:state:action:)` for a cross-platform challenge sheet with cooldown countdown, or pass a custom view builder. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
+Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Prompts on every `.request(reason:)` by default (`passPolicy: .everyRequest`, App Store Kids Category compliant), or opt into `.perSession` caching (cleared via `.clearPassedReasons`). Drop in `.parentalGate(store:state:action:)` for a cross-platform challenge sheet with cooldown countdown, or pass a custom view builder. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
 
 ```swift
-plugins.register(ParentalGatePlugin(state: \.parentalGate, action: AppAction.parentalGate, extractAction: { if case .parentalGate(let a) = $0 { return a }; return nil }))
+let parentalGate = ParentalGatePlugin(
+    state: \.parentalGate,
+    action: AppAction.parentalGate,
+    extractAction: { if case .parentalGate(let a) = $0 { return a }; return nil }
+)
 ```
 
 ### Paywall
 
-Manage paywall presentation, entitlement observation, free-trial state (`TrialStatus`), and purchase restoration. The plugin is purchase-agnostic — it doesn't know about products or prices. Bind your custom sheet with `.paywallSheet(store:state:action:content:)`. For native StoreKit 2 (lifetime unlocks with free trials, subscriptions, hybrid catalogs, version grandfathering, `.storeKitPaywallService(_:)` environment helper, zero bundled UI), add the in-repo `SwiduxStoreKitPaywall` product and configure `StoreKitPaywallService` with its preset or DSL (see [StoreKit Paywall Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginstorekitpaywallreference)). For RevenueCat, drop in [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall). Wrap either service in `ResilientPaywallService`, backed by `KeychainKeyValueStore`, so a transient read failure never gates a paid user as free. Check `store.paywall.isGateSatisfied` before running a gated feature, and read `store.paywall.trial` and `store.paywall.isPaid` for trial-countdown messaging. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall).
+Manage paywall presentation, entitlement observation, free-trial state (`TrialStatus`), and purchase restoration. The plugin is purchase-agnostic — it doesn't know about products or prices. Bind your custom sheet with `.paywallSheet(store:state:action:content:)`. For native StoreKit 2 (lifetime unlocks with free trials, subscriptions, hybrid catalogs, version grandfathering, `.storeKitPaywallService(_:)` environment helper, zero bundled UI), add the in-repo `SwiduxStoreKitPaywall` product and configure `StoreKitPaywallService` with its preset or DSL (see [StoreKit Paywall Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginstorekitpaywallreference)). For RevenueCat, drop in [`SwiduxRevenueCatPaywall`](https://github.com/heirloomlogic/SwiduxRevenueCatPaywall). Wrap either service in `ResilientPaywallService`, backed by a `SecureKeyValueStore` (`KeychainKeyValueStore`), so a transient read failure never gates a paid user as free. Check `store.paywall.isGateSatisfied` before running a gated feature, and read `store.paywall.trial` and `store.paywall.isPaid` for trial-countdown messaging. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall).
 
 ```swift
 let storeKit = StoreKitPaywallService {
     Lifetime("com.example.app.lifetime")
     Trial.days(14).anchored(.appTransaction(fallbackStore: keychain))
 }
-plugins.register(PaywallPlugin(state: \.paywall, action: AppAction.paywall, extractAction: { if case .paywall(let a) = $0 { return a }; return nil }, service: ResilientPaywallService(base: storeKit, store: keychain)))
+let paywall = PaywallPlugin(
+    state: \.paywall,
+    action: AppAction.paywall,
+    extractAction: { if case .paywall(let a) = $0 { return a }; return nil },
+    service: ResilientPaywallService(base: storeKit, store: keychain)
+)
 ```
 
 ### Dev paywall UI
 
-`SwiduxDevPaywallUI` is an opt-in, SDK-free debug paywall sheet for driving `SwiduxPaywall` while the purchase vendor decision is still open. Paired with the built-in `SimulatedPaywallService`, it lets a developer or QA tester grant Pro/Trial/Permanent, run real Restore/Refresh flows, and simulate failure or latency — all flowing through the real plugin pipeline, no SDK required. Adopting a real provider replaces the `.devPaywall(state:service:onAction:)` call, because the provider modifier takes no simulated service and has its own name (for RevenueCat, `.revenueCatPaywall(state:send:)` through `SwiduxRevenueCatPaywall` 1.1.0, and `.revenueCatPaywallAndCustomerCenter(state:onAction:)` in later releases). See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall) and the [Paywall Plugin Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginpaywallreference).
+`SwiduxDevPaywallUI` is an opt-in, SDK-free debug paywall sheet for driving `SwiduxPaywall` while the purchase vendor decision is still open. Paired with the built-in `SimulatedPaywallService`, it lets a developer or QA tester grant Pro/Trial/Permanent, run real Restore/Refresh flows, and simulate failure or latency — all flowing through the real plugin pipeline, no SDK required. Adopting a real provider replaces the `.devPaywall(store:state:service:action:)` call, because the provider modifier takes no simulated service and has its own name. See [Add a Paywall](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddapaywall) and the [Paywall Plugin Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginpaywallreference).
 
 ```swift
-someView.devPaywall(state: store.paywall, service: simulatedPaywallService, onAction: { store.send(.paywall($0)) })
+someView.devPaywall(
+    store: store,
+    state: \.paywall,
+    service: simulatedPaywallService,
+    action: AppAction.paywall
+)
 ```
 
 ### Analytics
 
-Centralize event tracking behind a provider-agnostic `AnalyticsService`. A declarative `AnalyticsMapper` (or `.onTransition` diff mapper) turns domain actions into tracked events in `afterReduce`, auto-identify sends people-properties derived from state, `.trackScreen(_:properties:store:action:)` tracks SwiftUI screen appearances, and opt-out and bounded shutdown flushing are first-class. The plugin doesn't know about your backend — implement `AnalyticsService` against Amplitude, PostHog, Segment, or a custom server, or drop in the ready-made [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) adapter for Mixpanel. `SwiduxAnalytics` also ships `RecordingAnalyticsService`, which records every call in order so tests and previews can assert on analytics without a vendor SDK. See [Add Analytics](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddanalytics).
+Centralize event tracking behind a provider-agnostic `AnalyticsService`. A declarative `AnalyticsMapper` (or `.onTransition` diff mapper) turns domain actions into tracked events in `didReduce`, auto-identify sends people-properties derived from state, `.trackScreen(_:properties:store:action:)` tracks SwiftUI appearances and changes, and opt-out and bounded shutdown flushing are first-class. The plugin doesn't know about your backend — implement `AnalyticsService` against Amplitude, PostHog, Segment, or a custom server, use `NoOpAnalyticsService` (`.noOp`) for silent previews, or drop in [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) for Mixpanel. `SwiduxAnalytics` also ships `RecordingAnalyticsService`, which records every call in order so tests and previews can assert on analytics without a vendor SDK. See [Add Analytics](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddanalytics).
 
 ```swift
-plugins.register(AnalyticsPlugin(state: \.analytics, extractAction: { if case .analytics(let a) = $0 { return a }; return nil }, service: MixpanelAnalyticsService(token: "..."), mapper: mapper, identity: identity))
+let analytics = AnalyticsPlugin(
+    state: \.analytics,
+    extractAction: { if case .analytics(let a) = $0 { return a }; return nil },
+    service: MixpanelAnalyticsService(token: "..."),
+    mapper: mapper,
+    identity: identity
+)
 ```
 
 ### Feature flags
 
-Typed feature flags, A/B variants, and remote-tunable scalar values from a single JSON config fetched through a provider-agnostic `FeatureFlagsService` (`HTTPFeatureFlagsService`, `StaticFeatureFlagsService`, or custom). Bucketing is a pure hash keyed on a Keychain-backed `deviceID`, local overrides provide `.setLocalOverride(_:to:)` typed actions, `.recordsExposure(of:store:state:action:)` tracks exposures without reflection, and `FlagGovernance.audit` catches expired or duplicate flags in CI. See [Add Feature Flags](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddfeatureflags).
+Typed feature flags, A/B variants, and remote-tunable scalar values (`ValueFlag`) from a single JSON config fetched through a provider-agnostic `FeatureFlagsService` (`HTTPFeatureFlagsService`, `StaticFeatureFlagsService`, or custom). Bucketing is a pure hash keyed on a Keychain-backed `deviceID`, local overrides provide `.setLocalOverride(_:to:)` typed actions, `.recordsExposure(of:store:state:action:)` tracks exposures without reflection, and `FlagGovernance.audit` catches malformed, duplicate, or expired flags in CI. See [Add Feature Flags](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddfeatureflags).
 
 ```swift
-plugins.register(FeatureFlagsPlugin(state: \.featureFlags, action: AppAction.featureFlags, extractAction: { if case .featureFlags(let a) = $0 { return a }; return nil }, service: HTTPFeatureFlagsService(url: configURL), deviceIDKeyPath: \.deviceID, keyValueStore: kv))
+let featureFlags = FeatureFlagsPlugin(
+    state: \.featureFlags,
+    action: AppAction.featureFlags,
+    extractAction: { if case .featureFlags(let a) = $0 { return a }; return nil },
+    service: HTTPFeatureFlagsService(url: configURL),
+    deviceIDKeyPath: \.deviceID,
+    keyValueStore: kv
+)
 ```
 
 ### Companion packages
@@ -218,11 +254,11 @@ Full DocC reference at https://heirloomlogic.github.io/Swidux/documentation/swid
 
 ## Requirements
 
-Swift 6.2+ / Xcode 26+, macOS 15+ / iOS 18+. Strict concurrency (`.swiftLanguageMode(.v6)`).
+Swift 6.2+ / Xcode 26+, macOS 15+ / iOS 18+ / tvOS 18+ / watchOS 11+ / visionOS 2+ / Mac Catalyst 18+. Strict concurrency (`.swiftLanguageMode(.v6)`).
 
 ## Contributing
 
-Release history lives in [Releases](https://github.com/heirloomlogic/Swidux/releases). Swidux follows [semantic versioning](https://semver.org) from 2.0.0: source-breaking changes ship only in major versions. Development setup — including the `.dev-tooling` sentinel that gates the lint and DocC tooling — is covered in [CONTRIBUTING.md](CONTRIBUTING.md).
+Release history lives in [Releases](https://github.com/heirloomlogic/Swidux/releases). Swidux follows [semantic versioning](https://semver.org): source-breaking changes ship only in major versions (currently 3.x). Development setup — including the `.dev-tooling` sentinel that gates the lint and DocC tooling — is covered in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

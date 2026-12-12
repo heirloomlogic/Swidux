@@ -43,7 +43,7 @@ Two structural patterns:
 - **Core plugins** (``UndoPlugin``) — action-agnostic. Doesn't know your action type. Couples only to state shape (`Equatable` for undo).
 - **Domain plugins** (`AnalyticsPlugin`, `FeatureFlagsPlugin`, `KillswitchPlugin`, `ParentalGatePlugin`, `PaywallPlugin`, your own) — owns a state slice and an action enum. Wires into your root types via keypath + action lifter + extractor.
 
-The decision rule: *does this need to know your action type?* If no, write a core plugin and use `willReduce` or `afterReduce`. If yes, write a domain plugin and use `reduce`.
+The decision rule: *does this need to know your action type?* If no, implement ``SwiduxPlugin`` in `Swidux` using `willReduce`, `afterReduce`, or `didReduce` (or use `Store(undo:)` for undo). If yes, write a domain plugin and use `reduce`.
 
 ## 7. Bind to the store, not to `@State`
 
@@ -53,17 +53,17 @@ Why: every mutation flows through the reducer, which means undo/redo and any plu
 
 The trade-off is more dispatches per keystroke. Coalescing — see ``UndoPlugin`` — collapses bursts of the same action into a single undo step.
 
-## 8. Registration order matters at the boundaries
+## 8. Pass `UndoPlugin` to `Store(undo:plugins:)`
 
-``UndoPlugin`` snapshots in `willReduce`, so it must run *before* any plugin or reducer mutates state — register it first. Domain plugins use only `reduce` (and `afterReduce` for observers like analytics), so their relative order rarely matters.
-
-The recommended order:
+Pass ``UndoPlugin`` to `Store`'s `undo:` parameter so snapshots are always captured *before* any plugin or reducer mutates state. Domain plugins use `reduce` (and `afterReduce` / `didReduce` for observers), so their order inside `plugins:` rarely matters:
 
 ```swift
-plugins.register(undoPlugin)         // 1. snapshots first
-plugins.register(killswitchPlugin)   // 2. domain plugins
-plugins.register(paywallPlugin)
-plugins.register(parentalGatePlugin)
+let store = Store(
+    initialState: AppState(),
+    reducer: { state, action in ... },
+    undo: undoPlugin,
+    plugins: [killswitchPlugin, paywallPlugin, parentalGatePlugin]
+)
 ```
 
 ## 9. Strict concurrency, on purpose
@@ -74,7 +74,7 @@ This is friction at first — you'll get warnings about `Sendable` types. Honour
 
 ## 10. The store is opinionated; your app is not
 
-Swidux gives you a `Store`, a reducer protocol, a plugin protocol, and optional plugin modules (`SwiduxAnalytics`, `SwiduxFeatureFlags`, `SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`, `SwiduxDevPaywallUI`). It does not give you:
+Swidux gives you a `Store`, a reducer protocol, a plugin protocol, and optional plugin modules (`SwiduxAnalytics`, `SwiduxFeatureFlags`, `SwiduxKillswitch`, `SwiduxParentalGate`, `SwiduxPaywall`, `SwiduxStoreKitPaywall`, `SwiduxDevPaywallUI`). It does not give you:
 
 - A dependency-injection container (write your own `AppEnvironment`).
 - A navigation library (use SwiftUI navigation).
@@ -108,7 +108,6 @@ replaced.
 - ❌ Mutating state from inside an effect — effects dispatch actions; the reducer mutates.
 - ❌ Owning the store with `@StateObject` — use `@State` (`Store` is `@Observable`, not `ObservableObject`).
 - ❌ Buffering form state in `@State` and committing on submit — bind to the store directly.
-- ❌ Registering ``UndoPlugin`` after a plugin that mutates state — snapshot must precede mutation.
 
 ## See Also
 

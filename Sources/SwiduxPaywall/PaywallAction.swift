@@ -3,7 +3,7 @@
 //  SwiduxPaywall
 //
 
-import Foundation
+public import Foundation
 
 /// Actions that drive paywall presentation, customer-info observation, and purchases.
 public enum PaywallAction: Sendable, Equatable {

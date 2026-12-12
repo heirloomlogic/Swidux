@@ -3,9 +3,9 @@
 //  SwiduxDevPaywallUI
 //
 
-import Swidux
-import SwiduxPaywall
-import SwiftUI
+public import Swidux
+public import SwiduxPaywall
+public import SwiftUI
 
 extension View {
     /// Presents a basic developer/QA paywall sheet driven by `store`'s
@@ -177,6 +177,15 @@ public struct DevPaywallView: View {
                     Toggle("Refresh fails", isOn: refreshShouldFailBinding)
                         .frame(minHeight: 44)
                         .accessibilityHint("Simulates errors on customerInfo")
+                    #if os(tvOS)
+                    Picker("Artificial delay", selection: delaySecondsBinding) {
+                        ForEach([0.0, 0.5, 1.0, 2.0, 5.0], id: \.self) { seconds in
+                            Text("\(seconds, specifier: "%.1f")s").tag(seconds)
+                        }
+                    }
+                    .accessibilityLabel("Artificial delay")
+                    .accessibilityHint("Adjusts simulated network latency")
+                    #else
                     Stepper(
                         "Artificial delay: \(delaySeconds, specifier: "%.1f")s",
                         value: delaySecondsBinding,
@@ -187,6 +196,7 @@ public struct DevPaywallView: View {
                     .accessibilityLabel("Artificial delay")
                     .accessibilityValue("\(delaySeconds, specifier: "%.1f") seconds")
                     .accessibilityHint("Adjusts simulated network latency")
+                    #endif
                 }
             }
         }
@@ -219,7 +229,9 @@ public struct DevPaywallView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            #if !os(tvOS) && !os(watchOS)
             .keyboardShortcut(.cancelAction)
+            #endif
             .accessibilityLabel("Close")
             .accessibilityHint("Dismisses the simulated paywall")
         }

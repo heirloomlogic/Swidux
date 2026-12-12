@@ -5,7 +5,7 @@
 //  Convenience helper for creating SwiftUI bindings that dispatch actions.
 //
 
-import SwiftUI
+public import SwiftUI
 
 extension Store {
     /// Creates a SwiftUI `Binding` that reads a property through the

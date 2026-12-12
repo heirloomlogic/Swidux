@@ -3,8 +3,8 @@
 //  SwiduxFeatureFlags
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 import Synchronization
 import os
 

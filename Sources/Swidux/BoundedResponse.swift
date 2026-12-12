@@ -9,7 +9,7 @@
 //  is a module that buffers a hostile payload whole.
 //
 
-import Foundation
+package import Foundation
 import os
 
 /// Logs what `BoundedResponse` notices about a response it still accepts.

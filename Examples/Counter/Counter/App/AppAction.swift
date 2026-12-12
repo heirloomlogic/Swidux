@@ -2,7 +2,7 @@ import Foundation
 import SwiduxFeatureFlags
 
 /// Root action type. Every user interaction and effect callback is expressed as an `AppAction`.
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     /// Counter feature actions (CRUD, increment/decrement).
     case counter(CounterAction)
 
@@ -18,7 +18,7 @@ enum AppAction: Sendable {
 }
 
 /// Actions handled by ``CounterReducer``.
-enum CounterAction: Sendable {
+nonisolated enum CounterAction: Sendable, Equatable {
     /// Create a new counter with a default name.
     case add
 

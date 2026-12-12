@@ -4,7 +4,7 @@
 //
 
 import Foundation
-import Swidux
+public import Swidux
 
 /// Current paywall state — entitlement status, sheet presentation, and async progress.
 ///

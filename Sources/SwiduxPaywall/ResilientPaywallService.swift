@@ -3,8 +3,8 @@
 //  SwiduxPaywall
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 import Synchronization
 
 /// `Codable` mirror of ``EntitlementSnapshot`` (which is not `Codable`) so the

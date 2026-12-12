@@ -6,8 +6,8 @@
 //  Every value is JSON-encoded as `Data`.
 //
 
-import Foundation
-import os
+public import Foundation
+public import os
 
 /// A `KeyValueStore` backed by a `UserDefaults` suite.
 ///

@@ -108,7 +108,7 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication`, `NSWorkspace`, or `WKExtension`).
+The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication`, `NSWorkspace`, or `WKApplication`).
 
 ## Step 4: Trigger fetch on launch
 

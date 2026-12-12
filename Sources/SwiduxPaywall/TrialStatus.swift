@@ -3,7 +3,7 @@
 //  SwiduxPaywall
 //
 
-import Foundation
+public import Foundation
 
 /// Lifecycle state of a user's free trial, exposed on ``EntitlementSnapshot``
 /// and ``PaywallState`` for downstream UI messaging and gating.

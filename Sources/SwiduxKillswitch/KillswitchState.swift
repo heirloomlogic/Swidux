@@ -5,8 +5,8 @@
 //  Observable state for the killswitch feature.
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 
 /// The killswitch feature's state slice.
 ///

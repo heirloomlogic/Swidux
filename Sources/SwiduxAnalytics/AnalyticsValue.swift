@@ -3,7 +3,7 @@
 //  SwiduxAnalytics
 //
 
-import Foundation
+public import Foundation
 
 /// Provider-agnostic property value for analytics events and user identity.
 ///

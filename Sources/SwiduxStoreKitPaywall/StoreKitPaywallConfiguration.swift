@@ -3,8 +3,8 @@
 //  SwiduxStoreKitPaywall
 //
 
-import Foundation
-import Swidux
+package import Foundation
+public import Swidux
 import os
 
 extension KVKey where Value == Date {
