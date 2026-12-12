@@ -105,4 +105,17 @@ struct DevPaywallUITests {
             onAction: { _ in }
         )
     }
+
+    @Test("SimulatedPaywallService(isInBillingGracePeriod: true) and SimulatedPaywallError conformances")
+    func simulatedGracePeriodAndErrorHashable() async throws {
+        let service = SimulatedPaywallService(isInBillingGracePeriod: true)
+        let info = try await service.customerInfo()
+        #expect(info.isPro == true)
+        #expect(info.isInBillingGracePeriod == true)
+        #expect(info.isPaid == true)
+        #expect(info.isGateSatisfied == true)
+
+        let errors: Set<SimulatedPaywallError> = [.refreshFailed, .restoreFailed]
+        #expect(errors.count == 2)
+    }
 }

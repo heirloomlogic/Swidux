@@ -15,6 +15,7 @@ import UIKit
 struct StoreKitTransactionRecord: Sendable {
     let id: UInt64
     let productID: String
+    let subscriptionGroupID: String?
     let purchaseDate: Date
     let expirationDate: Date?
     let revocationDate: Date?
@@ -27,6 +28,7 @@ struct StoreKitTransactionRecord: Sendable {
     init(
         id: UInt64,
         productID: String,
+        subscriptionGroupID: String? = nil,
         purchaseDate: Date,
         expirationDate: Date? = nil,
         revocationDate: Date? = nil,
@@ -38,6 +40,7 @@ struct StoreKitTransactionRecord: Sendable {
     ) {
         self.id = id
         self.productID = productID
+        self.subscriptionGroupID = subscriptionGroupID
         self.purchaseDate = purchaseDate
         self.expirationDate = expirationDate
         self.revocationDate = revocationDate
@@ -130,7 +133,7 @@ protocol StoreKitBackend: Sendable {
     func currentEntitlements() async -> [StoreKitTransactionRecord]
     func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord>
     func appTransaction() async -> StoreKitAppTransactionInfo?
-    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool
+    func isInBillingGracePeriod(for productIDs: Set<String>, groupIDs: Set<String>) async -> Bool
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata]
     #if !os(visionOS)
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome
@@ -138,7 +141,7 @@ protocol StoreKitBackend: Sendable {
     #if canImport(UIKit) && !os(watchOS)
     func purchase(
         productID: String,
-        confirmIn scene: UIWindowScene
+        confirmIn scene: UIScene
     ) async throws -> StoreKitBackendPurchaseOutcome
     #endif
     func sync() async throws
@@ -186,21 +189,15 @@ actor LiveStoreKitBackend: StoreKitBackend {
         }
     }
 
-    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool {
-        guard !productIDs.isEmpty else { return false }
-        let storeProducts: [Product]
-        do {
-            storeProducts = try await resolvedProducts(for: productIDs)
-        } catch {
-            return false
-        }
-        let groupIDs = Set(storeProducts.compactMap { $0.subscription?.subscriptionGroupID })
+    func isInBillingGracePeriod(for productIDs: Set<String>, groupIDs: Set<String>) async -> Bool {
+        guard !productIDs.isEmpty, !groupIDs.isEmpty else { return false }
         for groupID in groupIDs {
             guard let statuses = try? await Product.SubscriptionInfo.status(for: groupID) else {
                 continue
             }
             for status in statuses where status.state == .inGracePeriod {
                 if case .verified(let transaction) = status.transaction,
+                    case .verified = status.renewalInfo,
                     productIDs.contains(transaction.productID),
                     transaction.revocationDate == nil
                 {
@@ -256,7 +253,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
     #if canImport(UIKit) && !os(watchOS)
     func purchase(
         productID: String,
-        confirmIn scene: UIWindowScene
+        confirmIn scene: UIScene
     ) async throws -> StoreKitBackendPurchaseOutcome {
         let product = try await resolvedProduct(for: productID)
         return Self.purchaseOutcome(for: try await product.purchase(confirmIn: scene))
@@ -288,6 +285,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
 
     func sync() async throws {
         try await AppStore.sync()
+        cachedProducts.removeAll()
     }
 
     private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
@@ -327,6 +325,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             return StoreKitTransactionRecord(
                 id: transaction.id,
                 productID: transaction.productID,
+                subscriptionGroupID: transaction.subscriptionGroupID,
                 purchaseDate: transaction.purchaseDate,
                 expirationDate: transaction.expirationDate,
                 revocationDate: transaction.revocationDate,
@@ -339,6 +338,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             return StoreKitTransactionRecord(
                 id: transaction.id,
                 productID: transaction.productID,
+                subscriptionGroupID: transaction.subscriptionGroupID,
                 purchaseDate: transaction.purchaseDate,
                 expirationDate: transaction.expirationDate,
                 revocationDate: transaction.revocationDate,
@@ -362,7 +362,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             case .payUpFront:
                 .payUpFront
             default:
-                .payAsYouGo
+                .unknown
             }
         return StoreKitProduct.IntroductoryOffer(
             paymentMode: paymentMode,
@@ -387,7 +387,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             case .year:
                 .year
             @unknown default:
-                .month
+                .unknown
             }
         return StoreKitProduct.SubscriptionPeriod(unit: unit, value: period.value)
     }

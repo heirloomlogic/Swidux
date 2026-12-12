@@ -31,7 +31,7 @@ struct StoreKitPaywallConfigurationTests {
     func subscriptionsPreset() {
         let store = InMemoryKeyValueStore()
         let config = StoreKitPaywallConfiguration.subscriptions(
-            ["com.example.monthly", "com.example.annual"],
+            productIDs: ["com.example.monthly", "com.example.annual"],
             lifetimeProductIDs: ["com.example.lifetime"],
             trial: .weeks(1, anchor: .appTransaction(fallbackStore: store))
         )

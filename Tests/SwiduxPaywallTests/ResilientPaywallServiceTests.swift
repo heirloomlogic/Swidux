@@ -623,12 +623,72 @@ struct ResilientPaywallServiceTests {
         let recovered = try await service.customerInfo()
         #expect(recovered.isInBillingGracePeriod == true)
     }
+
+    @Test("clearCache removes stored entitlement, forwards to base service, and requires both to succeed")
+    func clearCacheForwardsToBaseAndRequiresBothToSucceed() async throws {
+        let store = LockableKeyValueStore()
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false),
+            for: .lastKnownEntitlement
+        )
+        let spy = ClearCacheSpyPaywallService(clearCacheResult: true)
+        let service = ResilientPaywallService(base: spy, store: store)
+
+        #expect(service.clearCache() == true)
+        #expect(spy.clearCacheCount == 1)
+        #expect(!store.contains(.lastKnownEntitlement))
+
+        // Base returning false fails clearCache() even when store removal succeeds.
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false),
+            for: .lastKnownEntitlement
+        )
+        let failingBase = ClearCacheSpyPaywallService(clearCacheResult: false)
+        let serviceWithFailingBase = ResilientPaywallService(base: failingBase, store: store)
+        #expect(serviceWithFailingBase.clearCache() == false)
+        #expect(failingBase.clearCacheCount == 1)
+        #expect(!store.contains(.lastKnownEntitlement))
+
+        // Locked store fails clearCache() while still forwarding clearCache() to base.
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false),
+            for: .lastKnownEntitlement
+        )
+        store.isLocked = true
+        #expect(service.clearCache() == false)
+        #expect(spy.clearCacheCount == 2)
+    }
 }
 
 // MARK: - Test fixtures
 
 private enum TestError: Error {
     case boom
+}
+
+private final class ClearCacheSpyPaywallService: PaywallService {
+    private let clearCacheResult: Bool
+    private let clearCount = Mutex(0)
+
+    init(clearCacheResult: Bool) {
+        self.clearCacheResult = clearCacheResult
+    }
+
+    var clearCacheCount: Int { clearCount.withLock { $0 } }
+
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+
+    @discardableResult
+    func clearCache() -> Bool {
+        clearCount.withLock { $0 += 1 }
+        return clearCacheResult
+    }
 }
 
 /// Configurable `PaywallService` double: fails `customerInfo()` a set number of

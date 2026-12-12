@@ -80,10 +80,15 @@ extension BoolFlag {
     fileprivate static let consumerBanner = BoolFlag("consumer_banner")
 }
 
+private final class MainActorActionBox {
+    var count = 0
+}
+
 private struct ConsumerRootView: View {
     let store: Store<ConsumerState, ConsumerAction>
     let simulatedPaywall: SimulatedPaywallService
     let storeKitPaywall: StoreKitPaywallService
+    let closureBox = MainActorActionBox()
 
     var body: some View {
         VStack {
@@ -117,7 +122,10 @@ private struct ConsumerRootView: View {
         .paywallSheet(
             store: store,
             state: \.paywall,
-            action: ConsumerAction.paywall
+            action: { action in
+                closureBox.count += 1
+                return .paywall(action)
+            }
         ) {
             Text("Upgrade")
         }
@@ -125,7 +133,10 @@ private struct ConsumerRootView: View {
             store: store,
             state: \.paywall,
             service: simulatedPaywall,
-            action: ConsumerAction.paywall
+            action: { action in
+                closureBox.count += 1
+                return .paywall(action)
+            }
         )
         .storeKitPaywallService(storeKitPaywall)
     }
@@ -317,5 +328,27 @@ struct MainActorConsumerTests {
         #expect(lookupSet.count == 3)
         let errorSet: Set<TestStoreError> = [.inFlightEffectsRemaining(timeout: .seconds(1))]
         #expect(errorSet.count == 1)
+
+        // PR 2 @MainActor ergonomics & API updates.
+        let mainActorProductID = "com.example.consumer.life"
+        let builderService = StoreKitPaywallService {
+            Lifetime(mainActorProductID)
+        }
+        #expect(builderService.configuration.lifetimeProductIDs == [mainActorProductID])
+        #expect(
+            readObserveEffectID()
+                == AnyHashable(PaywallPlugin<ConsumerState, ConsumerAction>.observeEffectID)
+        )
+
+        let trial = TrialStatus.active(
+            startedAt: Date(timeIntervalSince1970: 0),
+            expiresAt: Date(timeIntervalSince1970: 10)
+        )
+        let remaining: Duration? = trial.timeRemaining(from: Date(timeIntervalSince1970: 4))
+        #expect(remaining == .seconds(6))
+    }
+
+    nonisolated private func readObserveEffectID() -> AnyHashable {
+        PaywallPlugin<ConsumerState, ConsumerAction>.observeEffectID
     }
 }

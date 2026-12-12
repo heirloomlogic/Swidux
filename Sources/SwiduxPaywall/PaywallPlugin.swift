@@ -24,7 +24,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
 
     /// Cancellation identifier used for ``PaywallAction/observeCustomerInfo`` effects,
     /// allowing host code to stop live entitlement observation via `store.cancel(id:)`.
-    public static var observeEffectID: ObserveCustomerInfoID { ObserveCustomerInfoID() }
+    public nonisolated static var observeEffectID: ObserveCustomerInfoID { ObserveCustomerInfoID() }
 
     private let stateKeyPath: WritableKeyPath<RootState, PaywallState>
     private let toRootAction: @Sendable (PaywallAction) -> RootAction

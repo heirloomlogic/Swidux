@@ -108,7 +108,18 @@ public struct Lifetime: StoreKitPaywallRule, Equatable, Hashable, Sendable {
 /// purchases. Anchoring to `AppTransaction.shared` (`originalPurchaseDate`)
 /// uses an Apple-signed receipt timestamp that survives reinstalls and device
 /// migrations.
-public enum TrialAnchor: Sendable {
+public struct TrialAnchor: Sendable {
+    enum Storage: Sendable {
+        case appTransaction(fallbackStore: any SecureKeyValueStore)
+        case keyValueStore(any SecureKeyValueStore)
+    }
+
+    let storage: Storage
+
+    private init(_ storage: Storage) {
+        self.storage = storage
+    }
+
     /// Anchors the trial start to Apple-signed `AppTransaction.shared`
     /// (`originalPurchaseDate`), without ever triggering an unprompted
     /// `AppTransaction.refresh()` sign-in sheet.
@@ -118,7 +129,9 @@ public enum TrialAnchor: Sendable {
     /// Sandbox environment (TestFlight and App Store Review, where Apple
     /// hardcodes `originalPurchaseDate` to August 1, 2013), and retains the
     /// earliest observed non-sandbox start date across launches.
-    case appTransaction(fallbackStore: any SecureKeyValueStore)
+    public static func appTransaction(fallbackStore: any SecureKeyValueStore) -> TrialAnchor {
+        TrialAnchor(.appTransaction(fallbackStore: fallbackStore))
+    }
 
     /// Anchors the trial start to the first-launch timestamp recorded in the
     /// provided ``/Swidux/SecureKeyValueStore`` (``/Swidux/KeychainKeyValueStore``
@@ -127,7 +140,9 @@ public enum TrialAnchor: Sendable {
     /// Useful when introducing a trial to an app that already has existing
     /// free installs whose `AppTransaction.originalPurchaseDate` predates the
     /// paywall rollout.
-    case keyValueStore(any SecureKeyValueStore)
+    public static func keyValueStore(_ store: any SecureKeyValueStore) -> TrialAnchor {
+        TrialAnchor(.keyValueStore(store))
+    }
 }
 
 /// Configures an app-level full-access free trial window.
@@ -220,10 +235,11 @@ public struct Trial: StoreKitPaywallRule, Sendable {
 
 /// Grants `EntitlementSnapshot.hasPermanentLicense` to users whose
 /// Apple-signed `AppTransaction.originalAppVersion` is strictly earlier than
-/// `beforeAppVersion`.
+/// `originalAppVersionBefore`.
 ///
-/// > Note: On iOS, StoreKit's `AppTransaction.originalAppVersion` contains
-/// > `CFBundleVersion` (the build number, e.g. `"42"`). On macOS, it contains
+/// > Note: On iOS, tvOS, watchOS, and visionOS, StoreKit's
+/// > `AppTransaction.originalAppVersion` contains `CFBundleVersion` (the build
+/// > number, e.g. `"42"`). On macOS and Mac Catalyst, it contains
 /// > `CFBundleShortVersionString` (the marketing version, e.g. `"1.9"`). Pass
 /// > the matching cutoff for each platform.
 public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
@@ -247,10 +263,12 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     /// Creates a grandfathering rule with platform-specific version cutoffs.
     ///
     /// - Parameters:
-    ///   - iOSBuildBefore: Exclusive iOS build-number cutoff (`CFBundleVersion`).
-    ///   - macOSVersionBefore: Exclusive macOS marketing-version cutoff (`CFBundleShortVersionString`).
+    ///   - iOSBuildBefore: Exclusive iOS/tvOS/watchOS/visionOS build-number
+    ///     cutoff (`CFBundleVersion`).
+    ///   - macOSVersionBefore: Exclusive macOS and Mac Catalyst marketing-version
+    ///     cutoff (`CFBundleShortVersionString`).
     public init(iOSBuildBefore: String, macOSVersionBefore: String) {
-        #if os(macOS)
+        #if os(macOS) || targetEnvironment(macCatalyst)
         self.originalAppVersionBefore = macOSVersionBefore
         #else
         self.originalAppVersionBefore = iOSBuildBefore
@@ -510,7 +528,7 @@ public struct StoreKitPaywallConfiguration: Sendable {
     ///   - grandfather: Optional grandfathering cutoff rule.
     /// - Returns: A configured ``StoreKitPaywallConfiguration``.
     public static func subscriptions(
-        _ productIDs: some Sequence<String>,
+        productIDs: some Sequence<String>,
         lifetimeProductIDs: some Sequence<String> = [],
         trial: Trial? = nil,
         grandfather: Grandfather? = nil

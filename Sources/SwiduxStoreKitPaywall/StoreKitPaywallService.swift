@@ -42,7 +42,7 @@ public import UIKit
 /// SwiftUI paywall screen calls ``products()`` or `purchase(_:)`.
 public actor StoreKitPaywallService: PaywallService {
     /// Active StoreKit paywall configuration.
-    public let configuration: StoreKitPaywallConfiguration
+    public nonisolated let configuration: StoreKitPaywallConfiguration
 
     private let backend: any StoreKitBackend
     private let mockConfiguration: StoreKitMockBehavior?
@@ -56,6 +56,7 @@ public actor StoreKitPaywallService: PaywallService {
     private var trialExpiryTask: Task<Void, Never>?
     private var scheduledTrialExpiryDate: Date?
     private var lastBroadcast: EntitlementSnapshot?
+    private var latestCommittedSnapshot: EntitlementSnapshot?
     private var evaluationGeneration: UInt64 = 0
     private var committedGeneration: UInt64 = 0
     private var highestObservedClock: Date?
@@ -91,7 +92,7 @@ public actor StoreKitPaywallService: PaywallService {
     public init(
         subsystem: String = "Swidux",
         category: String = "StoreKitPaywall",
-        @StoreKitPaywallConfigurationBuilder configuration: @Sendable () -> [any StoreKitPaywallRule]
+        @StoreKitPaywallConfigurationBuilder configuration: sending () -> [any StoreKitPaywallRule]
     ) {
         self.init(
             configuration: StoreKitPaywallConfiguration(configuration),
@@ -183,6 +184,7 @@ public actor StoreKitPaywallService: PaywallService {
         let snapshot = await evaluateSnapshot()
         if generation >= committedGeneration {
             committedGeneration = generation
+            latestCommittedSnapshot = snapshot
             if lastBroadcast != nil, snapshot != lastBroadcast {
                 broadcast(snapshot)
             } else {
@@ -190,7 +192,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
             return snapshot
         }
-        return lastBroadcast ?? snapshot
+        return latestCommittedSnapshot ?? lastBroadcast ?? snapshot
     }
 
     /// Long-lived multicast stream that emits the current entitlement snapshot
@@ -226,6 +228,7 @@ public actor StoreKitPaywallService: PaywallService {
         let snapshot = await evaluateSnapshot()
         if generation >= committedGeneration {
             committedGeneration = generation
+            latestCommittedSnapshot = snapshot
             if lastBroadcast == nil || snapshot != lastBroadcast {
                 broadcast(snapshot)
             } else {
@@ -233,7 +236,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
             return snapshot
         }
-        return lastBroadcast ?? snapshot
+        return latestCommittedSnapshot ?? lastBroadcast ?? snapshot
     }
 
     // MARK: - Products & Purchases (Zero UI)
@@ -291,6 +294,12 @@ public actor StoreKitPaywallService: PaywallService {
     ///   product for it.
     public func product(for productID: String) async throws -> StoreKitProduct {
         if let mockConfiguration {
+            if !configuration.allProductIDs.isEmpty,
+                !configuration.allProductIDs.contains(productID),
+                !mockConfiguration.products.contains(where: { $0.id == productID })
+            {
+                throw StoreKitPaywallError.unconfiguredProduct(productID)
+            }
             guard let found = mockConfiguration.products.first(where: { $0.id == productID }) else {
                 throw StoreKitPaywallError.productNotFound(productID)
             }
@@ -342,6 +351,7 @@ public actor StoreKitPaywallService: PaywallService {
             else {
                 throw StoreKitPaywallError.unconfiguredProduct(productID)
             }
+            broadcast(mockConfiguration.snapshot)
             return .purchased(mockConfiguration.snapshot)
         }
         guard configuration.allProductIDs.contains(productID) else {
@@ -365,20 +375,20 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     #if canImport(UIKit) && !os(watchOS)
-    /// Initiates a StoreKit purchase confirmed in the specified `UIWindowScene`.
+    /// Initiates a StoreKit purchase confirmed in the specified `UIScene`.
     ///
     /// Required on visionOS and preferred in multi-window iOS/iPadOS/Mac Catalyst
     /// scenes so StoreKit anchors the payment sheet to `scene`.
     ///
     /// - Parameters:
     ///   - productID: A product identifier listed in ``configuration``.
-    ///   - scene: Window scene confirming the purchase sheet.
+    ///   - scene: Scene confirming the purchase sheet.
     /// - Returns: The purchase outcome (`.purchased`, `.pending`, or `.userCancelled`).
     /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
     ///   the purchase cannot be completed or verified.
     public func purchase(
         _ productID: String,
-        confirmIn scene: UIWindowScene
+        confirmIn scene: UIScene
     ) async throws -> StoreKitPurchaseResult {
         if let mockConfiguration {
             guard
@@ -387,6 +397,7 @@ public actor StoreKitPaywallService: PaywallService {
             else {
                 throw StoreKitPaywallError.unconfiguredProduct(productID)
             }
+            broadcast(mockConfiguration.snapshot)
             return .purchased(mockConfiguration.snapshot)
         }
         guard configuration.allProductIDs.contains(productID) else {
@@ -397,17 +408,17 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     /// Initiates a StoreKit purchase for a previously fetched ``StoreKitProduct``
-    /// confirmed in the specified `UIWindowScene`.
+    /// confirmed in the specified `UIScene`.
     ///
     /// - Parameters:
     ///   - product: The product to purchase.
-    ///   - scene: Window scene confirming the purchase sheet.
+    ///   - scene: Scene confirming the purchase sheet.
     /// - Returns: The purchase outcome.
     /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
     ///   the purchase cannot be completed or verified.
     public func purchase(
         _ product: StoreKitProduct,
-        confirmIn scene: UIWindowScene
+        confirmIn scene: UIScene
     ) async throws -> StoreKitPurchaseResult {
         try await purchase(product.id, confirmIn: scene)
     }
@@ -434,10 +445,11 @@ public actor StoreKitPaywallService: PaywallService {
             let snapshot = await evaluateSnapshot(including: transaction)
             if generation >= committedGeneration {
                 committedGeneration = generation
+                latestCommittedSnapshot = snapshot
                 broadcast(snapshot)
                 return .purchased(snapshot)
             }
-            return .purchased(lastBroadcast ?? snapshot)
+            return .purchased(latestCommittedSnapshot ?? lastBroadcast ?? snapshot)
         case .pending:
             return .pending
         case .userCancelled:
@@ -461,11 +473,15 @@ public actor StoreKitPaywallService: PaywallService {
         guard !Task.isCancelled, continuations[id] != nil else { return }
         if generation >= committedGeneration {
             committedGeneration = generation
+            latestCommittedSnapshot = snapshot
             lastBroadcast = snapshot
             continuation.yield(snapshot)
             scheduleTrialExpiryIfNeeded(for: snapshot)
         } else {
-            let current = lastBroadcast ?? snapshot
+            let current = latestCommittedSnapshot ?? lastBroadcast ?? snapshot
+            if lastBroadcast == nil {
+                lastBroadcast = current
+            }
             continuation.yield(current)
             scheduleTrialExpiryIfNeeded(for: current)
         }
@@ -512,6 +528,7 @@ public actor StoreKitPaywallService: PaywallService {
         let snapshot = await evaluateSnapshot()
         guard generation >= committedGeneration else { return }
         committedGeneration = generation
+        latestCommittedSnapshot = snapshot
         if snapshot != lastBroadcast {
             broadcast(snapshot)
         } else {
@@ -520,6 +537,7 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     private func broadcast(_ snapshot: EntitlementSnapshot) {
+        latestCommittedSnapshot = snapshot
         lastBroadcast = snapshot
         for continuation in continuations.values {
             continuation.yield(snapshot)
@@ -575,6 +593,7 @@ public actor StoreKitPaywallService: PaywallService {
         let snapshot = await evaluateSnapshot()
         guard generation >= committedGeneration else { return }
         committedGeneration = generation
+        latestCommittedSnapshot = snapshot
         if snapshot != lastBroadcast {
             broadcast(snapshot)
         } else {
@@ -604,6 +623,8 @@ public actor StoreKitPaywallService: PaywallService {
         var isPro = false
         var hasPermanentLicense = false
         var isInBillingGracePeriod = false
+        var hasPaidSubscription = false
+        var expiredSubscriptionGroupIDs: Set<String> = []
         var nativeSubTrial: (startedAt: Date, expiresAt: Date)?
 
         for record in records {
@@ -615,6 +636,11 @@ public actor StoreKitPaywallService: PaywallService {
             }
             guard record.revocationDate == nil, !record.isUpgraded else { continue }
             if let expiration = record.expirationDate, expiration <= currentTime {
+                if configuration.subscriptionProductIDs.contains(record.productID),
+                    let groupID = record.subscriptionGroupID
+                {
+                    expiredSubscriptionGroupIDs.insert(groupID)
+                }
                 continue
             }
 
@@ -630,14 +656,23 @@ public actor StoreKitPaywallService: PaywallService {
                     } else {
                         nativeSubTrial = (record.purchaseDate, expiresAt)
                     }
+                } else {
+                    hasPaidSubscription = true
                 }
             }
         }
 
-        if !isPro, !configuration.subscriptionProductIDs.isEmpty {
-            if await backend.isInBillingGracePeriod(for: configuration.subscriptionProductIDs) {
+        if !isPro,
+            !configuration.subscriptionProductIDs.isEmpty,
+            !expiredSubscriptionGroupIDs.isEmpty
+        {
+            if await backend.isInBillingGracePeriod(
+                for: configuration.subscriptionProductIDs,
+                groupIDs: expiredSubscriptionGroupIDs
+            ) {
                 isPro = true
                 isInBillingGracePeriod = true
+                hasPaidSubscription = true
             }
         }
 
@@ -655,7 +690,7 @@ public actor StoreKitPaywallService: PaywallService {
         let trial = await resolveTrialStatus(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
-            nativeSubTrial: nativeSubTrial,
+            nativeSubTrial: hasPaidSubscription ? nil : nativeSubTrial,
             now: currentTime
         )
 
@@ -707,7 +742,7 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         let anchorStore: any SecureKeyValueStore =
-            switch trialConfig.anchor {
+            switch trialConfig.anchor.storage {
             case .appTransaction(let fallbackStore):
                 fallbackStore
             case .keyValueStore(let store):
@@ -715,10 +750,16 @@ public actor StoreKitPaywallService: PaywallService {
             }
 
         var highWater = highestObservedClock
-        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
+        let lastSeenLookup = anchorStore.lookup(.storeKitTrialLastSeenDate)
+        switch lastSeenLookup {
         case .found(let persistedLastSeen):
             highWater = highWater.map { max($0, persistedLastSeen) } ?? persistedLastSeen
-        case .missing, .unreadable, .undecodable:
+        case .unreadable:
+            logger.warning(
+                "Unable to read trial last-seen date from SecureKeyValueStore; trial inactive until readable."
+            )
+            return .none
+        case .missing, .undecodable:
             break
         }
 
@@ -729,7 +770,7 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         highestObservedClock = highWater.map { max($0, currentTime) } ?? currentTime
-        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
+        switch lastSeenLookup {
         case .found(let persistedLastSeen):
             if currentTime > persistedLastSeen {
                 _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
@@ -752,7 +793,7 @@ public actor StoreKitPaywallService: PaywallService {
     static let sandboxPlaceholderPurchaseDate = Date(timeIntervalSince1970: 1_375_340_400)
 
     private func resolveTrialStartDate(using trial: Trial, now currentTime: Date) async -> Date? {
-        switch trial.anchor {
+        switch trial.anchor.storage {
         case .appTransaction(let fallbackStore):
             let appTx = await resolvedAppTransaction()
             // In Apple's Sandbox and Xcode testing environments,
@@ -859,7 +900,7 @@ private struct MockStoreKitBackend: StoreKitBackend {
 
     func appTransaction() async -> StoreKitAppTransactionInfo? { nil }
 
-    func isInBillingGracePeriod(for productIDs: Set<String>) async -> Bool {
+    func isInBillingGracePeriod(for productIDs: Set<String>, groupIDs: Set<String>) async -> Bool {
         behavior.snapshot.isInBillingGracePeriod
     }
 
@@ -874,7 +915,7 @@ private struct MockStoreKitBackend: StoreKitBackend {
     #if canImport(UIKit) && !os(watchOS)
     func purchase(
         productID: String,
-        confirmIn scene: UIWindowScene
+        confirmIn scene: UIScene
     ) async throws -> StoreKitBackendPurchaseOutcome {
         .userCancelled
     }
