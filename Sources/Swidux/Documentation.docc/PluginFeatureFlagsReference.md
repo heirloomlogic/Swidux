@@ -100,7 +100,7 @@ For each read, in priority:
 ## Persistence
 
 - **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
-- **Last-known config** persisted after every successful refresh in an envelope keyed to `service.cacheScope` (for `HTTPFeatureFlagsService`, a SHA-256 digest of the endpoint URL; `nil` for unscoped services such as `StaticFeatureFlagsService`), with `defaultConfig:` support during hydration before first network success.
+- **Last-known config** persisted after every successful refresh in a v3 envelope keyed to `service.cacheScope` (for `HTTPFeatureFlagsService`, a SHA-256 digest of the endpoint URL; `nil` for unscoped services such as `StaticFeatureFlagsService`), with one-way hydration fallback from legacy v2 (`endpointDigest`-matched) and v1 (unscoped) caches and optional `defaultConfig:` support before first network success.
 - **Local overrides** *not* persisted by default. Restart = clean state. Use typed convenience factories `.setLocalOverride(.newOnboarding, to: true)` and `.clearLocalOverride(.newOnboarding)` when dispatching overrides.
 - **Exposure deduplication** is session-scoped inside `FeatureFlagsPlugin` and *not* persisted. New session = fresh exposure events.
 
@@ -126,7 +126,7 @@ enum FlagManifest {
 }
 ```
 
-When a flag passes its expiry or duplicates a key, the governance test fails naming each issue, flag, and owner — so stale or duplicate flags can't survive quietly. Passing `knownConfig:` to `audit` also catches unmanifested remote keys. This has no effect on runtime evaluation.
+When a flag passes its expiry, duplicates a key, or leaves its `owner` or `purpose` empty/whitespace, the governance test fails naming each issue, flag, and owner — so stale, malformed, or duplicate flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also catches unmanifested remote keys. This has no effect on runtime evaluation.
 
 > The manifest is the single declaration site, so a typed flag key never added to it escapes governance. Closing that gap fully would need a macro; until then, convention plus code review covers it.
 
@@ -216,16 +216,23 @@ Third-party adapters (LaunchDarkly, GrowthBook, Statsig) conform to the same `Fe
 
 ### Diagnostics
 
-A failed refresh keeps the current config, so nothing on screen changes. The plugin logs it at error level to the `swidux` subsystem, `featureflags` category, with a summary of the error. When the service is `HTTPFeatureFlagsService`, the line also names its URL, without the query, fragment, or credentials; other services' failures are logged without one. A non-2xx response to `HTTPFeatureFlagsService` names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a refresh succeeds, so an outage is logged once per launch as long as the error stays the same, and a different error is logged again. A cancelled refresh isn't logged. `lastFetchError` records every failure either way.
+A failed refresh keeps the current config, so nothing on screen changes. The plugin logs it at error level to the `swidux` subsystem, `featureflags` category, with a summary of the error. When the service is `HTTPFeatureFlagsService`, the line also names its URL, without the query, fragment, or credentials; other services' failures are logged without one. A non-2xx response to `HTTPFeatureFlagsService` names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a refresh succeeds, so an outage is logged once per launch as long as the error stays the same, and a different error is logged again. A cancelled refresh isn't logged and dispatches `.refreshCancelled` (clearing `isFetching` without updating `lastFetchError`); any non-cancellation failure records `lastFetchError`.
 
 In debug builds, an `HTTPFeatureFlagsService` response that is 2xx and carries `X-Config-Source: default` logs at warning level, `remoteconfig` category. A config worker can send that header when nothing is stored under the requested key and it serves its fallback instead, which usually means the app ID in the URL is wrong. See <doc:HostingRemoteConfig>.
 
-## Typed flag keys
+## Typed flag keys and actions
 
 ```swift
+public protocol FlagScalar: Sendable, Hashable {
+    var flagValue: FlagValue { get }
+    init?(flagValue: FlagValue)
+}
+
 public struct BoolFlag: Sendable, Hashable
 public struct VariantFlag<Variant: RawRepresentable & Sendable> where Variant.RawValue == String
 public struct ValueFlag<Value: FlagScalar>: Sendable, Equatable, Hashable
+public struct FlagExposure: Sendable, Equatable, Hashable, CustomStringConvertible
+public enum FeatureFlagsAction: Sendable, Equatable, Hashable
 ```
 
 Read API on `FeatureFlagsState`:
@@ -236,8 +243,8 @@ state.variant(of: .checkoutLayout)
 state.value(of: .maxFreeUploads)
 ```
 
-Reads are pure synchronous functions. Observation is per *property* of the slice, not per flag: every read depends on `config` and `localOverrides` (and bucketed reads on the resolved identity), so a view that reads any flag re-renders whenever the config changes — even if the flag it reads is unchanged. A refresh that returns an identical config doesn't notify, because the assignment is equality-checked.
+Reads are pure synchronous functions. Observation is per *property* of the slice, not per flag: every read depends on `config` and `localOverrides` (and bucketed reads on the resolved identity), so a view that reads any flag re-renders whenever the config changes — even if the flag it reads is unchanged. A refresh that returns an identical config doesn't notify, because the assignment is equality-checked. `StaticFeatureFlagsService` conforms to `Equatable` and `Hashable`.
 
 ## Action semantics (selected)
 
-`refreshSucceeded(FeatureFlagsConfig, fetchedAt:)` is dispatched for every fetch that succeeds, including one that returns an unchanged config. A `.refresh` that is debounced by `RefreshPolicy.automatic`, or that arrives while a fetch is already in flight, does not fetch and dispatches nothing. Consume config transitions by observing `FeatureFlagsState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
+`refreshSucceeded(FeatureFlagsConfig, fetchedAt:)` rejects configs whose `version != 1` or that contain non-finite `Double` values, and is otherwise dispatched for every fetch that succeeds, including one that returns an unchanged config. Cancelling an in-flight refresh dispatches `.refreshCancelled`, clearing `isFetching` without altering `config` or `lastFetchError`. A `.refresh` that is debounced by `RefreshPolicy.automatic`, or that arrives while a fetch is already in flight, does not fetch and dispatches nothing. Consume config transitions by observing `FeatureFlagsState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.

@@ -133,7 +133,7 @@ public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
     public var isExpired: Bool
     public var startedAt: Date?
     public var expiresAt: Date?
-    public func timeRemaining(from now: Date) -> TimeInterval?
+    public func timeRemaining(from now: Date) -> Duration?
     public func daysRemaining(from now: Date) -> Int?
 }
 ```
@@ -141,10 +141,11 @@ public enum TrialStatus: Sendable, Equatable, Hashable, Codable {
 ### `PaywallAction`
 
 ```swift
-public enum PaywallAction: Sendable {
+public enum PaywallAction: Sendable, Equatable {
     case request(reason: String)
     case dismiss
     case observeCustomerInfo
+    case customerInfoStreamEnded
     case refreshCustomerInfo
     case customerInfoUpdated(EntitlementSnapshot)
     case refreshFailed(String)
@@ -153,6 +154,7 @@ public enum PaywallAction: Sendable {
     case presentCustomerCenter
     case dismissCustomerCenter
     case openManageSubscriptions
+    case reset
 }
 ```
 
@@ -163,8 +165,8 @@ The plugin emits `refreshCancelled(requestID:)` when a refresh or restore task i
 Provider-agnostic value the service emits to describe the user's current entitlement.
 
 ```swift
-public struct EntitlementSnapshot: Sendable, Equatable {
-    public enum Source: Sendable, Equatable {
+public struct EntitlementSnapshot: Sendable, Equatable, Hashable {
+    public enum Source: Sendable, Equatable, Hashable {
         case live
         case cache
         case cacheSeed
@@ -172,12 +174,14 @@ public struct EntitlementSnapshot: Sendable, Equatable {
 
     public let isPro: Bool
     public let hasPermanentLicense: Bool
+    public let isInBillingGracePeriod: Bool
     public let trial: TrialStatus
     public let source: Source
 
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
         source: Source = .live
     )
@@ -227,6 +231,8 @@ public actor SimulatedPaywallService: PaywallService {
     public init(
         isPro: Bool = false,
         hasPermanentLicense: Bool = false,
+        isInBillingGracePeriod: Bool = false,
+        trial: TrialStatus = .none,
         subsystem: String = "Swidux",
         category: String = "Paywall"
     )
@@ -254,7 +260,7 @@ public actor SimulatedPaywallService: PaywallService {
     public func setArtificialDelay(_ delay: Duration)
 }
 
-public enum SimulatedPaywallError: LocalizedError, Equatable {
+public enum SimulatedPaywallError: LocalizedError, Sendable, Equatable, Hashable {
     case restoreFailed
     case refreshFailed
 }
@@ -271,7 +277,7 @@ Configure it with a preset one-liner or the declarative `@resultBuilder` DSL:
 let service = StoreKitPaywallService(
     configuration: .lifetime(
         productID: "com.example.app.lifetime",
-        trial: .days(14).anchored(.appTransaction(fallbackStore: keychain))
+        trial: .days(14, anchor: .appTransaction(fallbackStore: keychain))
     )
 )
 
@@ -279,8 +285,8 @@ let service = StoreKitPaywallService(
 let service = StoreKitPaywallService {
     Subscription("com.example.pro.monthly", "com.example.pro.annual")
     Lifetime("com.example.pro.lifetime")
-    Trial.weeks(2).anchored(.appTransaction(fallbackStore: keychain))
-    Grandfather(beforeAppVersion: "2.0")
+    Trial.weeks(2, anchor: .appTransaction(fallbackStore: keychain))
+    Grandfather(originalAppVersionBefore: "2.0")
 }
 ```
 
@@ -381,6 +387,10 @@ Toggle `isCustomerCenterPresented`. No effects. Bind these to a separate sheet i
 ### `openManageSubscriptions`
 
 Returns an effect that opens `itms-apps://apps.apple.com/account/subscriptions` via the configured `openURL` handler. This deep-links into the Settings → Subscriptions page on iOS and the equivalent on macOS.
+
+### `reset`
+
+Resets `PaywallState` back to its free defaults, cancels any active `customerInfoStream()` observation (`ObserveCustomerInfoID`), and clears cached entitlements on the service (`clearCache()`). Use on sign-out or account switches.
 
 ## Implementing a `PaywallService`
 

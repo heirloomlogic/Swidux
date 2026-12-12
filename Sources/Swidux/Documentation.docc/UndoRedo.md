@@ -12,10 +12,10 @@ If you don't use ``UndoPlugin``, nothing changes. It's fully opt-in.
 
 ### 1. Create the plugin
 
-Pass declarative predicates to classify which actions are undoable and which coalesce:
+Pass declarative `@MainActor` predicates to classify which actions are undoable and which coalesce:
 
 ```swift
-let isUndoable: @Sendable (AppAction) -> Bool = { action in
+let isUndoable: @MainActor (AppAction) -> Bool = { action in
     switch action {
     case .items(.create), .items(.delete), .items(.rename): true
     case .selectItem, .toggleSidebar: false

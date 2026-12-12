@@ -104,7 +104,7 @@ public struct ParentalGateState: Sendable, Equatable {
 ### ParentalGateAction
 
 ```swift
-public enum ParentalGateAction: Sendable, Equatable {
+public enum ParentalGateAction: Sendable, Equatable, Hashable {
     case request(reason: String)
     case dismiss
     case regenerateChallenge

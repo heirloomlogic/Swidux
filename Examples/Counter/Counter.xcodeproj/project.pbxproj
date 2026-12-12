@@ -26,9 +26,22 @@
 		9C8EB9902F61A352007BA15C /* CounterTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CounterTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		9C8EB9AA2F61A350007BA15C /* Exceptions for "Counter" folder in "Counter" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				FeatureFlags/README.md,
+			);
+			target = 9C8EB9822F61A350007BA15C /* Counter */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		9C8EB9852F61A350007BA15C /* Counter */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				9C8EB9AA2F61A350007BA15C /* Exceptions for "Counter" folder in "Counter" target */,
+			);
 			path = Counter;
 			sourceTree = "<group>";
 		};
