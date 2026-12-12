@@ -1236,6 +1236,374 @@ struct StoreKitPaywallServiceTests {
         #expect(streamedAfterPurchase == initial)
         #endif
     }
+
+    @Test("Universal Purchase Grandfather checks AppTransaction.originalPlatform at runtime")
+    func universalPurchaseGrandfatheringSelectsOriginalPlatformCutoff() async throws {
+        let rule = Grandfather(iOSBuildBefore: "100", macOSVersionBefore: "2.0")
+        let config = StoreKitPaywallConfiguration.lifetime(
+            productID: "com.example.life",
+            grandfather: rule
+        )
+        let installDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Post-cutoff macOS buyer ("2.0") installing on iOS must NOT be compared
+        // against iOS build cutoff "100" (where "2.0" < "100" would wrongly match).
+        let macNewBuyer = StoreKitPaywallService(
+            configuration: config,
+            backend: FakeStoreKitBackend(
+                appTransaction: StoreKitAppTransactionInfo(
+                    originalPurchaseDate: installDate,
+                    originalAppVersion: "2.0",
+                    environment: .production,
+                    originalPlatform: .macOS
+                )
+            )
+        )
+        let macNewSnapshot = try await macNewBuyer.customerInfo()
+        #expect(macNewSnapshot.hasPermanentLicense == false)
+
+        // Legacy iOS buyer ("42") installing on macOS must compare against iOS cutoff "100".
+        let iosLegacyBuyer = StoreKitPaywallService(
+            configuration: config,
+            backend: FakeStoreKitBackend(
+                appTransaction: StoreKitAppTransactionInfo(
+                    originalPurchaseDate: installDate,
+                    originalAppVersion: "42",
+                    environment: .production,
+                    originalPlatform: .iOS
+                )
+            )
+        )
+        let iosLegacySnapshot = try await iosLegacyBuyer.customerInfo()
+        #expect(iosLegacySnapshot.hasPermanentLicense == true)
+
+        // Post-cutoff iOS buyer ("105") is not grandfathered.
+        let iosNewBuyer = StoreKitPaywallService(
+            configuration: config,
+            backend: FakeStoreKitBackend(
+                appTransaction: StoreKitAppTransactionInfo(
+                    originalPurchaseDate: installDate,
+                    originalAppVersion: "105",
+                    environment: .production,
+                    originalPlatform: .iOS
+                )
+            )
+        )
+        let iosNewSnapshot = try await iosNewBuyer.customerInfo()
+        #expect(iosNewSnapshot.hasPermanentLicense == false)
+    }
+
+    @Test("offline billing grace period error throws so ResilientPaywallService preserves its cache")
+    func offlineGracePeriodErrorPreservesResilientCache() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let kvStore = InMemoryKeyValueStore()
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60)
+                )
+            ],
+            gracePeriodGroupIDs: ["group.pro"]
+        )
+        let storeKit = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { now }
+        )
+        let resilient = ResilientPaywallService(
+            base: storeKit,
+            store: kvStore,
+            maxAttempts: 1,
+            now: { now }
+        )
+
+        // Online first: populates Keychain cache with grace-period Pro entitlement.
+        let online = try await resilient.customerInfo()
+        #expect(online.isPro == true)
+        #expect(online.isInBillingGracePeriod == true)
+
+        // Go offline: SubscriptionInfo.status fails.
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        await #expect(throws: URLError.self) {
+            _ = try await storeKit.customerInfo()
+        }
+
+        // ResilientPaywallService falls back to cache and does NOT overwrite it with free.
+        let offline = try await resilient.customerInfo()
+        #expect(offline.isPro == true)
+        #expect(offline.isInBillingGracePeriod == true)
+        #expect(offline.source == .cache)
+        #expect(kvStore.value(.lastKnownEntitlement)?.isPro == true)
+        #expect(kvStore.value(.lastKnownEntitlement)?.isInBillingGracePeriod == true)
+
+        var stream = resilient.customerInfoStream().makeAsyncIterator()
+        let seed = try #require(await stream.next())
+        #expect(seed.source == .cacheSeed)
+        #expect(seed.isPro == true)
+        #expect(seed.isInBillingGracePeriod == true)
+    }
+
+    @Test("subscriptionStatusUpdates broadcasts live transitions into and out of billing grace period")
+    func subscriptionStatusUpdatesBroadcastsGraceTransitions() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60)
+                )
+            ]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { now }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        let first = try #require(await iterator.next())
+        #expect(first.isPro == false)
+        #expect(first.isInBillingGracePeriod == false)
+
+        await backend.setGracePeriodGroupIDs(["group.pro"])
+        await backend.emitSubscriptionStatusUpdate()
+        let inGrace = try #require(await iterator.next())
+        #expect(inGrace.isPro == true)
+        #expect(inGrace.isInBillingGracePeriod == true)
+
+        await backend.setGracePeriodGroupIDs([])
+        await backend.emitSubscriptionStatusUpdate()
+        let expired = try #require(await iterator.next())
+        #expect(expired.isPro == false)
+        #expect(expired.isInBillingGracePeriod == false)
+    }
+
+    @Test("active intro trial in one group does not mask paid billing grace period in another group")
+    func multiGroupIntroTrialDoesNotMaskGracePeriod() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.trial_tier",
+                    subscriptionGroupID: "group.trial",
+                    purchaseDate: now,
+                    expirationDate: now.addingTimeInterval(7 * 86_400),
+                    isIntroductoryFreeTrial: true
+                ),
+                StoreKitTransactionRecord(
+                    id: 2,
+                    productID: "com.example.paid_tier",
+                    subscriptionGroupID: "group.paid",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60),
+                    isIntroductoryFreeTrial: false
+                ),
+            ],
+            gracePeriodGroupIDs: ["group.paid"]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.trial_tier", "com.example.paid_tier"]),
+            backend: backend,
+            now: { now }
+        )
+
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.isPro == true)
+        #expect(snapshot.isInBillingGracePeriod == true)
+        #expect(snapshot.isPaid == true)
+        #expect(snapshot.trial == .none)
+    }
+
+    @Test("mock with past-deadline active trial yields once without spinning expiry refreshes")
+    func mockActiveTrialStreamDoesNotSpin() async throws {
+        let pastStart = Date(timeIntervalSince1970: 1_000)
+        let pastEnd = Date(timeIntervalSince1970: 2_000)
+        let snapshot = EntitlementSnapshot(
+            isPro: false,
+            hasPermanentLicense: false,
+            trial: .active(startedAt: pastStart, expiresAt: pastEnd),
+            source: .live
+        )
+        let sleepCalls = Mutex(0)
+        let behavior = StoreKitMockBehavior(products: [], snapshot: snapshot)
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: FakeStoreKitBackend(),
+            mockBehavior: behavior,
+            sleep: { _ in
+                sleepCalls.withLock { $0 += 1 }
+            }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        let first = try #require(await iterator.next())
+        #expect(first == snapshot)
+
+        // Yield briefly and ensure the mock service did not schedule an expiry spin.
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(sleepCalls.withLock { $0 } == 0)
+
+        let publicMock = StoreKitPaywallService.mock(
+            trial: .active(startedAt: pastStart, expiresAt: pastEnd)
+        )
+        var publicIter = publicMock.customerInfoStream().makeAsyncIterator()
+        let publicFirst = try #require(await publicIter.next())
+        #expect(publicFirst == snapshot)
+    }
+
+    @Test("multicast customerInfoStream notifies existing subscribers on later registration and avoids duplicates")
+    func multicastStreamNotifiesAllSubscribersWithoutDuplicates() async throws {
+        let backend = FakeStoreKitBackend()
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend
+        )
+
+        var iter1 = service.customerInfoStream().makeAsyncIterator()
+        let first1 = try #require(await iter1.next())
+        #expect(first1.hasPermanentLicense == false)
+
+        // Entitlements flip before a second subscriber connects.
+        await backend.setEntitlements([
+            StoreKitTransactionRecord(
+                id: 88,
+                productID: "com.example.life",
+                purchaseDate: Date()
+            )
+        ])
+
+        var iter2 = service.customerInfoStream().makeAsyncIterator()
+        let first2 = try #require(await iter2.next())
+        let updated1 = try #require(await iter1.next())
+        #expect(first2.hasPermanentLicense == true)
+        #expect(updated1.hasPermanentLicense == true)
+
+        // Concurrent broadcast during a suspended third subscriber registration
+        // must deliver the snapshot to subscriber 3 once, not twice.
+        let gate = SleepGate()
+        let blockedRegistration = Mutex(false)
+        let gatedBackend = FakeStoreKitBackend(
+            entitlements: [],
+            onCurrentEntitlements: {
+                let shouldBlock = blockedRegistration.withLock { blocked -> Bool in
+                    guard !blocked else { return false }
+                    blocked = true
+                    return true
+                }
+                if shouldBlock {
+                    try? await gate.wait()
+                }
+            }
+        )
+        let gatedService = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: gatedBackend
+        )
+        let receivedSnapshots = Mutex<[EntitlementSnapshot]>([])
+        let (firstSignal, firstSignalCont) = AsyncStream<Void>.makeStream()
+        let streamTask = Task {
+            for await snapshot in gatedService.customerInfoStream() {
+                let count = receivedSnapshots.withLock { list -> Int in
+                    list.append(snapshot)
+                    return list.count
+                }
+                if count == 1 {
+                    firstSignalCont.yield(())
+                }
+            }
+        }
+        await gate.waitUntilSleeping()
+
+        let tx = StoreKitTransactionRecord(id: 99, productID: "com.example.life", purchaseDate: Date())
+        await gatedBackend.setEntitlements([tx])
+        let restored = try await gatedService.restorePurchases()
+        #expect(restored.hasPermanentLicense == true)
+
+        await gate.release()
+        var firstSigIter = firstSignal.makeAsyncIterator()
+        _ = await firstSigIter.next()
+        try? await Task.sleep(for: .milliseconds(30))
+        streamTask.cancel()
+        firstSignalCont.finish()
+
+        let snapshots = receivedSnapshots.withLock { $0 }
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.hasPermanentLicense == true)
+    }
+
+    @Test("concurrent customerInfo during lagging purchase preserves newly purchased entitlement")
+    func concurrentCustomerInfoDuringPurchasePreservesEntitlement() async throws {
+        #if !os(visionOS)
+        let gate = SleepGate()
+        let blockedFirstEval = Mutex(false)
+        let tx = StoreKitTransactionRecord(
+            id: 501,
+            productID: "com.example.life",
+            purchaseDate: Date()
+        )
+        let backend = FakeStoreKitBackend(
+            entitlements: [],
+            onCurrentEntitlements: {
+                let shouldBlock = blockedFirstEval.withLock { blocked -> Bool in
+                    guard !blocked else { return false }
+                    blocked = true
+                    return true
+                }
+                if shouldBlock {
+                    try? await gate.wait()
+                }
+            }
+        )
+        await backend.setNextPurchaseOutcome(.success(tx))
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend
+        )
+
+        let purchaseTask = Task { try await service.purchase("com.example.life") }
+        await gate.waitUntilSleeping()
+
+        // Concurrent read completes while purchase evaluation is suspended and
+        // while `backend.currentEntitlements()` still returns `[]`.
+        let concurrent = try await service.customerInfo()
+        #expect(concurrent.hasPermanentLicense == true)
+
+        await gate.release()
+        let result = try await purchaseTask.value
+        guard case .purchased(let purchased) = result else {
+            Issue.record("Expected .purchased, got \(result)")
+            return
+        }
+        #expect(purchased.hasPermanentLicense == true)
+        #endif
+    }
+
+    @Test("zero-duration trial evaluates as expired even under minor backward clock skew")
+    func zeroDurationTrialNeverActiveUnderSkew() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = InMemoryKeyValueStore()
+        _ = store.setValue(start, for: .storeKitTrialStartDate)
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(0, anchor: .keyValueStore(store))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { start.addingTimeInterval(-10) }
+        )
+
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.trial == .expired(endedAt: start))
+        #expect(snapshot.isGateSatisfied == false)
+    }
 }
 
 // MARK: - Test doubles
@@ -1246,9 +1614,11 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     private var catalog: [StoreKitProductMetadata]
     private var gracePeriodProductIDs: Set<String>
     private var gracePeriodGroupIDs: Set<String>
+    private var gracePeriodError: (any Error)?
     private var onCurrentEntitlements: (@Sendable () async -> Void)?
     private var nextPurchaseOutcome: StoreKitBackendPurchaseOutcome = .userCancelled
     private let updateContinuations = Mutex<[UUID: AsyncStream<StoreKitTransactionRecord>.Continuation]>([:])
+    private let statusContinuations = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
     private(set) var syncCount = 0
     private(set) var gracePeriodCheckCount = 0
     private(set) var lastGracePeriodGroupIDs: Set<String> = []
@@ -1282,10 +1652,25 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         nextPurchaseOutcome = outcome
     }
 
+    func setGracePeriodGroupIDs(_ groupIDs: Set<String>) {
+        gracePeriodGroupIDs = groupIDs
+    }
+
+    func setGracePeriodError(_ error: (any Error)?) {
+        gracePeriodError = error
+    }
+
     func emitTransactionUpdate(_ record: StoreKitTransactionRecord) {
         let targets = updateContinuations.withLock { Array($0.values) }
         for continuation in targets {
             continuation.yield(record)
+        }
+    }
+
+    func emitSubscriptionStatusUpdate() {
+        let targets = statusContinuations.withLock { Array($0.values) }
+        for continuation in targets {
+            continuation.yield(())
         }
     }
 
@@ -1304,16 +1689,30 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         }
     }
 
+    nonisolated func subscriptionStatusUpdates() -> AsyncStream<Void> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            self.statusContinuations.withLock { $0[id] = continuation }
+            continuation.onTermination = { [weak self] _ in
+                self?.statusContinuations.withLock { $0[id] = nil }
+            }
+        }
+    }
+
     func appTransaction() async -> StoreKitAppTransactionInfo? {
         appTx
     }
 
     func isInBillingGracePeriod(
         for productIDs: Set<String>,
-        groupIDs: Set<String>
-    ) async -> Bool {
+        groupIDs: Set<String>,
+        now _: Date
+    ) async throws -> Bool {
         gracePeriodCheckCount += 1
         lastGracePeriodGroupIDs = groupIDs
+        if let gracePeriodError {
+            throw gracePeriodError
+        }
         guard !groupIDs.isEmpty else { return false }
         if !gracePeriodGroupIDs.isEmpty {
             return !gracePeriodGroupIDs.isDisjoint(with: groupIDs)

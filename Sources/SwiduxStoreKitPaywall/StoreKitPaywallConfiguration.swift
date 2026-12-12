@@ -235,17 +235,29 @@ public struct Trial: StoreKitPaywallRule, Sendable {
 
 /// Grants `EntitlementSnapshot.hasPermanentLicense` to users whose
 /// Apple-signed `AppTransaction.originalAppVersion` is strictly earlier than
-/// `originalAppVersionBefore`.
+/// the configured cutoff.
 ///
 /// > Note: On iOS, tvOS, watchOS, and visionOS, StoreKit's
 /// > `AppTransaction.originalAppVersion` contains `CFBundleVersion` (the build
 /// > number, e.g. `"42"`). On macOS and Mac Catalyst, it contains
-/// > `CFBundleShortVersionString` (the marketing version, e.g. `"1.9"`). Pass
-/// > the matching cutoff for each platform.
+/// > `CFBundleShortVersionString` (the marketing version, e.g. `"1.9"`). For
+/// > Universal Purchase apps, prefer ``init(iOSBuildBefore:macOSVersionBefore:)``,
+/// > which checks `AppTransaction.originalPlatform` at runtime so a cross-platform
+/// > install is compared against the cutoff of the platform where the app was
+/// > originally purchased.
 public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
-    /// Exclusive version cutoff; users with an earlier `originalAppVersion`
-    /// receive a permanent license.
+    /// Exclusive version cutoff for the current platform; users with an earlier
+    /// `originalAppVersion` receive a permanent license.
     public let originalAppVersionBefore: String
+
+    /// Exclusive iOS/tvOS/visionOS build-number cutoff (`CFBundleVersion`) when
+    /// constructed via ``init(iOSBuildBefore:macOSVersionBefore:)``.
+    public let iOSBuildBefore: String?
+
+    /// Exclusive macOS and Mac Catalyst marketing-version cutoff
+    /// (`CFBundleShortVersionString`) when constructed via
+    /// ``init(iOSBuildBefore:macOSVersionBefore:)``.
+    public let macOSVersionBefore: String?
 
     /// Internal conformance witness for builder accumulation.
     public var ruleSeal: StoreKitPaywallRuleSeal {
@@ -258,9 +270,15 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
     ///   numerically by dot-separated components.
     public init(originalAppVersionBefore: String) {
         self.originalAppVersionBefore = originalAppVersionBefore
+        self.iOSBuildBefore = nil
+        self.macOSVersionBefore = nil
     }
 
     /// Creates a grandfathering rule with platform-specific version cutoffs.
+    ///
+    /// At evaluation time, the cutoff matching `AppTransaction.originalPlatform`
+    /// is selected so Universal Purchase apps compare each receipt against the
+    /// numbering scheme of the platform on which it was originally acquired.
     ///
     /// - Parameters:
     ///   - iOSBuildBefore: Exclusive iOS/tvOS/watchOS/visionOS build-number
@@ -273,6 +291,22 @@ public struct Grandfather: StoreKitPaywallRule, Equatable, Hashable, Sendable {
         #else
         self.originalAppVersionBefore = iOSBuildBefore
         #endif
+        self.iOSBuildBefore = iOSBuildBefore
+        self.macOSVersionBefore = macOSVersionBefore
+    }
+
+    func cutoff(for originalPlatform: StoreKitOriginalPlatform?) -> String {
+        if let iOSBuildBefore, let macOSVersionBefore {
+            switch originalPlatform {
+            case .macOS:
+                return macOSVersionBefore
+            case .iOS, .tvOS, .visionOS:
+                return iOSBuildBefore
+            case .unknown, nil:
+                return originalAppVersionBefore
+            }
+        }
+        return originalAppVersionBefore
     }
 }
 

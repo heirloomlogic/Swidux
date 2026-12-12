@@ -33,7 +33,7 @@ extension PaywallService {
 }
 
 /// Test/preview service that returns configurable entitlement snapshots.
-public struct MockPaywallService: PaywallService {
+public struct MockPaywallService: PaywallService, Equatable, Hashable {
     private let snapshot: EntitlementSnapshot
 
     /// Creates a mock service returning the given entitlement status.

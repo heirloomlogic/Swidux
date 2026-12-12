@@ -27,8 +27,8 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     public nonisolated static var observeEffectID: ObserveCustomerInfoID { ObserveCustomerInfoID() }
 
     private let stateKeyPath: WritableKeyPath<RootState, PaywallState>
-    private let toRootAction: @Sendable (PaywallAction) -> RootAction
-    private let extractAction: @Sendable (RootAction) -> PaywallAction?
+    private let toRootAction: @MainActor (PaywallAction) -> RootAction
+    private let extractAction: @MainActor (RootAction) -> PaywallAction?
     private let service: any PaywallService
     private let openURL: @Sendable (URL) async -> Void
     private let requests = PaywallRequestGeneration()
@@ -36,8 +36,8 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     /// Creates a paywall plugin wired into the host app.
     public init(
         state: WritableKeyPath<RootState, PaywallState>,
-        action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> PaywallAction?,
+        action toRootAction: @escaping @MainActor (PaywallAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> PaywallAction?,
         service: any PaywallService,
         openURL: (@Sendable (URL) async -> Void)? = nil
     ) {
@@ -71,7 +71,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
 
     /// Cancels internal in-flight bookkeeping when the store tears down.
     public func cancel() {
-        requests.reset()
+        requests.cancelInFlight()
     }
 
     /// Routes paywall actions and returns effects for async work.
@@ -177,12 +177,17 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
 
         case .reset:
             let wasObserving = requests.isObservingStream
+            let inFlight = requests.inFlightRequestIDs
             state = PaywallState()
             requests.reset()
             _ = service.clearCache()
-            if wasObserving {
-                return .cancel(id: ObserveCustomerInfoID())
+            var cancellations = inFlight.map {
+                Effect<PaywallAction>.cancel(id: PaywallRequestEffectID(id: $0))
             }
+            if wasObserving {
+                cancellations.append(.cancel(id: ObserveCustomerInfoID()))
+            }
+            return Effect.merge(cancellations)
         }
         return nil
     }
@@ -192,7 +197,10 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         _ operation: @escaping @Sendable () async throws -> EntitlementSnapshot
     ) -> Effect<PaywallAction> {
         let requests = self.requests
-        return Effect { send in
+        return Effect.cancellable(
+            id: PaywallRequestEffectID(id: generation),
+            onCancel: .refreshCancelled(requestID: generation)
+        ) { send in
             await withTaskCancellationHandler {
                 guard
                     await MainActor.run(body: {
@@ -242,6 +250,11 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     }
 }
 
+/// Effect cancellation identifier for an individual in-flight paywall request.
+private struct PaywallRequestEffectID: Hashable, Sendable {
+    let id: UUID
+}
+
 /// Effect cancellation identifier for ``PaywallPlugin``'s long-lived customer-info stream.
 public struct ObserveCustomerInfoID: Hashable, Sendable {
     /// Creates an observation cancellation identifier.
@@ -274,6 +287,9 @@ private final class PaywallRequestGeneration {
     /// The active customer-info stream, used to reject late yields or exit
     /// notifications from a cancelled/superseded stream after re-observing.
     private var activeStreamID: UUID?
+    /// Requests cleared by `Store.cancelEffects()` whose `onCancel` `.refreshCancelled`
+    /// action is about to arrive synchronously.
+    private var cancelledAwaitingReport: Set<UUID> = []
     private(set) var hasResolved = false
 
     private struct Restore {
@@ -289,6 +305,11 @@ private final class PaywallRequestGeneration {
 
     /// Whether a live customer-info observation stream is currently active.
     var isObservingStream: Bool { activeStreamID != nil }
+
+    /// Identifiers for all currently active read/restore requests.
+    var inFlightRequestIDs: [UUID] {
+        [currentRead].compactMap { $0 } + Array(restores.keys)
+    }
 
     func beginStream() -> UUID {
         let id = UUID()
@@ -311,10 +332,21 @@ private final class PaywallRequestGeneration {
         activeStreamID = nil
     }
 
+    /// Cancels in-flight request/stream tracking during `Store.cancelEffects()`
+    /// while preserving `hasResolved` so delayed cache seeds cannot overwrite an
+    /// already-resolved live entitlement.
+    func cancelInFlight() {
+        cancelledAwaitingReport = Set(inFlightRequestIDs)
+        currentRead = nil
+        restores.removeAll()
+        activeStreamID = nil
+    }
+
     func reset() {
         currentRead = nil
         restores.removeAll()
         activeStreamID = nil
+        cancelledAwaitingReport.removeAll()
         hasResolved = false
     }
 
@@ -344,9 +376,11 @@ private final class PaywallRequestGeneration {
     @discardableResult
     func end(_ id: UUID) -> Bool {
         if restores.removeValue(forKey: id) != nil { return true }
-        guard id == currentRead else { return false }
-        currentRead = nil
-        return true
+        if id == currentRead {
+            currentRead = nil
+            return true
+        }
+        return cancelledAwaitingReport.remove(id) != nil
     }
 
     func acceptResult() {
