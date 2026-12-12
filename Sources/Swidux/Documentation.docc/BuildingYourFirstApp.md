@@ -226,7 +226,7 @@ extension Store where State == AppState, Action == AppAction {
     static func configured(environment: AppEnvironment = .live()) -> AppStore {
         let reducer = AppReducer()
 
-        let isUndoable: @Sendable (AppAction) -> Bool = { action in
+        let isUndoable: @MainActor (AppAction) -> Bool = { action in
             switch action {
             case .counter(.add), .counter(.remove),
                  .counter(.increment), .counter(.decrement),

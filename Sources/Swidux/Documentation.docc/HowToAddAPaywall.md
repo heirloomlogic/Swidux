@@ -95,7 +95,7 @@ import SwiduxStoreKitPaywall
 let storeKit = StoreKitPaywallService(
     configuration: .lifetime(
         productID: "com.example.app.lifetime",
-        trial: .days(14).anchored(.appTransaction(fallbackStore: keychain))
+        trial: .days(14, anchor: .appTransaction(fallbackStore: keychain))
     )
 )
 
@@ -103,8 +103,8 @@ let storeKit = StoreKitPaywallService(
 let hybridStoreKit = StoreKitPaywallService {
     Subscription("com.example.pro.monthly", "com.example.pro.annual")
     Lifetime("com.example.pro.lifetime")
-    Trial.weeks(2).anchored(.appTransaction(fallbackStore: keychain))
-    Grandfather(beforeAppVersion: "2.0")
+    Trial.weeks(2, anchor: .appTransaction(fallbackStore: keychain))
+    Grandfather(originalAppVersionBefore: "2.0")
 }
 ```
 

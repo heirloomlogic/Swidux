@@ -35,7 +35,7 @@ For a struct named `MyState`, the macro emits:
 
 - **Must be a struct.** Applying `@Swidux` to a class or enum emits a diagnostic.
 - **Should declare `Equatable` and `Sendable`.** The protocol requires both. The example projects also mark the struct `nonisolated` so it can cross the `@MainActor` boundary inside ``Store``.
-- **Stored properties (`var` and typed `let`).** Computed properties (a getter, explicit or shorthand) and `static` properties are ignored. Typed `let` constants (with or without defaults) are mirrored read-only on the observer (`let`). An untyped binding (`let x = 1` or `var x = 1`) is diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro projects or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
+- **Stored properties (`var` and typed `let`).** Computed properties (a getter, explicit or shorthand) and `static` properties are ignored. Typed `let` constants (with or without defaults) emit `fileprivate(set) var` on the observer — remaining read-only from outside the file while allowing `apply(_:to:)` and undo restoration of undefaulted `let` constants to keep the observer synchronized. An untyped binding (`let x = 1` or `var x = 1`) is diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro projects or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
 - **Not generic, and not `private`/`fileprivate` when nested.** The generated peer can't name a generic struct's parameters, and a nested `private` type is narrower than anything the peer can be declared with. Both are diagnosed. For generic state, hand-write the ``SwiduxObservable`` conformance. A `private` or `fileprivate` struct at file scope is fine, which is the usual shape in a test or preview file: both mean "this file" there, and the observer and conformance are emitted `fileprivate`.
 - **Every stored property must be visible to the macro.** Each of these is a compile error rather than a property whose value silently resets on every dispatch: a stored property inside `#if` (declare it unconditionally and move the `#if` into its type or value), a tuple-pattern declaration (`var (a, b): (Int, Int)`), a combined declaration (`var a: Int, b: Int`), a missing type annotation, and a `lazy` property.
 
@@ -53,7 +53,7 @@ Static properties and computed properties are skipped. Properties with `willSet`
 
 ### Supported patterns & observer rules
 
-- **Typed `let` constants work with or without defaults.** They are mirrored read-only (`let`) on the generated observer.
+- **Typed `let` constants work with or without defaults.** They emit `fileprivate(set) var` on the generated observer (read-only externally) so `apply(_:to:)` and undo restoration keep them synchronized.
 - **`@Slice` structs work with inline defaults OR custom initializers.** Provide inline defaults or an accessible zero-argument `init()` (for example `init(zoom: Double = 1.0)`), and the parent observer constructs `@Slice` cleanly.
 - **Unqualified nested types work.** You can write `var phase: Phase = .idle` directly for an enum declared inside the state struct (`Phase?`, `[Phase]`, etc.); `@Swidux` qualifies nested types automatically in the generated peer observer.
 

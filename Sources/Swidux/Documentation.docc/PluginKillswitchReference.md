@@ -71,14 +71,15 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
 
 ### KillswitchAction
 
-The plugin's local action enum (`Sendable`, `Equatable`). Wrap these in your root action through the case you provide at registration.
+The plugin's local action enum (`Sendable`, `Equatable`, `Hashable`). Wrap these in your root action through the case you provide at registration.
 
 ```swift
-public enum KillswitchAction: Sendable, Equatable {
+public enum KillswitchAction: Sendable, Equatable, Hashable {
     case fetch
     case forceFetch
     case verdictReceived(KillswitchVerdict, fromNetwork: Bool)
     case fetchFailed(String)
+    case fetchCancelled
     case openUpdateURL
 }
 ```
@@ -158,7 +159,7 @@ public struct KillswitchConfig: Codable, Sendable, Equatable, Hashable {
 The result of evaluating a config against the running version.
 
 ```swift
-public enum KillswitchVerdict: Sendable, Equatable {
+public enum KillswitchVerdict: Sendable, Equatable, Hashable {
     case unknown
     case allowed
     case blocked(title: String?, message: String?, updateURL: URL?)
@@ -202,7 +203,7 @@ public struct SemanticVersion: Sendable, Hashable, Comparable, CustomStringConve
 }
 ```
 
-The strict string initializer accepts `"1.2.3"`, `"1.2.3-beta.1"`, and `"1.2.3-beta.1+build42"`. `init?(tolerant:)` additionally pads 1- and 2-component marketing strings (`"2"` -> `2.0.0`, `"2.1"` -> `2.1.0`) and truncates valid 4-component Apple build numbers (`"2.1.0.4"` -> `2.1.0`). Build metadata after `+` is parsed and discarded. Malformed input returns `nil`.
+`init(major:minor:patch:prerelease:)` enforces non-negative core and `.numeric` values as well as valid `.alphanumeric` prerelease identifiers (non-empty ASCII `[0-9A-Za-z-]` containing at least one non-digit). The strict string initializer accepts `"1.2.3"`, `"1.2.3-beta.1"`, and `"1.2.3-beta.1+build42"`. `init?(tolerant:)` additionally pads 1- and 2-component marketing strings (`"2"` -> `2.0.0`, `"2.1"` -> `2.1.0`) and truncates valid 4-component Apple build numbers (`"2.1.0.4"` -> `2.1.0`). Build metadata after `+` is parsed and discarded. Malformed input returns `nil`.
 
 Comparison follows the SemVer 2.0.0 precedence rules: numeric major/minor/patch first, then prerelease (a version with a prerelease tag has lower precedence than the same version without), then prerelease identifiers compared left-to-right with numeric identifiers ordering before alphanumeric.
 
@@ -229,9 +230,10 @@ Both initializers fail and return `nil` if the lower bound is not strictly less 
 | Action | Effect on state | Returned effect |
 |---|---|---|
 | `.fetch` | ignored while `isFetching`. If the window is fresh (`0 <= now() - lastFetchedAt < cacheLifetime`) and `loadCached()` returns a config, sets `verdict` from it and clears `lastFetchError` right there in the reducer, leaving `lastFetchedAt` alone; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | none for a fresh-window cache hit — the verdict is already applied, so no later action can land after, and overwrite, a newer network verdict. Otherwise behaves like `.forceFetch`. `lastFetchedAt` is session state, so every cold launch goes to the network |
-| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On thrown error, falls back to `service.loadCached()` if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
+| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On `CancellationError` (or effect cancellation), dispatches `.fetchCancelled` without logging or cache fallback. On any other error, falls back to `service.loadCached()` if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
 | `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `lastFetchError`; sets `lastFetchedAt = now()` and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window | none |
 | `.fetchFailed(message)` | sets `lastFetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetchedAt`) | none |
+| `.fetchCancelled` | clears `isFetching` without changing `verdict`, `lastFetchedAt`, or `lastFetchError` | none |
 | `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` whose scheme is `https`, `itms-apps`, or `macappstore`, calls the plugin's `openURL` closure; otherwise no effect |
 
 The plugin only handles its own actions. Any action that `extractAction` returns `nil` for is ignored — the plugin's `reduce(...)` returns `nil` immediately.
@@ -258,7 +260,7 @@ Config-side versions parse strictly: `"2.0"`, `"v2.0.0"`, and `" 2.0.0"` (stray 
 
 The killswitch fails open, so a broken config channel leaves the app usable and shows nothing on screen. These log lines, all under the `swidux` subsystem, are where it shows up instead. None of them changes the verdict.
 
-- **A failed network fetch** logs at error level, `killswitch` category, with a summary of the error. With `KillswitchService.live` the line also names the endpoint, without its query, fragment, or credentials. A non-2xx response names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a fetch succeeds, so a device that stays offline logs the outage once per launch, as long as the error stays the same. A different error, or the same one after a successful fetch, is logged again. A cancelled fetch isn't logged. `lastFetchError` records every failure either way.
+- **A failed network fetch** logs at error level, `killswitch` category, with a summary of the error. With `KillswitchService.live` the line also names the endpoint, without its query, fragment, or credentials. A non-2xx response names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a fetch succeeds, so a device that stays offline logs the outage once per launch, as long as the error stays the same. A different error, or the same one after a successful fetch, is logged again. A cancelled fetch dispatches `.fetchCancelled` cleanly: it clears `isFetching` without logging, without cache fallback, and without changing `lastFetchError`.
 - **A version rule that fails strict parsing** logs at error level on every evaluation. See <doc:PluginKillswitchReference#Verdict-evaluation-rules>.
 - **In debug builds, a top-level key `KillswitchConfig` doesn't declare** logs at warning level, `killswitch` category, on each fetch through `live`. A misspelled `minimumSupportedVerison` decodes as a config with no minimum, and this line is how you find it. Release builds don't log it, because a field added for newer builds is unknown to older ones by design.
 - **In debug builds, a 2xx response carrying `X-Config-Source: default`** logs at warning level, `remoteconfig` category. A config worker can send that header when nothing is stored under the requested key and it serves its fallback instead, which usually means the app ID in the URL is wrong. See <doc:HostingRemoteConfig>.

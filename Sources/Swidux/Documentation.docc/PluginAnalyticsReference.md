@@ -88,7 +88,7 @@ public struct AnalyticsState: Sendable, Equatable {
 ### `AnalyticsAction`
 
 ```swift
-public enum AnalyticsAction: Sendable, Equatable {
+public enum AnalyticsAction: Sendable, Equatable, Hashable {
     case track(AnalyticsEvent)
     case screenView(String, properties: [String: AnalyticsValue])
     case identify(userID: String, properties: [String: AnalyticsValue])
@@ -226,7 +226,7 @@ Dispatch never waits for the service, but the plugin **serializes** its calls: `
 No-op conformer for previews and development (also available as `.noOp` on `AnalyticsService`).
 
 ```swift
-public struct NoOpAnalyticsService: AnalyticsService {
+public struct NoOpAnalyticsService: AnalyticsService, Equatable, Hashable {
     public init()
     // All methods are no-ops.
 }
@@ -240,7 +240,7 @@ Records every call for tests and previews. `calls` keeps them all in arrival ord
 public actor RecordingAnalyticsService: AnalyticsService {
     public init()
 
-    public enum Call: Sendable, Equatable {
+    public enum Call: Sendable, Equatable, Hashable {
         case track(AnalyticsEvent)
         case identify(userID: String, properties: [String: AnalyticsValue])
         case alias(newID: String, previousID: String?)
@@ -263,11 +263,11 @@ public actor RecordingAnalyticsService: AnalyticsService {
     public func setOptedOut(_ optedOut: Bool) async
     public func clear()
 
-    public struct IdentifyCall: Sendable, Equatable {
+    public struct IdentifyCall: Sendable, Equatable, Hashable {
         public init(userID: String, properties: [String: AnalyticsValue] = [:])
     }
 
-    public struct AliasCall: Sendable, Equatable {
+    public struct AliasCall: Sendable, Equatable, Hashable {
         public init(newID: String, previousID: String? = nil)
     }
 }
@@ -275,7 +275,7 @@ public actor RecordingAnalyticsService: AnalyticsService {
 
 ### `ConsoleAnalyticsService`
 
-Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a recursive pretty-printer for `AnalyticsValue` that escapes control characters (newline, carriage return, tab, ASCII control codes) and caps long values at 512 characters to prevent log-injection forging, and logs a warning for non-finite `Double` values. The recommended default before a vendor is chosen.
+Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a recursive pretty-printer for `AnalyticsValue` that escapes control characters (newline, carriage return, tab, C0/C1 control codes, `U+2028`/`U+2029`) and caps long values at 512 characters (preserving exact 512-character values without truncation) to prevent log-injection forging, and logs a warning for non-finite `Double` values. The recommended default before a vendor is chosen.
 
 ```swift
 public struct ConsoleAnalyticsService: AnalyticsService {
@@ -303,7 +303,7 @@ Empty or whitespace-only `userID` values are ignored cleanly without mutating st
 
 ### `alias(newID:, previousID:)`
 
-No state mutation. Queues `service.alias`. Skipped when opted out. Call once when an anonymous user signs up to link the anonymous distinct ID to the new user ID.
+Empty or whitespace-only `newID` values are ignored cleanly without queueing `service.alias`. For valid non-blank IDs, does not mutate state and queues `service.alias`. Skipped when opted out. Call once when an anonymous user signs up to link the anonymous distinct ID to the new user ID.
 
 ### `reset`
 
@@ -312,7 +312,7 @@ Sets `lastIdentifiedUserID = nil` and queues `service.reset()`. Runs even when o
 ### `setOptedOut(Bool)`
 
 - `setOptedOut(true)` — Sets `isOptedOut = true`, clears `lastIdentifiedUserID`, discards every `track`, `screen_view`, `identify` and `alias` call still in the queue, runs `onConsentChange(true)` when a hook is configured, and queues `service.reset()` behind it to clear server-side identity.
-- `setOptedOut(false)` — Clears the flag and queues `onConsentChange(false)` when a hook is configured. Auto-identify on the next dispatch will re-establish identity.
+- `setOptedOut(false)` — Clears the flag, queues `onConsentChange(false)` when a hook is configured, and runs auto-identify immediately (behind the opt-in hook in queue order) if an `AnalyticsIdentity` derives a non-empty user ID.
 
 ## Queueing
 
@@ -358,7 +358,7 @@ When configured with an `AnalyticsIdentity`, the plugin re-evaluates both the `u
 
 `userProperties` is re-evaluated every non-analytics dispatch; dictionary equality decides whether to re-fire `identify`. This sends derived people-properties (subscription tier, paywall entitlements, feature flags) without any explicit `.identify` plumbing. Each call carries the current dictionary; a key you stop returning is omitted, not deleted, so it keeps its last value on the profile unless you return `.null` for it.
 
-When opted out, auto-identify is paused: neither `lastIdentifiedUserID` nor `lastIdentifiedProperties` is updated. Opting back in re-establishes identity correctly on the next dispatch.
+When opted out, auto-identify is paused: neither `lastIdentifiedUserID` nor `lastIdentifiedProperties` is updated. Opting back in immediately re-establishes derived identity behind the consent hook.
 
 ### Explicit identify and auto-identify
 
@@ -368,13 +368,13 @@ An explicit `.identify(userID:)` that names a different user than the `Analytics
 - The derived ID then catches up to `"u1"`: no second `identify`, unless the derived `userProperties` differ from what the explicit call sent — then `identify` fires once with the derived properties.
 - From then on the derived ID drives identity as usual: `"u1" → "u2"` fires `identify`, `"u1" → nil` fires `reset`.
 - The derived ID moving to any value other than the one it held at the explicit call ends the override the same way, including a move to `nil` (sign-out), which fires `reset`.
-- `.reset` and `.setOptedOut(true)` end the override. After opting back in, the derived identity is re-identified on the next dispatch.
+- `.reset` and `.setOptedOut(true)` end the override. After opting back in, the derived identity is re-identified immediately.
 
 An explicit `.identify` naming the same user the identity derives is recorded like an auto-identify, so it suppresses a duplicate call and nothing else.
 
 ## Flushing
 
-`AnalyticsPlugin.flush()` uses a sequence barrier so it waits only until every service call and consent hook queued *when `flush()` was called* has finished (newer events arriving later cannot starve it), then calls `service.flush()`. Both `flush()` and `flush(timeout:)` tolerate cancellation and extreme timeouts cleanly (`flush(timeout:)` clamps to 1 year), and `AnalyticsPlugin.cancel()` aborts running worker/consent/flush tasks, clears pending queued calls, and unblocks any callers awaiting `flush`. On shutdown paths use `flush(timeout:)`, which gives up once the deadline passes (queued work keeps running; the caller just stops waiting). `Store` has no typed accessor for a registered plugin, so keep a reference to the one you registered — see <doc:HowToAddAnalytics> Step 6:
+`AnalyticsPlugin.flush()` uses a sequence barrier so it waits only until every service call and consent hook queued *when `flush()` was called* has finished (newer events arriving later cannot starve it), then calls `service.flush()`. Both `flush()` and `flush(timeout:)` tolerate cancellation and extreme timeouts cleanly (`flush(timeout:)` clamps to 1 year, returns `@discardableResult Bool` indicating whether draining and `service.flush()` finished before `timeout` without cancellation), and `AnalyticsPlugin.cancel()` aborts running worker/consent/flush tasks, clears pending queued calls, and unblocks any callers awaiting `flush`. On shutdown paths use `flush(timeout:)`, which gives up once the deadline passes (queued work keeps running; the caller just stops waiting). `Store` has no typed accessor for a registered plugin, so keep a reference to the one you registered — see <doc:HowToAddAnalytics> Step 6:
 
 ```swift
 .onChange(of: scenePhase) { _, phase in

@@ -61,17 +61,29 @@ jobs:
       - name: Test (Release)
         run: swift test -c release
 
-  # The package is macOS + iOS; swift test above only exercises macOS. This
-  # job is build-only: every Xcode 26.x on the runner image mislinks the
-  # host-built macro object into iOS *test* bundles ("building for
-  # 'iOS-simulator', but linking in object file (SwiduxMacros.o) built for
-  # 'macOS'"), so `xcodebuild test` cannot work until a fixed Xcode ships.
-  # Building the library products still catches iOS-only compile breaks;
-  # functional coverage runs on macOS.
-  build-ios:
+  # The package targets all 6 Apple platforms; swift test above exercises macOS.
+  # This matrix builds the library products across the remaining 5 destinations
+  # (every Xcode 26.x on the runner image mislinks the host-built macro object
+  # into Simulator *test* bundles, so `xcodebuild test` stays on macOS).
+  build-platforms:
+    name: Build (${{ matrix.name }})
     runs-on: macos-26
-    # Observed 1m32s-1m39s.
-    timeout-minutes: 6
+    # Observed ~2m-3m per destination.
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iOS Simulator
+            destination: generic/platform=iOS Simulator
+          - name: Mac Catalyst
+            destination: platform=macOS,variant=Mac Catalyst
+          - name: tvOS Simulator
+            destination: generic/platform=tvOS Simulator
+          - name: watchOS Simulator
+            destination: generic/platform=watchOS Simulator
+          - name: visionOS Simulator
+            destination: generic/platform=visionOS Simulator
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,10 +93,10 @@ jobs:
 
       # -skipMacroValidation: SwiduxMacros is a compiler plugin and xcodebuild
       # otherwise blocks on the interactive fingerprint-trust prompt.
-      - name: Build (iOS Simulator)
+      - name: Build (${{ matrix.name }})
         run: |
           xcodebuild build -scheme Swidux-Package \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination '${{ matrix.destination }}' \
             -skipMacroValidation -skipPackagePluginValidation
 
   # Build-only on macOS and iOS Simulator: `build-for-testing` compiles both

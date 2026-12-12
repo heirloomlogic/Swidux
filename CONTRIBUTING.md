@@ -56,7 +56,7 @@ swift package plugin --allow-writing-to-package-directory format-source-code
 
 ## Full verification checklist
 
-Before merging changes to Swidux itself, verify all six checks pass locally:
+Before merging changes to Swidux itself, verify all six checks pass locally (and confirm the full 5-destination `xcodebuild` matrix used in CI when touching platform UI or build settings):
 
 ```sh
 swift test

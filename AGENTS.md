@@ -118,7 +118,7 @@ Built-in test/preview doubles across targets:
 - **`@Swidux` rules**: typed `let` constants, unqualified nested types, and custom-`init` `@Slice` structs are supported. `@Swidux` still rejects inferred types (`var x = 1`), combined `var a, b: Int`, tuple `var (a, b): ...`, `lazy`, and stored properties inside `#if`.
 - **Undo & `Store` wiring**: pass `UndoPlugin` via `Store(..., undo: undo, plugins: [...])`; return `static var restoresOnUndo: Bool { false }` on session/network/plugin slices that must not revert on Undo.
 - **Parental gate policy**: `ParentalGatePlugin` defaults to `passPolicy: .everyRequest` (Kids Category compliant); opt into `.perSession` only when appropriate and clear with `.clearPassedReasons`.
-- **Never call `store.send` inside a reducer or plugin hook**: return an `Effect` (or use `store.mutate(awaiting:merging:)` when bridging external `async` work).
+- **Never call `store.send` inside a reducer or plugin hook**: return an `Effect`.
 - **Never block inside `Effect` closures**: effects run on `@concurrent` cooperative threads; never call `waitUntilExit()`, `DispatchSemaphore.wait()`, or blocking I/O there.
 - **Security storage rule**: `ResilientPaywallService` and `StoreKitPaywallService` trial fallback/anchors enforce `SecureKeyValueStore` at compile time (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests — never `UserDefaults`); also use `KeychainKeyValueStore` for `KeyValueStore.deviceIdentity()` in shipping apps so device identity survives reinstall.
 - **Import discipline**: `@_exported` only brings `Swidux` core (and `Observation`); views touching plugin slices must `import SwiduxPaywall`, `import SwiduxFeatureFlags`, etc.
@@ -126,7 +126,7 @@ Built-in test/preview doubles across targets:
 
 ## Topic Links & Repository Verification
 
-- App setup and SwiftUI: [tutorial](Sources/Swidux/Documentation.docc/BuildingYourFirstApp.md), [getting started](Sources/Swidux/Documentation.docc/GettingStarted.md), [runnable example](Examples/Counter)
+- App setup and SwiftUI: [tutorial](Sources/Swidux/Documentation.docc/BuildingYourFirstApp.md), [getting started](Sources/Swidux/Documentation.docc/GettingStarted.md), [migration guide](Sources/Swidux/Documentation.docc/MigratingToSwidux3.md), [runnable example](Examples/Counter)
 - State, reducers, and macros: [architecture](Sources/Swidux/Documentation.docc/ArchitectureGuide.md), [macros](Sources/Swidux/Documentation.docc/MacrosReference.md), [plugins](Sources/Swidux/Documentation.docc/PluginArchitecture.md), [design](Sources/Swidux/Documentation.docc/DesignPrinciples.md)
 - Storage, effects, security: [persistence](Sources/Swidux/Documentation.docc/HowToAddPersistence.md), [preferences](Sources/Swidux/Documentation.docc/KeyValueStoreGuide.md), [cancellation](Sources/Swidux/Documentation.docc/HowToCancelEffects.md), [remote config](Sources/Swidux/Documentation.docc/HostingRemoteConfig.md), [security](Sources/Swidux/Documentation.docc/SecurityPosture.md)
 - Index & errors: [documentation index](Sources/Swidux/Documentation.docc/Documentation.md), [troubleshooting](Sources/Swidux/Documentation.docc/Troubleshooting.md), [contributing](CONTRIBUTING.md)

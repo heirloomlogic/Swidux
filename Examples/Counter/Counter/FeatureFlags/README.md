@@ -30,4 +30,4 @@ to fetch the local JSON; the three sections render the boolean, variant, and val
 
 Edit `feature-flags.json` to change rollout percentages, variant weights, or value
 defaults — the demo re-reads on every `.refresh` dispatch. Typed key declarations
-live at the bottom of `FeatureFlagsDemo.swift` for easy extension.
+live near the top of `FeatureFlagsDemo.swift` for easy extension.

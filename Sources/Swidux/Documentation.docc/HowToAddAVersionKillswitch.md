@@ -129,7 +129,7 @@ struct RootView: View {
 
 `KillswitchState.hydrated(from:)` and `.fetch`/`.forceFetch` both evaluate any cached config synchronously before waiting on the network, so a build that the device already knows is blocked never flashes usable UI while the request is in flight.
 
-If the network call fails and a cached config was not already previewed on launch, the plugin dispatches `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)`. Your UI keeps a usable verdict and can still surface the error.
+If the network call fails (excluding cancellation, which dispatches `.fetchCancelled` to clear `isFetching` without changing `verdict` or `lastFetchError`) and a cached config was not already previewed on launch, the plugin dispatches `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)`. Your UI keeps a usable verdict and can still surface the error.
 
 Only one network fetch runs at a time. A `.fetch` or `.forceFetch` dispatched while one is in flight (`isFetching`) is dropped, so dispatching both at launch — `.fetch` from `.task` and `.forceFetch` on foreground — costs one request, and a slow response can never land after, and overwrite, a newer one.
 

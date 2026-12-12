@@ -136,7 +136,7 @@ The mapper is where you decide which actions become tracked events and what prop
 ```swift
 import SwiduxAnalytics
 
-let mapper = AnalyticsMapper<AppState, AppAction> { state, action in
+let mapper = AnalyticsMapper<AppState, AppAction>.onTransition { oldState, newState, action in
     switch action {
     case .counter(.increment(let n)):
         return [AnalyticsEvent("counter_added", ["amount": .int(n)])]
@@ -144,7 +144,7 @@ let mapper = AnalyticsMapper<AppState, AppAction> { state, action in
     case .paywall(.request(let reason)):
         return [AnalyticsEvent("paywall_requested", ["reason": .string(reason)])]
 
-    case .paywall(.customerInfoUpdated(let snapshot)) where snapshot.isPro:
+    case .paywall where !oldState.paywall.isPro && newState.paywall.isPro:
         return [AnalyticsEvent("subscription_started")]
 
     default:
@@ -153,7 +153,7 @@ let mapper = AnalyticsMapper<AppState, AppAction> { state, action in
 }
 ```
 
-A single action can produce zero, one, or several events. For state-boundary events, use `AnalyticsMapper.onTransition { oldState, newState, action in ... }` to inspect both pre-reduce and post-reduce state.
+A single action can produce zero, one, or several events. Using `AnalyticsMapper.onTransition` for entitlement transitions ensures `subscription_started` fires only when `isPro` transitions from `false` to `true`, rather than on every periodic `.customerInfoUpdated` refresh; for simpler actions you can omit `oldState` with `AnalyticsMapper { state, action in ... }`.
 
 ## Step 5: Configure auto-identify
 
@@ -250,7 +250,7 @@ Toggle("Share usage analytics", isOn: Binding(
 ))
 ```
 
-When `setOptedOut(true)` fires, the plugin discards any queued `track`, `screenView`, `identify` and `alias` calls, clears `lastIdentifiedUserID`, and calls `service.reset()` to clear server-side identity. While opted out, all tracking is dropped and auto-identify is paused. Opting back in re-identifies the user automatically on the next dispatch.
+When `setOptedOut(true)` fires, the plugin discards any queued `track`, `screenView`, `identify` and `alias` calls, clears `lastIdentifiedUserID`, and calls `service.reset()` to clear server-side identity. While opted out, all tracking is dropped and auto-identify is paused. Opting back in immediately re-identifies the user behind the opt-in consent hook when an identity source is configured.
 
 ### Synchronize the SDK's consent switch
 

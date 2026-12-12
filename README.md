@@ -158,7 +158,7 @@ Manage paywall presentation, entitlement observation, free-trial state (`TrialSt
 ```swift
 let storeKit = StoreKitPaywallService {
     Lifetime("com.example.app.lifetime")
-    Trial.days(14).anchored(.appTransaction(fallbackStore: keychain))
+    Trial.days(14, anchor: .appTransaction(fallbackStore: keychain))
 }
 let paywall = PaywallPlugin(
     state: \.paywall,
@@ -242,6 +242,7 @@ The macros emit an `AppStateObserver` class and a `SwiduxObservable` extension. 
 Full DocC reference at https://heirloomlogic.github.io/Swidux/documentation/swidux/. Starting points by intent:
 
 - **I want to learn** — [Build Your First Swidux App](https://heirloomlogic.github.io/Swidux/documentation/swidux/buildingyourfirstapp)
+- **I am upgrading from 2.x** — [Migrating to Swidux 3](Sources/Swidux/Documentation.docc/MigratingToSwidux3.md)
 - **I want to add a paywall / killswitch / parental gate / analytics / feature flags / persistence** — the per-plugin how-tos linked above and [Add Persistence](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddpersistence)
 - **I want the API** — [Macros Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/macrosreference), [StoreKit Paywall Reference](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginstorekitpaywallreference), [KeyValueStore Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/keyvaluestoreguide), [Undo / Redo](https://heirloomlogic.github.io/Swidux/documentation/swidux/undoredo)
 - **I want to understand the design** — [Architecture Guide](https://heirloomlogic.github.io/Swidux/documentation/swidux/architectureguide), [Plugin Architecture](https://heirloomlogic.github.io/Swidux/documentation/swidux/pluginarchitecture), [Design Principles](https://heirloomlogic.github.io/Swidux/documentation/swidux/designprinciples)

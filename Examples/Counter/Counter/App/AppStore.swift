@@ -9,14 +9,14 @@ extension Store where State == AppState, Action == AppAction {
         let reducer = AppReducer()
         let subsystem = Bundle.main.bundleIdentifier ?? "counter"
 
-        // Logs every dispatched action. Wired first so the log line precedes
-        // undo snapshots for a given action.
+        // Logs every dispatched action in `didReduce` after reductions commit.
+        // Undo snapshots are captured first via `Store(undo:)`.
         let loggingPlugin = LoggingPlugin<AppState, AppAction>(
             subsystem: subsystem,
             category: "dispatch"
         )
 
-        let isUndoable: @Sendable (AppAction) -> Bool = { action in
+        let isUndoable: @MainActor (AppAction) -> Bool = { action in
             switch action {
             case .counter(.add), .counter(.remove),
                 .counter(.increment), .counter(.decrement),

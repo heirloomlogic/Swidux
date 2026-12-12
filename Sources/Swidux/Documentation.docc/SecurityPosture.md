@@ -16,7 +16,7 @@ The short version: **Swidux's remote-control and gating features are product con
 
 - An unparseable local version string returns `.allowed` and logs an error — the killswitch is silently inert for that install.
 - No matching rule in the config falls through to `.allowed`.
-- A fetch failure with no cache dispatches only `.fetchFailed`, which sets `state.fetchError` and leaves `state.verdict` untouched. `verdict` defaults to `.unknown`, and `.unknown` is not blocked.
+- A fetch failure with no cache dispatches only `.fetchFailed`, which sets `state.lastFetchError` and leaves `state.verdict` untouched. `verdict` defaults to `.unknown`, and `.unknown` is not blocked.
 
 So a device kept offline never blocks, and a device that has never once fetched a config never blocks.
 
@@ -38,7 +38,7 @@ Reaching the attempt limit starts a cooldown that refuses all answers until its 
 
 ## 3. The paywall gate is client state
 
-`PaywallState.isGateSatisfied` is `isPro || hasPermanentLicense || trial.isActive`. Those properties are plain public `var`s on a struct that lives in app state, settable by any code that holds it. The gate reflects what the entitlement provider last said; it does not prove it.
+`PaywallState.isGateSatisfied` is `isPro || hasPermanentLicense || trial.isActive` (`isPaid || trial.isActive`). Those stored properties are `public internal(set) var` on a struct that lives in app state, preventing accidental direct writes outside `SwiduxPaywall`, though client process memory or storage remains inspectable on a device the user controls. The gate reflects what the entitlement provider last said; it does not prove it.
 
 In `SwiduxStoreKitPaywall`, app-level free trials can anchor on Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when `AppTransaction.environment == .production` (and grandfathering likewise applies only to verified `.production` transactions), without calling `AppTransaction.refresh()` automatically, backed by a required `SecureKeyValueStore` fallback (`KeychainKeyValueStore`). Alongside its persisted trial start date, `StoreKitPaywallService` maintains a high-water wall-clock timestamp in memory and in the `SecureKeyValueStore` so rewinding the device clock past `clockSkewTolerance` cannot extend an active trial. Always pass `KeychainKeyValueStore` rather than `UserDefaults` so deleting the app or editing a plist does not reset the trial.
 
@@ -66,7 +66,7 @@ Both remote-config channels — the killswitch and feature flags — are hardene
 - **Fetches have a wall-clock deadline** (`fetchTimeout`, 10 s by default) covering headers and body together. `URLRequest.timeoutInterval` alone is an idle timeout that every packet resets, so an endpoint or middlebox trickling a byte at a time could otherwise hold a fetch open for days — keeping the killswitch from its cached verdict and feature flags from ever refreshing again that session.
 - **Config-side versions parse strictly** as full `major.minor.patch`, while the app's own `CFBundleShortVersionString` parses leniently — a deliberate asymmetry, since you control the config but not the shape of a marketing version string.
 - **Update URLs are scheme-allowlisted and credential-free** (`https`, `itms-apps`, and `macappstore`, with a non-empty host and no userinfo `user`/`password`). A config carrying any other scheme or embedded credentials yields no openable URL, and the blocker renders without an Update button rather than with a dead or spoofed one.
-- **Telemetry logs redact sensitive fields and escape control sequences.** `FlagExposure` redacts `bucketingID` in `CustomStringConvertible`, while `ConsoleAnalyticsService` escapes control characters (`\n`, `\r`, `\t`, ANSI escapes) and caps logged string values at 512 characters to prevent forged log entries.
+- **Telemetry logs redact sensitive fields and escape control sequences.** `FlagExposure` redacts `bucketingID` in `CustomStringConvertible`, while `ConsoleAnalyticsService` escapes control characters (`\n`, `\r`, `\t`, ANSI C0/C1 escapes, `U+2028`/`U+2029`) and caps logged string values at 512 characters to prevent forged log entries.
 
 What none of that changes: **the blocker's title and message are arbitrary remote-controlled text rendered over a non-dismissible, interaction-disabling overlay.** Whoever can write your config can display whatever they like, full-screen, with the app unusable behind it.
 

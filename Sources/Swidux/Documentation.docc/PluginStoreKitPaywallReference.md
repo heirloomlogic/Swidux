@@ -23,7 +23,7 @@ Add `SwiduxStoreKitPaywall` alongside `Swidux` and `SwiduxPaywall` in `Package.s
 
 ```swift
 public actor StoreKitPaywallService: PaywallService {
-    public let configuration: StoreKitPaywallConfiguration
+    public nonisolated let configuration: StoreKitPaywallConfiguration
 
     public init(
         configuration: StoreKitPaywallConfiguration,
@@ -34,7 +34,7 @@ public actor StoreKitPaywallService: PaywallService {
     public init(
         subsystem: String = "Swidux",
         category: String = "StoreKitPaywall",
-        @StoreKitPaywallConfigurationBuilder configuration: @Sendable () -> [any StoreKitPaywallRule]
+        @StoreKitPaywallConfigurationBuilder configuration: sending () -> [any StoreKitPaywallRule]
     )
 
     public func startListening()
@@ -46,12 +46,16 @@ public actor StoreKitPaywallService: PaywallService {
     public func product(for productID: String) async throws -> StoreKitProduct
     public func purchase(_ productID: String) async throws -> StoreKitPurchaseResult
     public func purchase(_ product: StoreKitProduct) async throws -> StoreKitPurchaseResult
+
+    // Available on UIKit platforms (excluding watchOS); required on visionOS:
+    public func purchase(_ productID: String, confirmIn scene: UIScene) async throws -> StoreKitPurchaseResult
+    public func purchase(_ product: StoreKitProduct, confirmIn scene: UIScene) async throws -> StoreKitPurchaseResult
 }
 ```
 
 - **`startListening()`** — Starts observing `Transaction.updates` eagerly before any `customerInfoStream()` subscriber attaches, and keeps the listener alive across stream cancellations.
 - **`products()` / `product(for:)`** — Fetches App Store Connect metadata as lightweight `Sendable` `StoreKitProduct` values, sorted by ascending price then identifier.
-- **`purchase(_:)`** — Runs a StoreKit purchase for a configured product identifier. Verified purchases finish automatically, re-evaluate entitlements, broadcast the updated snapshot on `customerInfoStream()`, and return `.purchased(snapshot)`. Unverified JWS signatures are never finished and throw `StoreKitPaywallError.unverifiedTransaction(productID:reason:)`.
+- **`purchase(_:)` / `purchase(_:confirmIn:)`** — Runs a StoreKit purchase for a configured product identifier. On visionOS, `purchase(_:)` is marked unavailable and `purchase(_:confirmIn:)` (which anchors the payment sheet to a `UIScene` on UIKit platforms) must be used instead. Verified purchases finish automatically, re-evaluate entitlements, broadcast the updated snapshot on `customerInfoStream()`, and return `.purchased(snapshot)`. Unverified JWS signatures are never finished and throw `StoreKitPaywallError.unverifiedTransaction(productID:reason:)`.
 - **Billing grace periods** — Active subscription billing grace periods are checked automatically and keep `isPro = true` until resolved.
 
 ### `StoreKitPaywallConfiguration`
@@ -69,7 +73,7 @@ let service = StoreKitPaywallService {
 // Or a preset one-liner:
 let preset = StoreKitPaywallService(
     configuration: .subscriptions(
-        ["com.example.pro.monthly", "com.example.pro.annual"],
+        productIDs: ["com.example.pro.monthly", "com.example.pro.annual"],
         lifetimeProductIDs: ["com.example.pro.lifetime"],
         trial: .weeks(2, anchor: .appTransaction(fallbackStore: keychain)),
         grandfather: Grandfather(originalAppVersionBefore: "2.0")
@@ -84,7 +88,7 @@ In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier
 - **`Subscription`** — `Subscription(_ first: String, _ rest: String...)` / `Subscription(_ productIDs:)` grants `isPro`.
 - **`Lifetime`** — `Lifetime(_ first: String, _ rest: String...)` / `Lifetime(_ productIDs:)` grants `hasPermanentLicense` and suppresses app-level trial banners.
 - **`Trial`** — Configures an app-level free trial window (`Trial.days(_:anchor:)`, `Trial.weeks(_:anchor:)`, `Trial(duration:anchor:clockSkewTolerance:)`, `.anchored(_:)`, `.clockSkewTolerance(_:)`). Non-positive counts clamp to `.zero`, day/week counts clamp to upper bounds (`36_500` days / `5_200` weeks), and active trials broadcast `.expired(endedAt:)` automatically if their deadline elapses while the app is running.
-- **`TrialAnchor`**:
+- **`TrialAnchor`** (`Sendable` struct):
   - `.appTransaction(fallbackStore:)` — Anchors the trial start to Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when running in `.production`, without triggering an unprompted `AppTransaction.refresh()` sign-in sheet. In Sandbox/Xcode/TestFlight or when unavailable, uses `fallbackStore` (a ``SecureKeyValueStore`` such as ``KeychainKeyValueStore``).
   - `.keyValueStore(_:)` — Anchors on first evaluation in the supplied ``SecureKeyValueStore`` (``KeychainKeyValueStore`` in production). Useful when rolling a trial out to existing free installs whose `AppTransaction.originalPurchaseDate` predates the paywall.
 - **`Grandfather`** — `Grandfather(originalAppVersionBefore:)` or `Grandfather(iOSBuildBefore:macOSVersionBefore:)` grants `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. (On iOS, StoreKit's `originalAppVersion` is the build number `CFBundleVersion`; on macOS, it is `CFBundleShortVersionString`.)
@@ -95,7 +99,7 @@ In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier
 
 ### `StoreKitProduct`, `StoreKitPurchaseResult`, `StoreKitPaywallError`
 
-- **`StoreKitProduct`** — Includes `id`, `displayName`, `description`, `displayPrice`, `price`, `currencyCode`, `kind` (`.lifetime` or `.subscription`), `subscriptionPeriod` (`SubscriptionPeriod` with `unit` and `value`), `introductoryOffer` (`IntroductoryOffer` with `paymentMode`, `displayPrice`, `price`, `period`, `periodCount`), and `isEligibleForIntroductoryOffer`.
+- **`StoreKitProduct`** — Includes `id`, `displayName`, `description`, `displayPrice`, `price`, `currencyCode`, `kind` (`.lifetime` or `.subscription`), `subscriptionPeriod` (`SubscriptionPeriod` with `unit` — including `.unknown` for unrecognized future units — and `value`), `introductoryOffer` (`IntroductoryOffer` with `paymentMode` — including `.unknown` — `displayPrice`, `price`, `period`, `periodCount`), and `isEligibleForIntroductoryOffer`.
 - **`StoreKitPurchaseResult`** — `.purchased(EntitlementSnapshot)`, `.pending`, `.userCancelled`.
 - **`StoreKitPaywallError`** — `.unconfiguredProduct(String)`, `.productNotFound(String)`, `.unverifiedTransaction(productID:reason:)`, `.unknownPurchaseResult`.
 
