@@ -46,7 +46,9 @@ nonisolated struct AppState: Equatable, Sendable {
 }
 
 // AppAction.swift
-enum AppAction: Sendable, Equatable {
+import SwiduxParentalGate
+
+nonisolated enum AppAction: Sendable, Equatable {
     case parentalGate(ParentalGateAction)
     // … other cases
 }

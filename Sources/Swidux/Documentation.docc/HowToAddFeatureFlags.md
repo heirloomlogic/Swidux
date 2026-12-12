@@ -45,7 +45,9 @@ nonisolated struct AppState: Equatable, Sendable {
 In `AppAction.swift`:
 
 ```swift
-enum AppAction: Sendable {
+import SwiduxFeatureFlags
+
+nonisolated enum AppAction: Sendable, Equatable {
     case featureFlags(FeatureFlagsAction)
     // ... your other cases
 }

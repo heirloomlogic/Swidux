@@ -27,9 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # swift package resolve fetches Persnicket and swift-syntax, and the
-          # Persnoop build-tool plugin runs in this job. Without this the
-          # GITHUB_TOKEN stays readable by every step after the checkout.
+          # `swift package resolve`, `ci-lint-setup`, and `xcrun swift-format
+          # lint` run here (no Persnoop build plugin). Without this,
+          # `GITHUB_TOKEN` stays readable by every step after checkout.
           persist-credentials: false
 
       - name: Setup swift-format lint
@@ -39,4 +39,4 @@ jobs:
           .build/checkouts/Persnicket/bin/ci-lint-setup
 
       - name: Lint (strict)
-        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Sources Tests Examples/Counter
+        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Package.swift Sources Tests Examples/Counter

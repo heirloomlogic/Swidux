@@ -31,11 +31,12 @@ The plugin system serves two structurally different roles. Recognizing which one
 
 ### Core Plugins
 
-``UndoPlugin`` is **action-agnostic infrastructure**. It never inspects the `Action` type, never dispatches actions, and never returns effects. It couples only to the shape of state:
+Core infrastructure plugins never inspect the `Action` type, never dispatch actions, and never return effects:
 
-- ``UndoPlugin`` needs `State: Equatable` so it can snapshot and compare.
+- ``UndoPlugin`` handles undo/redo snapshots and couples only to state (`State: SwiduxObservable`), wired via `Store`'s `undo:` parameter.
+- ``LoggingPlugin`` conforms directly to ``SwiduxPlugin`` with no state constraint, logging actions and optional state diffs.
 
-Because it doesn't touch actions, it works with any app that uses Swidux — no wiring required beyond construction.
+Because they don't touch specific app actions, they work with any app that uses Swidux — no action wiring required beyond construction.
 
 ### Domain Plugins
 
@@ -77,7 +78,7 @@ The fix is to add `import Swidux<Plugin>` to that file.
 | **Action knowledge** | None | Full — extracts and lifts actions |
 | **Lifecycle hooks** | `willReduce`, `afterReduce`, or `didReduce` | `reduce`, plus `afterReduce` / `didReduce` to react to every dispatch |
 | **Returns effects** | No | Yes |
-| **State coupling** | `Equatable` constraint on root state | Keypath to plugin's own state slice |
+| **State coupling** | None (`LoggingPlugin`) or `SwiduxObservable` (`UndoPlugin`) | Keypath to plugin's own state slice |
 | **Wiring** | Construction only | Keypath + action lifter + action extractor |
 | **Target** | Core `Swidux` library | Separate library target |
 | **Opt-in** | Instantiate and register | Add state, action case, and register |

@@ -158,7 +158,8 @@ struct CounterReducerTests {
         )
 
         try testStore.send(.counter(.add)) {
-            $0.counters = testStore.state.counters
+            let createdID = try #require(testStore.state.counters.first?.id)
+            $0.counters = [Counter(id: createdID, name: "Counter 1", count: 0)]
         }
         let id = try #require(testStore.state.counters.first?.id)
 

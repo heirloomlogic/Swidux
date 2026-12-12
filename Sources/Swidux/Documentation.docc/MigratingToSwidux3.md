@@ -48,10 +48,14 @@ Slider(value: store.binding(\.ui.asyncDelay) { .setAsyncDelay($0) }, in: 0.1...3
 
 ```swift
 // Before (2.x)
-let host = PluginHost()
-    .register(undoPlugin)
-    .register(logger)
-let store = Store(initialState: AppState(), reducer: reducer, environment: env, plugins: host)
+var host = PluginHost()
+host.register(undoPlugin)
+host.register(logger)
+let store = Store(
+    initialState: AppState(),
+    reducer: { state, action in reducer.reduce(state: &state, action: action, environment: env) },
+    plugins: host
+)
 
 // After (3.0)
 let store = Store(
@@ -64,15 +68,16 @@ let store = Store(
 ```
 
 - **`UndoPlugin` separated from `SwiduxPlugin`:** ``UndoPlugin`` no longer conforms to ``SwiduxPlugin`` and now requires `State: SwiduxObservable` (pass it to `Store`'s `undo:` parameter instead of `plugins:`). ``Store/plugins`` is now typed as `[any SwiduxPlugin<State, Action>]`.
-- **`@MainActor` closures on ``UndoPlugin`` and ``LoggingPlugin``:** Predicates and sinks (`isUndoable`, `coalescing`, `actionName`, `filter`, `log`, `logDiff`) now accept `@MainActor` closures rather than requiring `@Sendable`. `UndoPlugin.clear()` is now package-internal — clear undo history via ``Store/clearUndoHistory()``.
+- **`@MainActor` closures on ``UndoPlugin`` and ``LoggingPlugin``:** Predicates and sinks (`isUndoable`, `coalescing`, `actionName`, `filter`, `log`, `logDiff`) now accept `@MainActor` closures rather than requiring `@Sendable`. `UndoPlugin.undo(current:)`, `UndoPlugin.redo(current:)`, `UndoPlugin.willReduce(state:action:)`, and `UndoPlugin.clear()` are now package-internal — clear undo history via ``Store/clearUndoHistory()``.
 - **Updated ``SwiduxPlugin`` lifecycle:** Adds ``SwiduxPlugin/didReduce(before:after:action:)`` (runs after all `afterReduce` hooks commit) and ``SwiduxPlugin/cancel()`` (invoked on ``Store/cancelEffects()`` and `Store.deinit`).
 - **``Store/flush(timeout:)``:** Now returns `@discardableResult Bool` (`true` when all plugins finished flushing before `timeout` without cancellation) and cancels its wait task immediately on timeout.
+- **Core internal helpers:** `BoundedResponse` is now package-internal.
 
 ### Effects, persistence, and `TestStore`
 
 - **Effect cancellation & lifting:** Replace 2.x standalone cancellation helpers with ``Effect/cancellable(id:cancelInFlight:onCancel:_:)`` and ``Effect/cancel(id:)``. ``Effect/map(_:)`` now accepts `@escaping @MainActor @Sendable (Action) -> MappedAction`, allowing direct enum case constructors under `@MainActor` default isolation.
 - **Persistence:** Swidux 3.0 intentionally provides no built-in database ORM or change-tracking collection. Keep your database in `AppEnvironment` and drive writes and observation streams with ``Effect``s — see <doc:HowToAddPersistence>.
-- **``TestStore``:** ``Exhaustivity`` is now a top-level type in `Swidux` (alongside ``TestStoreError``). Initialize `TestStore(initialState:reducer:undo:plugins:exhaustivity:)`. ``TestStore/undo(assert:)`` and ``TestStore/redo(assert:)`` now throw ``TestStoreError`` on assertion failures, and ``TestStore/flush(timeout:)`` returns `@discardableResult Bool`.
+- **``TestStore``:** ``Exhaustivity`` is new in 3.0 (alongside ``TestStoreError``) and defaults to `.on`, throwing ``TestStoreError/stateMismatch(expected:actual:)`` whenever state mutates and the trailing `assert:` closure is omitted; pass `exhaustivity: .off` to opt out (`TestStore(initialState:reducer:undo:plugins:exhaustivity:)`). ``TestStore/undo(assert:)`` and ``TestStore/redo(assert:)`` now throw ``TestStoreError`` on assertion failures, and ``TestStore/flush(timeout:)`` returns `@discardableResult Bool`.
 
 ### `KeyValueStore` and `SecureKeyValueStore`
 
@@ -80,17 +85,17 @@ let store = Store(
 
 ## `SwiduxPaywall`, `SwiduxStoreKitPaywall`, and `SwiduxDevPaywallUI`
 
-- **Reference-type plugin & `@MainActor` wiring:** `PaywallPlugin` changed from `struct` to `final class`, and `action:` / `extractAction:` closures now take `@MainActor` instead of requiring `@Sendable`.
-- **Secure storage enforced for caching and trial anchors:** `ResilientPaywallService` and `TrialAnchor` require `any SecureKeyValueStore` (``KeychainKeyValueStore`` in production, ``InMemoryKeyValueStore`` in tests — ``UserDefaultsKeyValueStore`` is rejected at compile time). `PaywallService` adds defaulted `@discardableResult func clearCache() -> Bool` (implemented by `ResilientPaywallService` to clear cached entitlements and discard superseded in-flight reads/restores). `CachedEntitlement` and internal `KVKey` keys are now package-internal.
+- **Reference-type plugin & `@MainActor` wiring:** `PaywallPlugin` changed from `struct` to `final class`, and `action:`, `extractAction:`, and `openURL:` closures accept `@MainActor` instead of requiring `@Sendable`.
+- **Secure storage enforced for caching and trial anchors:** `ResilientPaywallService` and `TrialAnchor` require `any SecureKeyValueStore` (``KeychainKeyValueStore`` in production, ``InMemoryKeyValueStore`` in tests — ``UserDefaultsKeyValueStore`` is rejected at compile time). `PaywallService` adds defaulted `@discardableResult nonisolated func clearCache() -> Bool` (implemented by `ResilientPaywallService` and `StoreKitPaywallService` to clear cached state/broadcasts and discard superseded in-flight reads/restores). `CachedEntitlement` and internal `KVKey` keys are now package-internal.
 - **`SimulatedPaywallService` moved:** `import SwiduxDevPaywallUI` instead of `import SwiduxPaywall`. `SimulatedPaywallError` now conforms to `Sendable` and `Hashable`.
-- **`PaywallAction` & `MockPaywallService`:** `PaywallAction` conforms to `Hashable` and adds `.reset` (resets state, cancels active observation, and calls `service.clearCache()`) and `.customerInfoStreamEnded`. `MockPaywallService` conforms to `Equatable` and `Hashable`.
+- **`PaywallAction` & `MockPaywallService`:** `PaywallAction` conforms to `Hashable` and adds `.reset` (resets state, cancels active observation, and calls `service.clearCache()`). `MockPaywallService` conforms to `Equatable` and `Hashable`.
 - **`TrialStatus`, `Trial`, and `TrialAnchor`:**
-  - `TrialStatus` removed `= Date()` default arguments (`isActive(at:)`, `timeRemaining(from:)`, `daysRemaining(from:)` now require an explicit `Date`), removed the parameterless `daysRemaining` computed property, and changed `timeRemaining(from:)` to return `Duration?` instead of `TimeInterval?`.
+  - `TrialStatus` removed `= Date()` defaults from `timeRemaining(from:)` and `daysRemaining(from:)`, removed the parameterless `daysRemaining` computed property, and changed `timeRemaining(from:)` to return `Duration?` instead of `TimeInterval?`.
   - `TrialAnchor` is a `Sendable` struct (`.appTransaction(fallbackStore:)` and `.keyValueStore(_:)`).
   - Removed `Trial.duration(_:)`; `Trial.days(_:anchor:)`, `Trial.weeks(_:anchor:)`, and `Trial(duration:anchor:)` require an explicit `anchor:`.
 - **`Grandfather` & `StoreKitPaywallRule`:**
   - `StoreKitPaywallRule` is now sealed (external conformances are prevented by `ruleSeal`).
-  - Replace `Grandfather(beforeAppVersion:)` and `grandfatherBeforeAppVersion:` with `Grandfather(originalAppVersionBefore:)` (or `Grandfather(iOSBuildBefore:macOSVersionBefore:)`, which evaluates `AppTransaction.originalPlatform` at runtime for Universal Purchases) and `grandfather:`.
+  - Replace `Grandfather(beforeAppVersion:)` and `grandfatherBeforeAppVersion:` with `Grandfather(originalAppVersionBefore:)` (or `Grandfather(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, which evaluates `AppTransaction.originalPlatform` at runtime and fails closed for omitted platforms) and `grandfather:`.
 
 ```swift
 // Before (2.x)
@@ -110,35 +115,35 @@ let service = StoreKitPaywallService {
 
 - **`StoreKitPaywallConfiguration` & `StoreKitPaywallService`:**
   - `.subscriptions(productIDs:lifetimeProductIDs:trial:grandfather:)` now requires the `productIDs:` label.
-  - `StoreKitPaywallService.init(subsystem:category:isolation:configuration:)` inherits caller isolation via `isolation: isolated (any Actor)? = #isolation`, exposes `public nonisolated let configuration`, and adds `StoreKitPaywallService.mock(...)`.
+  - `StoreKitPaywallService.init(subsystem:category:isolation:configuration:)` inherits caller isolation via `isolation: isolated (any Actor)? = #isolation`, exposes `public nonisolated let configuration`, implements `nonisolated func clearCache() -> Bool`, and adds `StoreKitPaywallService.mock(...)`.
   - `purchase(_:)` is marked unavailable on visionOS — use `purchase(_:confirmIn:)` with a `UIScene` on UIKit platforms (and preferred for multi-window scenes on iOS / iPadOS / Mac Catalyst).
 - **`StoreKitProduct`:** Reordered `init` parameters (`kind:` precedes defaulted fields), added `isEligibleForIntroductoryOffer: Bool`, and added `.unknown` cases to `SubscriptionPeriod.Unit` and `IntroductoryOffer.PaymentMode`.
 - **`PaywallState`, `EntitlementSnapshot`, and modifiers:**
   - `PaywallState` stored properties are `public internal(set) var`, `isObservingCustomerInfo` is now package-internal on `PaywallPlugin`, the `isPresented:` init parameter was removed (`isPresented` is computed as `requestedReason != nil`), and `isInBillingGracePeriod: Bool` was added to both `EntitlementSnapshot` and `PaywallState`.
-  - Removed reflection-based `.paywallSheet(store:action:)` and value-snapshot `.devPaywall(state: PaywallState, ...)`. Pass an explicit `state:` key path to `.paywallSheet(store:state:action:content:)` and `.devPaywall(store:state:service:action:)`, whose `action:` closures accept `@MainActor` / non-`@Sendable` handlers.
+  - Removed reflection-based `.paywallSheet(store:action:)` and value-snapshot `DevPaywallView.init(state: PaywallState, ...)` / `.devPaywall(state: PaywallState, ...)`. Pass an explicit `state:` key path to `.paywallSheet(store:state:action:content:)` and `.devPaywall(store:state:service:action:)` (or observed `PaywallStateObserver` to `.devPaywall(state:service:onAction:)`), whose `action:` closures accept `@MainActor` handlers.
 
 ## `SwiduxFeatureFlags`
 
 - **Collision-free 64-bit bucketing:** `Bucketing.bucket(id:flagKey:)` switches from 32-bit FNV-1a (`id + ":" + flagKey`) to 64-bit FNV-1a + `fmix64` over 64-bit little-endian length-prefixed UTF-8 framing. Apps upgrading from 2.x experience a one-time cohort re-bucketing; `Bucketing.variantIndex(bucket:weights:)` now returns `Int?`.
 - **Unified `FlagScalar`, `BoolFlag.defaultValue`, and reflection-free modifiers:** Scalar overloads collapse onto generic `FlagScalar` (`Bool`, `Int`, `Double`, `String`); custom `FlagScalar` conformers must implement `var flagValue: FlagValue` and `init?(flagValue:)`. `BoolFlag` adds `defaultValue`, `ValueFlag<Value: FlagScalar>` requires `FlagScalar`, and `FlagValue` uses NaN-canonical `Equatable` / `Hashable`. `FeatureFlagsState` stored fields are `public internal(set) var`, `isEnabled(_:bucketingID:default:)` takes `default: Bool? = nil`, and `exposedValues` was removed; pass `onExposure: (@MainActor (String, FlagValue) -> RootAction?)?` on `FeatureFlagsPlugin` instead of `onExposureAction` / void `onExposure`. Pass an explicit `state:` key path to `.recordsExposure(of:store:state:action:)` (which also drops `@escaping` / `@Sendable` on `action:`).
-- **`FeatureFlagsPlugin` init & `@MainActor` closures:** Reordered `FeatureFlagsPlugin.init` so required `keyValueStore:` precedes optional defaulted parameters, and updated `action:`, `extractAction:`, `onExposure:`, and `now:` closures to `@MainActor`.
-- **Service-scoped cache & `Duration`:** `FeatureFlagsService` adds `var cacheScope: String? { get }`. `FeatureFlagsState.hydrated` collapses into one overload `(from:deviceID:userID:service:defaultConfig:)` (validating `defaultConfig` and refusing legacy v2/v1 fallback when the v3 key is `.unreadable` or `.undecodable`). `HTTPFeatureFlagsService.fetchTimeout` and `RefreshPolicy.automatic(minInterval:)` take `Duration` instead of `TimeInterval`. `BoundedResponse` and internal `KVKey` keys are now package-internal.
+- **`FeatureFlagsPlugin` init & `@MainActor` closures:** Reordered `FeatureFlagsPlugin.init` so required `keyValueStore:` precedes optional defaulted parameters and swapped `fetchTimeout:` / `onExposure:` order (`fetchTimeout:` now follows `onExposure:`), and updated `action:`, `extractAction:`, `onExposure:`, and `now:` closures to `@MainActor`.
+- **Service-scoped cache, validation & `Duration`:** `FeatureFlagsService` adds `var cacheScope: String? { get }`. `FeatureFlagsState.hydrated` collapses into one overload `(from:deviceID:userID:service:defaultConfig:)` validating all `FlagDefinition` invariants (rollout `0...100`, variant count `1...256` with weights `0...100` summing to `100`, finite `Double` values) across `hydrated`, live refreshes, and `.refreshSucceeded`, and refusing legacy v2/v1 fallback when the v3 key is `.unreadable` or `.undecodable`. `HTTPFeatureFlagsService.fetchTimeout` and `RefreshPolicy.automatic(minInterval:)` take `Duration` instead of `TimeInterval`. Internal `KVKey` keys are now package-internal.
 - **Explicit actions & conformances:** `FeatureFlagsAction` adds `.forceRefresh` and `.refreshCancelled`; in-flight refresh cancellations dispatch `.refreshCancelled` without recording `lastFetchError`. `FeatureFlagsAction`, `FlagExposure`, and `StaticFeatureFlagsService` conform to `Hashable`.
 
 ## `SwiduxKillswitch`
 
-- **`final class` plugin, `Duration`, and immutable `KillswitchService`:** `KillswitchPlugin` changed from `struct` to `final class`, and `action:`, `extractAction:`, `appVersion:`, and `now:` closures accept `@MainActor`. `KillswitchService` closure properties are `let`, and `cacheLifetime` / `fetchTimeout` take `Duration`. `KillswitchState` renames `lastFetch` -> `lastFetchedAt` and `fetchError` -> `lastFetchError` (both `public internal(set) var`), and adds `KillswitchState.hydrated(from:appVersion:)`.
-- **Store-wired `.killswitchBlocker`, cancellation, and schema validation:** Adds `.killswitchBlocker(store:state:action:)`, removes the `= nil` default on raw `onUpdate:`, and adds `KillswitchAction.fetchCancelled` (in-flight cancellations clear `isFetching` without falling back to cache or setting `lastFetchError`). `KillswitchConfig` adds `version: Int = 1` (enforced across JSON decoding, live fetches, and cached configs).
+- **`final class` plugin, `Duration`, and immutable `KillswitchService`:** `KillswitchPlugin` changed from `struct` to `final class`, and `action:`, `extractAction:`, `appVersion:`, `openURL:`, and `now:` closures accept `@MainActor`. `KillswitchService` closure properties are `let`, and `cacheLifetime` / `fetchTimeout` take `Duration`. `KillswitchState` renames `lastFetch` -> `lastFetchedAt` and `fetchError` -> `lastFetchError` (both `public internal(set) var`), and adds `KillswitchState.hydrated(from:appVersion:)`.
+- **Store-wired `.killswitchBlocker`, cancellation, and schema validation:** Adds `.killswitchBlocker(store:state:action:)`, removes the `= nil` default on raw `onUpdate:`, and adds `KillswitchAction.fetchCancelled` (in-flight cancellations clear `isFetching` without falling back to cache or setting `lastFetchError`). `KillswitchConfig` adds `version: Int = 1` (enforced across JSON decoding, live fetches, cached configs, and `KillswitchVerdict.evaluate(_:against:)`, which logs an error and fails open to `.allowed` for unsupported versions).
 - **`SemanticVersion`:** `SemanticVersion.init(major:minor:patch:prerelease:)` validates `.alphanumeric` prerelease identifiers, and `init?(tolerant:)` truncates 4-part Apple versions (`"2.1.0.4"` -> `2.1.0`).
 
 ## `SwiduxAnalytics`
 
-- **`NoOpAnalyticsService`, `@MainActor` extraction, and `didReduce`:** `MockAnalyticsService` is renamed to `NoOpAnalyticsService` (`.noOp`), now conforming to `Equatable, Hashable` (along with `AnalyticsAction` and `RecordingAnalyticsService.Call` / `IdentifyCall` / `AliasCall`). `AnalyticsPlugin.init`'s `extractAction:` accepts `@MainActor`, and the plugin evaluates `AnalyticsMapper` in `didReduce(before:after:action:)` instead of `willReduce`. `ConsoleAnalyticsService` now defaults to `subsystem: "swidux"`, `category: "analytics"`.
+- **`NoOpAnalyticsService`, `@MainActor` closures, and `didReduce`:** `MockAnalyticsService` is renamed to `NoOpAnalyticsService` (`.noOp`), now conforming to `Equatable, Hashable` (along with `AnalyticsAction` and `RecordingAnalyticsService.Call` / `IdentifyCall` / `AliasCall`). `AnalyticsPlugin.init`'s `extractAction:`, `AnalyticsMapper` closures (`Map`, `onTransition`, and `events(oldState:newState:action:)`), and `AnalyticsIdentity` closures & `KeyPath` convenience initializers (`KeyPath<State, String?>` / `KeyPath<State, String>`, dropping `& Sendable`) now run on `@MainActor`. `AnalyticsPlugin` evaluates `AnalyticsMapper` in `didReduce(before:after:action:)` instead of `willReduce`. `ConsoleAnalyticsService` now defaults to `subsystem: "swidux"`, `category: "analytics"`.
 - **`AnalyticsMapper`, `AnalyticsState`, consent, and flushing:** `AnalyticsMapper` exposes `events(oldState:newState:action:)` instead of raw `map` / `needsPreviousState`. `AnalyticsState.currentScreen` is `public internal(set) var`. `AnalyticsPlugin.flush(timeout:)` returns `@discardableResult Bool`. `.setOptedOut(false)` triggers auto-identification immediately behind the consent hook when eligible, and `.alias` ignores empty/whitespace `newID` and normalizes blank `previousID` to `nil`.
 
 ## `SwiduxParentalGate`
 
-- **Kids Category compliant default & reference-type plugin:** `ParentalGatePlugin` changed from `struct` to `final class`, defaults to `passPolicy: .everyRequest`, adds `onAccepted: (@MainActor (String) -> RootAction?)?`, and accepts `@MainActor` closures (`action:`, `extractAction:`, `now:`, `onAccepted:`). Pass `passPolicy: .perSession` to restore session caching of passed reasons, and dispatch `.clearPassedReasons` instead of mutating `passedReasons` directly.
+- **Kids Category compliant default & reference-type plugin:** `ParentalGatePlugin` changed from `struct` to `final class`, defaults to `passPolicy: .everyRequest`, adds `onAccepted: (@MainActor (String) -> RootAction?)?`, and accepts `@MainActor` closures across `action:`, `extractAction:`, `now:`, `onAccepted:`, and `ParentalChallengeSource`. Pass `passPolicy: .perSession` to restore session caching of passed reasons, and dispatch `.clearPassedReasons` instead of mutating `passedReasons` directly.
 - **Narrowed state, unified hydration, and modifier:** `ParentalGateState` stored properties are `public internal(set) var`, `hydrated(from:now:)` is unified into one method, `ParentalGateAction` conforms to `Hashable`, and `.parentalGate(store:state:action:)` drops `@Sendable` on `action:`.
 
 ## See Also

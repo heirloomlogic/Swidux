@@ -87,7 +87,7 @@ public init(
     action toRootAction: @escaping @MainActor (PaywallAction) -> RootAction,
     extractAction: @escaping @MainActor (RootAction) -> PaywallAction?,
     service: any PaywallService,
-    openURL: (@Sendable (URL) async -> Void)? = nil
+    openURL: (@MainActor (URL) async -> Void)? = nil
 )
 ```
 
@@ -200,6 +200,8 @@ public protocol PaywallService: Sendable {
     func customerInfo() async throws -> EntitlementSnapshot
     func customerInfoStream() -> AsyncStream<EntitlementSnapshot>
     func restorePurchases() async throws -> EntitlementSnapshot
+    /// Clears cached entitlement state synchronously (called during `.reset`;
+    /// mark `nonisolated` on `actor` conformers).
     @discardableResult func clearCache() -> Bool
 }
 ```
@@ -294,9 +296,17 @@ For custom paywall views, `StoreKitPaywallService` exposes `products() async thr
 
 ### `SwiduxDevPaywallUI`
 
-A separate, opt-in library product (`import SwiduxDevPaywallUI`) providing a bare-bones debug paywall sheet. It is a development stand-in, not a drop-in for a provider's modifier: adopting a real provider changes this call site (see "Moving to a real provider" below):
+A separate, opt-in library product (`import SwiduxDevPaywallUI`) providing a bare-bones debug paywall sheet. Attach `.devPaywall(store:state:service:action:)` when wiring directly to `Store`, or the observed-slice `.devPaywall(state:service:onAction:)` overload. It is a development stand-in, not a drop-in for a provider's modifier: adopting a real provider changes this call site (see "Moving to a real provider" below):
 
 ```swift
+someView.devPaywall(
+    store: store,
+    state: \.paywall,
+    service: simulatedPaywallService,
+    action: AppAction.paywall
+)
+
+// Or from an observed slice:
 someView.devPaywall(
     state: store.paywall,
     service: simulatedPaywallService,

@@ -45,7 +45,7 @@ all of this — the first and only manifest evaluation already sees the sentinel
 CI runs `swift-format lint --strict` and fails on violations, so run the linter locally before opening a PR. With the sentinel in place, Persnoop lints on every `swift build` — but that in-build pass is **not** the same check: `--strict` promotes additional rules (for example, a `///` doc comment with a `- Parameters:` section but no `- Returns:` only fails under `--strict`), so a clean `swift build` can still fail CI. Run the exact CI command before pushing:
 
 ```sh
-xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Sources Tests Examples/Counter
+xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Package.swift Sources Tests Examples/Counter
 ```
 
 To reformat in place, use the Persnipe command plugin:
@@ -56,12 +56,12 @@ swift package plugin --allow-writing-to-package-directory format-source-code
 
 ## Full verification checklist
 
-Before merging changes to Swidux itself, verify all six checks pass locally (and confirm the full 5-destination `xcodebuild` matrix used in CI when touching platform UI or build settings):
+Before merging changes to Swidux itself, verify all seven checks pass locally (and confirm the full 5-destination `xcodebuild` matrix used in CI when touching platform UI or build settings):
 
 ```sh
 swift test
 swift test -c release
-xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Sources Tests Examples/Counter
+xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Package.swift Sources Tests Examples/Counter
 xcodebuild build -scheme Swidux-Package -destination 'generic/platform=iOS Simulator' -skipMacroValidation -skipPackagePluginValidation
 xcodebuild build-for-testing -project Examples/Counter/Counter.xcodeproj -scheme Counter -destination 'platform=macOS' -skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO
 xcodebuild build -project Examples/Counter/Counter.xcodeproj -scheme Counter -destination 'generic/platform=iOS Simulator' -skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO
@@ -72,8 +72,11 @@ swift package --allow-writing-to-directory /tmp/swidux-docs \
   --target SwiduxStoreKitPaywall --target SwiduxDevPaywallUI \
   --enable-experimental-combined-documentation --disable-indexing \
   --transform-for-static-hosting --hosting-base-path /Swidux \
+  --warnings-as-errors \
   --output-path /tmp/swidux-docs
 ```
+
+If `.dev-tooling` is enabled while running local `Examples/Counter` `xcodebuild` commands, revert any dev-plugin pin additions afterward with `git checkout -- Examples/Counter/Counter.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
 
 ## Release notes
 

@@ -32,7 +32,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         appVersion: @escaping @MainActor () -> String = {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         },
-        openURL: (@Sendable (URL) async -> Void)? = nil,
+        openURL: (@MainActor (URL) async -> Void)? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     )
 }
@@ -165,6 +165,7 @@ public enum KillswitchVerdict: Sendable, Equatable, Hashable {
     case blocked(title: String?, message: String?, updateURL: URL?)
 
     public var isBlocked: Bool
+    public var openableUpdateURL: URL?
 
     public static func evaluate(
         _ config: KillswitchConfig,
@@ -173,7 +174,7 @@ public enum KillswitchVerdict: Sendable, Equatable, Hashable {
 }
 ```
 
-`.unknown` is the initial state before any fetch has been attempted. `evaluate(_:against:)` always returns `.allowed` or `.blocked(...)` — never `.unknown`. `isBlocked` is `true` only for the `.blocked` case.
+`.unknown` is the initial state before any fetch has been attempted. `evaluate(_:against:)` returns `.allowed` or `.blocked(...)` — never `.unknown` — and fails open to `.allowed` (logging an error) if `config.version != 1`. `isBlocked` is `true` only for the `.blocked` case.
 
 ### SemanticVersion
 

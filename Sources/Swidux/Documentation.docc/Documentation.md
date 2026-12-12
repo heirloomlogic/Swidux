@@ -10,7 +10,7 @@ Redux-style state management for SwiftUI across macOS, iOS, tvOS, watchOS, visio
 
 ![Swidux logo](Swidux-logo)
 
-Swidux is a Redux-style state-management library for SwiftUI. State lives in one observable store, mutations go through reducers, and side effects run as async effects. Macros generate the observability boilerplate. The built-in ``UndoPlugin`` handles undo/redo, and optional plugins ship ready-made paywalls (RevenueCat or StoreKit-shaped), version killswitches, parental gates, analytics (Mixpanel or any backend), and feature flags.
+Swidux is a Redux-style state-management library for SwiftUI. State lives in one observable store, mutations go through reducers, and side effects run as async effects. Macros generate the observability boilerplate. The built-in ``UndoPlugin`` handles undo/redo, and optional plugins ship ready-made paywalls (RevenueCat or StoreKit 2), version killswitches, parental gates, analytics (Mixpanel or any backend), and feature flags.
 
 The dispatch cycle:
 

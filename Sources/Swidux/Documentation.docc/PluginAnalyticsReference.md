@@ -161,14 +161,15 @@ Wraps either a post-state mapping closure or a transition closure comparing pre-
 
 ```swift
 public struct AnalyticsMapper<State, Action>: Sendable {
-    public typealias Map = @Sendable (State, Action) -> [AnalyticsEvent]
+    public typealias Map = @MainActor (State, Action) -> [AnalyticsEvent]
 
     public init(_ map: @escaping Map)
     public static func onTransition(
-        _ transform: @escaping @Sendable (State, State, Action) -> [AnalyticsEvent]
+        _ transform: @escaping @MainActor (State, State, Action) -> [AnalyticsEvent]
     ) -> AnalyticsMapper
     public static var none: AnalyticsMapper { ... }
 
+    @MainActor
     public func events(oldState: State, newState: State, action: Action) -> [AnalyticsEvent]
 }
 ```
@@ -181,22 +182,24 @@ Declarative source-of-truth for the active user's identity.
 
 ```swift
 public struct AnalyticsIdentity<State>: Sendable {
-    public let userID: @Sendable (State) -> String?
-    public let userProperties: @Sendable (State) -> [String: AnalyticsValue]
+    public let userID: @MainActor (State) -> String?
+    public let userProperties: @MainActor (State) -> [String: AnalyticsValue]
 
     public init(
-        userID: @escaping @Sendable (State) -> String?,
-        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+        userID: @escaping @MainActor (State) -> String?,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue] = { _ in [:] }
     )
 
+    @MainActor
     public init(
-        userID keyPath: any KeyPath<State, String?> & Sendable,
-        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+        userID keyPath: KeyPath<State, String?>,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue] = { _ in [:] }
     )
 
+    @MainActor
     public init(
-        userID keyPath: any KeyPath<State, String> & Sendable,
-        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+        userID keyPath: KeyPath<State, String>,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue] = { _ in [:] }
     )
 }
 ```
@@ -275,13 +278,13 @@ public actor RecordingAnalyticsService: AnalyticsService {
 
 ### `ConsoleAnalyticsService`
 
-Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a recursive pretty-printer for `AnalyticsValue` that escapes control characters (newline, carriage return, tab, C0/C1 control codes, `U+2028`/`U+2029`) and caps long values at 512 characters (preserving exact 512-character values without truncation) to prevent log-injection forging, and logs a warning for non-finite `Double` values. The recommended default before a vendor is chosen.
+Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a recursive pretty-printer for `AnalyticsValue` that escapes control characters and Unicode bidirectional formatting/override controls (newline, carriage return, tab, C0/C1 control codes, `U+061C`, `U+200E`–`U+200F`, `U+2028`/`U+2029`, `U+202A`–`U+202E`, `U+2066`–`U+2069`), bounds combining-mark floods to at most 32 `UnicodeScalar`s per grapheme cluster, and caps long values at 512 characters (preserving exact 512-character values without truncation) to prevent log-injection forging, while logging a warning for non-finite `Double` values. The recommended default before a vendor is chosen.
 
 ```swift
 public struct ConsoleAnalyticsService: AnalyticsService {
     public init(subsystem: String = "swidux", category: String = "analytics")
-    // Each call logs one structured line; output visible in
-    // the Xcode console and Console.app, quiet in Release.
+    // Logs every call at .info (privacy: .public);
+    // emits a logger.fault tripwire on init in Release builds.
 }
 ```
 

@@ -145,9 +145,9 @@ A value-type holder for a challenge generator closure.
 
 ```swift
 public struct ParentalChallengeSource: Sendable {
-    public var generate: @Sendable () -> MathChallenge
+    public var generate: @MainActor () -> MathChallenge
 
-    public init(generate: @escaping @Sendable () -> MathChallenge)
+    public init(generate: @escaping @MainActor () -> MathChallenge)
 
     public static let standard: ParentalChallengeSource
     public static func fixed(_ challenge: MathChallenge) -> ParentalChallengeSource

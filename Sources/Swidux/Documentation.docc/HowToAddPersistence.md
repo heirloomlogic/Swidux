@@ -160,7 +160,7 @@ struct ContentView: View {
 
 ## Collections and Preferences
 
-- **Large ID-indexed collections:** Use `[Item]` for small lists, or Point-Free's [`swift-identified-collections`](https://github.com/pointfreeco/swift-identified-collections) (`IdentifiedArrayOf<Item>`) when you need $O(1)$ ID subscript lookup with stable ordering in `AppState`.
+- **Large ID-indexed collections:** Use `[Item]` for small lists, or Point-Free's [`swift-identified-collections`](https://github.com/pointfreeco/swift-identified-collections) (`IdentifiedArrayOf<Item>`) when you need `O(1)` ID subscript lookup with stable ordering in `AppState`.
 - **Lightweight preferences and device identity:** Use Swidux's built-in ``KeyValueStore`` (`UserDefaultsKeyValueStore` for preferences, `KeychainKeyValueStore` for device identity and offline entitlement caches). See <doc:KeyValueStoreGuide>.
 
 ## See Also
