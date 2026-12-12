@@ -12,10 +12,10 @@
 /// each call starts only after the previous one returns, so they reach the
 /// service in dispatch order. A call that awaits a network round trip
 /// therefore holds back every later call. The plugin keeps at most 1,000
-/// `track` calls waiting behind a stalled one and then drops the oldest
-/// queued `track`; `identify`, `alias` and `reset` are never dropped.
-/// Enqueue the work (as vendor SDKs do) and return promptly; do network I/O
-/// in the service's own background upload.
+/// `track` calls and at most 1,000 `identify`/`alias` calls waiting behind a
+/// stalled one and drops the oldest queued call of that kind when full; `reset`
+/// is never dropped. Enqueue the work (as vendor SDKs do) and return promptly;
+/// do network I/O in the service's own background upload.
 ///
 /// ```swift
 /// // Mixpanel implementation lives in SwiduxMixpanelAnalytics:
@@ -57,7 +57,7 @@ public protocol AnalyticsService: Sendable {
 
 /// No-op service. Use as a default during development or in previews where
 /// no real analytics backend is configured.
-public struct MockAnalyticsService: AnalyticsService {
+public struct NoOpAnalyticsService: AnalyticsService {
     /// Creates a no-op analytics service.
     public init() {}
 
@@ -71,4 +71,9 @@ public struct MockAnalyticsService: AnalyticsService {
     public func reset() async {}
     /// No-op.
     public func flush() async {}
+}
+
+extension AnalyticsService where Self == NoOpAnalyticsService {
+    /// Silent no-op analytics service for previews and development wiring.
+    public static var noOp: NoOpAnalyticsService { NoOpAnalyticsService() }
 }

@@ -8,7 +8,7 @@ API reference for the `SwiduxAnalytics` library — provider-agnostic analytics 
 
 Two surfaces:
 
-- **Mapper (passive)** — App declares a `(state, action) -> [AnalyticsEvent]` closure once at registration. The plugin runs it in `afterReduce` for every non-analytics action while the user is opted in.
+- **Mapper (passive)** — App declares a `(state, action) -> [AnalyticsEvent]` (or `(oldState, newState, action) -> [AnalyticsEvent]`) closure once at registration. The plugin runs it in `didReduce(before:after:action:)` for every non-analytics action while the user is opted in.
 - **`AnalyticsAction` (explicit)** — Screen views, identify/alias/reset, ad-hoc tracks, and opt-out toggling. For the things passive observation can't cover cleanly.
 
 Plus optional **auto-identify**: pass an `AnalyticsIdentity` keypath and the plugin watches userID transitions across dispatches, firing `service.identify` / `service.reset` automatically.
@@ -26,9 +26,9 @@ Add the product to your target dependencies in `Package.swift` alongside `Swidux
 
 The plugin ships with three in-repo conformers, all provider-agnostic and SDK-free:
 
-- `MockAnalyticsService` — silent no-op, for previews.
+- `NoOpAnalyticsService` (`.noOp`) — silent no-op, for previews and inactive configurations.
 - `RecordingAnalyticsService` — records every call in order, for tests and previews. Tests written against it don't change when the app switches provider.
-- `ConsoleAnalyticsService` — logs every call to `os.Logger`. Use this as the default `service:` while the analytics vendor decision is still open: analytics wiring can be developed and QA-tested end to end with no SDK and no vendor commitment. Adopting a real provider later is the usual two-line change in `Store.configured()`.
+- `ConsoleAnalyticsService` — logs every call to `os.Logger` (default `subsystem: "swidux"`, `category: "analytics"`). Use this as the default `service:` while the analytics vendor decision is still open: analytics wiring can be developed and QA-tested end to end with no SDK and no vendor commitment. Adopting a real provider later is the usual two-line change in `Store.configured()`.
 
 For production Mixpanel integrations, the [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) companion package provides:
 
@@ -67,16 +67,23 @@ The plugin is a `final class` (not a struct) because it queues service calls off
 ```swift
 public struct AnalyticsState: Sendable, Equatable {
     public internal(set) var isOptedOut: Bool
-    public var currentScreen: String?
+    public internal(set) var currentScreen: String?
     public internal(set) var lastIdentifiedUserID: String?
+    public internal(set) var lastIdentifiedProperties: [String: AnalyticsValue]
 
-    public init(isOptedOut: Bool = false, currentScreen: String? = nil)
+    public init(
+        isOptedOut: Bool = false,
+        currentScreen: String? = nil,
+        lastIdentifiedUserID: String? = nil,
+        lastIdentifiedProperties: [String: AnalyticsValue] = [:]
+    )
 }
 ```
 
 - `isOptedOut` — Privacy flag owned by the plugin (read-only from outside the module; seed at launch via `init(isOptedOut:)` and change via `.setOptedOut(_:)` so the consent hook, queue purge, and `service.reset()` always run). While `true`, mapper events are dropped, explicit `track`/`identify`/`alias` actions become no-ops, and auto-identify is paused.
-- `currentScreen` — The most recent screen recorded via `.screenView(_:)`, auto-attached as the `screen` property on subsequent tracked events.
+- `currentScreen` — The most recent screen recorded via `.screenView(_:)` (read-only from outside the module), auto-attached as the `screen` property on subsequent tracked events.
 - `lastIdentifiedUserID` — Set by the plugin (read-only from outside the module). Used to detect identity transitions.
+- `lastIdentifiedProperties` — Most recent user properties recorded by the plugin (read-only from outside the module). Used to diff derived `userProperties` between dispatches.
 
 ### `AnalyticsAction`
 
@@ -102,7 +109,7 @@ Convenience factories cover the common no-properties cases:
 ### `AnalyticsEvent`
 
 ```swift
-public struct AnalyticsEvent: Sendable, Equatable {
+public struct AnalyticsEvent: Sendable, Hashable {
     public var name: String
     public var properties: [String: AnalyticsValue]
 
@@ -155,18 +162,18 @@ Wraps either a post-state mapping closure or a transition closure comparing pre-
 ```swift
 public struct AnalyticsMapper<State, Action>: Sendable {
     public typealias Map = @Sendable (State, Action) -> [AnalyticsEvent]
-    public let map: Map
-    public let needsPreviousState: Bool
 
     public init(_ map: @escaping Map)
     public static func onTransition(
         _ transform: @escaping @Sendable (State, State, Action) -> [AnalyticsEvent]
     ) -> AnalyticsMapper
     public static var none: AnalyticsMapper { ... }
+
+    public func events(oldState: State, newState: State, action: Action) -> [AnalyticsEvent]
 }
 ```
 
-Use `.onTransition` when an event should fire only when state crosses a boundary (passing `oldState`, `newState`, and `action`). Returning an empty array is the no-op case. `.none` is the default mapper for plugins that only use explicit `AnalyticsAction` dispatches.
+Use `.onTransition` when an event should fire only when state crosses a boundary (passing `oldState`, `newState`, and `action`), or `events(oldState:newState:action:)` to evaluate a mapper in tests. Returning an empty array is the no-op case. `.none` is the default mapper for plugins that only use explicit `AnalyticsAction` dispatches.
 
 ### `AnalyticsIdentity<State>`
 
@@ -205,16 +212,16 @@ public protocol AnalyticsService: Sendable {
 
 Implementations own batching, retry, network failure handling, and offline queueing.
 
-An `identify` implementation that stores a user profile must set each property it is given, leave a key omitted from `properties` at its saved value, and delete a key passed as `.null`. Implementations that store no profile, such as `ConsoleAnalyticsService` and `MockAnalyticsService`, have nothing to merge. Auto-identify passes whatever dictionary `userProperties` returns, so a key that drops out of that dictionary is omitted from the next `identify`, so a conforming implementation leaves it at its saved value; return `.null` for the key to delete it.
+An `identify` implementation that stores a user profile must set each property it is given, leave a key omitted from `properties` at its saved value, and delete a key passed as `.null`. Implementations that store no profile, such as `ConsoleAnalyticsService` and `NoOpAnalyticsService`, have nothing to merge. Auto-identify passes whatever dictionary `userProperties` returns, so a key that drops out of that dictionary is omitted from the next `identify`, so a conforming implementation leaves it at its saved value; return `.null` for the key to delete it.
 
 Dispatch never waits for the service, but the plugin **serializes** its calls: `track`/`identify`/`alias`/`reset` run one at a time in dispatch order, each starting after the previous one returns (see *Queueing*). A conformer that awaits a network round trip inside `track` therefore delivers one event per round trip, and while a call is stalled (offline, a 60-second request timeout) every later call waits behind it. Enqueue the work and return promptly, as vendor SDKs do; upload from the service's own background queue.
 
-### `MockAnalyticsService`
+### `NoOpAnalyticsService`
 
-No-op conformer for previews and development.
+No-op conformer for previews and development (also available as `.noOp` on `AnalyticsService`).
 
 ```swift
-public struct MockAnalyticsService: AnalyticsService {
+public struct NoOpAnalyticsService: AnalyticsService {
     public init()
     // All methods are no-ops.
 }
@@ -267,7 +274,7 @@ Logs every `track`/`identify`/`alias`/`reset`/`flush` to `os.Logger`, with a rec
 
 ```swift
 public struct ConsoleAnalyticsService: AnalyticsService {
-    public init(subsystem: String = "Swidux", category: String = "Analytics")
+    public init(subsystem: String = "swidux", category: String = "analytics")
     // Each call logs one structured line; output visible in
     // the Xcode console and Console.app, quiet in Release.
 }
@@ -283,7 +290,7 @@ Queues `service.track(event)`, with `currentScreen` auto-attached as the `screen
 
 ### `screenView(String, properties:)`
 
-Sets `currentScreen` to the given name **regardless of opt-out** (the screen state still progresses for when the user opts back in). Queues `service.track` with a `"screen_view"` event whose properties include `screen_name` plus any extras. Skipped when opted out. In SwiftUI views, attach `.trackScreen(_:properties:store:action:)` to dispatch this cleanly on appearance.
+Sets `currentScreen` to the given name **regardless of opt-out** (the screen state still progresses for when the user opts back in). Queues `service.track` with a `"screen_view"` event whose properties include `screen_name` plus any extras. Skipped when opted out. In SwiftUI views, attach `.trackScreen(_:properties:store:action:)` to dispatch this both on appear and whenever `name` or `properties` changes while mounted.
 
 ### `identify(userID:, properties:)`
 
@@ -326,13 +333,13 @@ Opting out discards the plugin's queued `track`, `screen_view`, `identify` and `
 
 ## Mapper semantics
 
-The mapper runs in `afterReduce` for every non-analytics action while the user is opted in. The plugin:
+The mapper runs in `didReduce(before:after:action:)` (after auto-identify in `afterReduce`) for every non-analytics action while the user is opted in. The plugin:
 
 1. Skips entirely if the action is an `AnalyticsAction` (handled by `reduce` already, no double-tracking).
 2. Skips when `state.isOptedOut`.
-3. Calls `mapper.map(state, action)` and tracks each returned event via `service.track`, with `currentScreen` auto-attached as `screen` (unless the event already provides its own `screen`).
+3. Calls `mapper.events(oldState: before, newState: after, action: action)` and tracks each returned event via `service.track`, with `currentScreen` auto-attached as `screen` (unless the event already provides its own `screen`).
 
-Returning an empty array is the no-op case. The mapper closure is allowed to read freely from the post-reducer state — that's deliberately what gets passed in.
+Returning an empty array is the no-op case. Both the pre-reduce and post-reduce states are available via `AnalyticsMapper.onTransition`.
 
 ## Auto-identify semantics
 

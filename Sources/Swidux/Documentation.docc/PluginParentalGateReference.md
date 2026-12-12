@@ -20,11 +20,11 @@ The `Swidux` package vends each plugin as its own library product (`SwiduxParent
 
 ### ParentalGatePlugin
 
-A `MainActor`-bound domain plugin generic over the host app's root state and action types.
+A `@MainActor`-isolated `final class` domain plugin generic over the host app's root state and action types.
 
 ```swift
 @MainActor
-public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
+public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     public typealias State = RootState
     public typealias Action = RootAction
 
@@ -35,32 +35,46 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
         challengeSource: ParentalChallengeSource = .standard,
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
+        passPolicy: ParentalGatePassPolicy = .everyRequest,
         now: @escaping @Sendable () -> Date = { Date() },
-        keyValueStore: (any KeyValueStore)? = nil
+        keyValueStore: (any KeyValueStore)? = nil,
+        onAccepted: (@Sendable (String) -> RootAction?)? = nil
     )
 
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>?
+    public func flush() async
 }
 ```
 
-The three wiring closures follow the standard domain-plugin shape described in <doc:PluginArchitecture>: a keypath into the host's state, a lifter from local to root action, and an extractor from root to local action. The rest tune the rate limit:
+The three wiring closures follow the standard domain-plugin shape described in <doc:PluginArchitecture>: a keypath into the host's state, a lifter from local to root action, and an extractor from root to local action. The remaining parameters configure policy and persistence:
 
 - `attemptLimit` — consecutive wrong answers before a cooldown starts. Clamped to at least 1.
 - `cooldown` — how long every answer is refused once the limit is reached. Clamped to at least zero.
+- `passPolicy` — `.everyRequest` (default; satisfies Kids Category requirements by prompting on every `.request`) or `.perSession` (caches passed reasons in `passedReasons`).
 - `now` — the wall-clock read that stamps `cooldownUntil`. Inject a fixed or movable clock in tests.
 - `keyValueStore` — where the attempt count and cooldown deadline are persisted. Without one, the limit is **per process**: force-quitting the app and relaunching it starts over with no attempts counted and no cooldown. See <doc:PluginParentalGateReference#Rate-limit>.
+- `onAccepted` — optional mapping from an accepted `reason` string to a follow-up `RootAction` dispatched right after `.answerAccepted(reason:)`.
+
+### ParentalGatePassPolicy
+
+```swift
+public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
+    case everyRequest
+    case perSession
+}
+```
 
 ### ParentalGateState
 
-The state slice the plugin owns (`isPresented` and `isInCooldown` are available on both `ParentalGateState` and `ParentalGateStateObserver`).
+The state slice the plugin owns (`isPresented` and `isInCooldown` are available on both `ParentalGateState` and `ParentalGateStateObserver`). All stored fields are `public internal(set) var` so only `ParentalGatePlugin` mutates gate state.
 
 ```swift
 public struct ParentalGateState: Sendable, Equatable {
-    public var pendingReason: String?
-    public var challenge: MathChallenge?
-    public var attempts: Int
-    public var passedReasons: Set<String>
-    public var cooldownUntil: Date?
+    public internal(set) var pendingReason: String?
+    public internal(set) var challenge: MathChallenge?
+    public internal(set) var attempts: Int
+    public internal(set) var passedReasons: Set<String>
+    public internal(set) var cooldownUntil: Date?
 
     public var isPresented: Bool { pendingReason != nil }
     public var isInCooldown: Bool { cooldownUntil != nil }
@@ -73,17 +87,19 @@ public struct ParentalGateState: Sendable, Equatable {
         cooldownUntil: Date? = nil
     )
 
-    public static func hydrated(from store: any KeyValueStore) -> ParentalGateState
-    public static func hydrated(from store: any KeyValueStore, now: Date) -> ParentalGateState
+    public static func hydrated(
+        from store: any KeyValueStore,
+        now: Date = Date()
+    ) -> ParentalGateState
 }
 ```
 
 - `pendingReason` — non-`nil` while a challenge is active (`isPresented` is `pendingReason != nil`).
 - `challenge` — the currently-presented arithmetic problem.
 - `attempts` — count of incorrect submissions since the last success or cooldown; preserved when reopening the gate.
-- `passedReasons` — reasons already cleared this session (see action semantics below).
+- `passedReasons` — reasons already cleared when configured with `passPolicy: .perSession`.
 - `cooldownUntil` — while non-`nil` (`isInCooldown`), every answer is refused. Survives `.dismiss` and `.request`. Disable the submit control and show a countdown to it.
-- `hydrated(from:)` / `hydrated(from:now:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, and nothing else. `hydrated(from:)` preserves an elapsed persisted deadline so `.request` transitions cleanly; `hydrated(from:now:)` clears an already-elapsed `cooldownUntil` immediately.
+- `hydrated(from:now:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, pruning an already-elapsed `cooldownUntil` relative to `now` (which defaults to `Date()`).
 
 ### ParentalGateAction
 
@@ -96,13 +112,14 @@ public enum ParentalGateAction: Sendable, Equatable {
     case answerAccepted(reason: String)
     case answerRejected
     case cooldownExpired
+    case clearPassedReasons
 }
 ```
 
 ### MathChallenge
 
 ```swift
-public struct MathChallenge: Sendable, Equatable {
+public struct MathChallenge: Sendable, Hashable {
     public let left: Int
     public let right: Int
     public let op: Op
@@ -144,10 +161,11 @@ public struct ParentalChallengeSource: Sendable {
 
 Each `ParentalGateAction` case mutates the state slice as follows:
 
-- **`.request(reason:)`** — If `passedReasons` already contains `reason`, the plugin returns an effect that immediately dispatches `.answerAccepted(reason:)` and leaves `pendingReason` unchanged. Otherwise, it sets `pendingReason`, generates a fresh `challenge` (or keeps the existing active challenge if a duplicate `.request` arrives for the same `pendingReason`), and preserves the attempt count. During a cooldown it also re-arms the timer that dispatches `.cooldownExpired`.
+- **`.request(reason:)`** — When `passPolicy == .perSession` and `passedReasons` already contains `reason`, the plugin returns an effect that immediately dispatches `.answerAccepted(reason:)` (followed by `onAccepted?(reason)` if configured) and leaves `pendingReason` unchanged. Under the default `.everyRequest` policy, or when `reason` has not yet been passed, it sets `pendingReason`, generates a fresh `challenge` (or keeps the existing active challenge if a duplicate `.request` arrives for the same `pendingReason`), and preserves the attempt count. During a cooldown it also re-arms the timer that dispatches `.cooldownExpired`.
 - **`.dismiss`** — Clears `pendingReason` and `challenge`. Preserves attempts, cooldown, and `passedReasons`.
 - **`.regenerateChallenge`** — Replaces `challenge` with a freshly generated distinct one (retrying up to 8 times) while a prompt is active and not in cooldown; ignored during cooldown.
-- **`.submitAnswer(Int)`** — Validates against `challenge.expected` synchronously. A correct answer grants the pending reason and clears the challenge and attempts. A wrong answer increments attempts, generates a new challenge, and (when `cooldown > .zero`) starts a cooldown at the limit (when `cooldown == .zero`, `attempts` resets without setting `cooldownUntil`). The returned effect dispatches the corresponding notification. No-op during cooldown or when no challenge is pending.
+- **`.submitAnswer(Int)`** — Validates against `challenge.expected` synchronously. A correct answer clears the prompt and attempts (and adds `pendingReason` to `passedReasons` when `passPolicy == .perSession`), then dispatches `.answerAccepted(reason:)` and optional `onAccepted?(reason)`. A wrong answer increments attempts, generates a new challenge, and (when `cooldown > .zero`) starts a cooldown at the limit (when `cooldown == .zero`, `attempts` resets without setting `cooldownUntil`). The returned effect dispatches `.answerRejected` (and merges the cooldown timer if one started). No-op during cooldown or when no challenge is pending.
+- **`.clearPassedReasons`** — Removes all cached entries from `passedReasons`.
 
 ## SwiftUI modifier
 
@@ -194,11 +212,11 @@ The write happens in an effect as soon as either value changes. Without a store 
 
 **The device clock.** `cooldownUntil` is a wall-clock `Date`, because it has to survive a relaunch and drive a countdown. The plugin does not compare against it directly, though. The first time a process sees a deadline it pins it to the monotonic clock, and from then on moving the device clock neither skips the cooldown nor extends it. A deadline seen fresh (hydrated after a relaunch, or set by your own code) is first held to at most one `cooldown` from now, so a clock moved backward, or an edited store, cannot lock the gate for longer. Across a relaunch the persisted deadline is only as good as the wall clock: moving it forward before relaunching ends that cooldown early.
 
-### Session-pass behavior
+### Pass policies (`everyRequest` vs `perSession`)
 
-Once a reason is in `passedReasons`, subsequent `.request(reason:)` calls for that same reason short-circuit: the plugin dispatches `.answerAccepted(reason:)` immediately without presenting a challenge. This is intentional — it lets feature reducers re-issue the gate request after re-entering a flow, while only prompting the user once per session.
+Under the default `.everyRequest` `passPolicy`, `passedReasons` stays empty so every `.request(reason:)` presents a fresh challenge, matching App Store Kids Category requirements. Under `.perSession`, once a reason is in `passedReasons`, subsequent `.request(reason:)` calls for that same reason short-circuit and dispatch `.answerAccepted(reason:)` immediately without presenting a challenge.
 
-`passedReasons` is a `Set<String>`, so use distinct reason keys per gated action when you want them to clear independently. To force a re-challenge, mutate `state.parentalGate.passedReasons` from your own reducer (for example, in response to an `app/lock` action).
+`passedReasons` is a `Set<String>`, so under `.perSession` use distinct reason keys per gated action and dispatch `.clearPassedReasons` whenever you want to force re-authentication (for example, on returning from background).
 
 ## Customizing the challenge
 

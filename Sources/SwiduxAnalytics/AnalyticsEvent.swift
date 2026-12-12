@@ -4,7 +4,7 @@
 //
 
 /// A single analytics event: a name plus typed properties.
-public struct AnalyticsEvent: Sendable, Equatable {
+public struct AnalyticsEvent: Sendable, Equatable, Hashable {
     /// Event name (e.g. `"counter_added"`).
     public var name: String
     /// Event properties keyed by name.

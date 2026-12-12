@@ -155,7 +155,7 @@ public actor RecordingAnalyticsService: AnalyticsService {
     /// Creates an empty recorder.
     public init() {
         #if !DEBUG
-        Logger(subsystem: "Swidux", category: "Analytics").fault(
+        Logger(subsystem: "swidux", category: "analytics").fault(
             """
             RecordingAnalyticsService active in a Release build. It keeps every \
             analytics call in memory and sends nothing. Replace it with a real \

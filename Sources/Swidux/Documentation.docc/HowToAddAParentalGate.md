@@ -7,8 +7,8 @@ Gate sensitive actions — purchases, settings changes, leaving a kid-mode area 
 When you finish, your app will:
 
 - Hold a `ParentalGateState` slice in `AppState` and a `parentalGate` action case in `AppAction`.
-- Run `ParentalGatePlugin` as part of the store's plugin host.
-- Present a math-challenge sheet whenever a feature requests a gate, and resume the original action once the user solves it.
+- Wire `ParentalGatePlugin` into your `Store`.
+- Present a math-challenge sheet whenever a feature requests a gate, and trigger your gated action once the user solves it.
 
 For the API surface, see <doc:PluginParentalGateReference>. For how domain plugins fit into the dispatch lifecycle, see <doc:PluginArchitecture>.
 
@@ -46,7 +46,7 @@ nonisolated struct AppState: Equatable, Sendable {
 }
 
 // AppAction.swift
-enum AppAction: Sendable {
+enum AppAction: Sendable, Equatable {
     case parentalGate(ParentalGateAction)
     // … other cases
 }
@@ -64,7 +64,7 @@ case .parentalGate:
 
 ## Step 3: Wire the plugin
 
-Construct `ParentalGatePlugin` inside `Store.configured()` and register it with the plugin host. Use `ParentalChallengeSource.standard` for production:
+Construct `ParentalGatePlugin` inside `Store.configured()` and pass it to `Store(..., undo:plugins:)`. Use `ParentalChallengeSource.standard` for production, and keep the default `passPolicy: .everyRequest` for App Store Kids Category compliance (re-prompting every time the gate is requested) — or opt into `.perSession` when a feature should be unlocked for the session:
 
 ```swift
 // AppStore.swift
@@ -72,15 +72,21 @@ let parentalGatePlugin = ParentalGatePlugin<AppState, AppAction>(
     state: \.parentalGate,
     action: AppAction.parentalGate,
     extractAction: { if case .parentalGate(let a) = $0 { return a }; return nil },
-    challengeSource: .standard
+    challengeSource: .standard,
+    onAccepted: { reason in
+        reason == "purchase" ? .shop(.buyGems) : nil
+    }
 )
 
-let plugins = PluginHost<AppState, AppAction>()
-plugins.register(undoPlugin)
-plugins.register(parentalGatePlugin)
+let store = Store(
+    initialState: AppState(),
+    reducer: { ... },
+    undo: undoPlugin,
+    plugins: [parentalGatePlugin]
+)
 ```
 
-Domain plugins use only the `reduce` hook, so registration order relative to other domain plugins rarely matters.
+Domain plugins use only `reduce`, so order within `plugins` rarely matters relative to other domain plugins; `undoPlugin` is always passed in `undo:` so it frames all plugin mutations automatically.
 
 After three wrong answers in a row (`attemptLimit:`) the gate refuses every answer for 30 seconds (`cooldown:`). As wired above, that limit lives in memory, so it is **per process**: a child who force-quits the app from the switcher gets a fresh set of guesses on relaunch. To make it survive, give the plugin a `KeyValueStore` and hydrate the slice from the same store:
 
@@ -103,19 +109,15 @@ Only the attempt count and the cooldown deadline are stored; `passedReasons` sti
 
 ## Step 4: Gate an action
 
-Pick a stable reason key per gated action (for example `"purchase"`, `"settings"`, `"exit-kid-mode"`). In a view or feature reducer, check `passedReasons` before performing the work:
+Pick a stable reason key per gated action (for example `"purchase"`, `"settings"`, `"exit-kid-mode"`). With the default `.everyRequest` policy, dispatch `.parentalGate(.request(reason:))` unconditionally (if you opted into `passPolicy: .perSession`, check `store.parentalGate.passedReasons` or still dispatch `.request` to short-circuit cleanly):
 
 ```swift
 Button("Buy gems") {
-    if store.parentalGate.passedReasons.contains("purchase") {
-        store.send(.shop(.buyGems))
-    } else {
-        store.send(.parentalGate(.request(reason: "purchase")))
-    }
+    store.send(.parentalGate(.request(reason: "purchase")))
 }
 ```
 
-To resume the original action automatically once the user solves the challenge, listen for `.answerAccepted(reason:)` in the relevant feature reducer and re-dispatch:
+You can trigger the unlocked follow-up action either via the plugin's `onAccepted` parameter (Step 3) or by handling `.answerAccepted(reason:)` in your feature reducer:
 
 ```swift
 // ShopReducer.swift
@@ -123,10 +125,10 @@ func reduce(
     state: inout AppState,
     action: AppAction,
     environment: AppEnvironment
-) -> Effect? {
+) -> Effect<AppAction>? {
     switch action {
     case .parentalGate(.answerAccepted(let reason)) where reason == "purchase":
-        return Effect { send in await send(.shop(.buyGems)) }
+        return .send(.shop(.buyGems))
     default:
         return nil
     }
@@ -200,22 +202,15 @@ When the user submits a wrong answer, the plugin increments `attempts` and regen
 
 At the attempt limit the plugin sets `cooldownUntil` and refuses every answer, correct ones included, until it dispatches `.cooldownExpired` and clears it. Disabling Submit while `cooldownUntil` is non-`nil` makes that visible instead of silently swallowing the answer. It can't strand the sheet: the plugin arms the expiry when the limit is reached and re-arms it on every `.request` during a cooldown, so dismissing and reopening the gate always brings `.cooldownExpired` — including after a relaunch that hydrated a cooldown, or after the scene's effects were cancelled. The expiry follows the monotonic clock, so if the user changes the device clock the countdown text can read early or late, but the cooldown itself neither ends early nor runs long.
 
-## Reasons that should be passed once vs. always re-challenged
+## Controlling re-prompts (`ParentalGatePassPolicy`)
 
-The auto-pass behavior of `ParentalGateAction.request(reason:)` (see <doc:PluginParentalGateReference>) is a design choice: once a reason is in `passedReasons`, future `.request` calls for it short-circuit. That's the right default for low-stakes gates inside a single session — the user shouldn't solve the same problem every time they tap the same button.
+By default (`passPolicy: .everyRequest`), every `.request(reason:)` presents a fresh challenge even if the same reason succeeded earlier, matching App Store Guideline 1.3 (Kids Category) guidance.
 
-For higher-stakes gates that should always re-challenge, use a fresh reason key each time:
-
-```swift
-store.send(.parentalGate(.request(reason: "purchase-\(UUID().uuidString)")))
-```
-
-Or, more usefully, clear the relevant entries from `passedReasons` at meaningful boundaries — app launch, session timeout, or returning from background. Mutate the set directly from your own reducer:
+If a non-Kids flow should prompt only once per session, configure `passPolicy: .perSession`. Once a reason succeeds, it is recorded in `passedReasons` and subsequent `.request` calls for it short-circuit to `.answerAccepted`. Clear cached passes at meaningful session boundaries (such as backgrounding) by dispatching `.parentalGate(.clearPassedReasons)`:
 
 ```swift
 case .app(.didEnterBackground):
-    state.parentalGate.passedReasons.removeAll()
-    return nil
+    return .send(.parentalGate(.clearPassedReasons))
 ```
 
 ## Testing
@@ -234,8 +229,7 @@ For deterministic tests, swap the standard generator for `ParentalChallengeSourc
     )
 
     var state = AppState()
-    state.parentalGate.pendingReason = "settings"
-    state.parentalGate.challenge = challenge
+    _ = plugin.reduce(state: &state, action: .parentalGate(.request(reason: "settings")))
 
     let effect = try #require(
         plugin.reduce(state: &state, action: .parentalGate(.submitAnswer(5)))

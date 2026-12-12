@@ -48,7 +48,7 @@ nonisolated struct AppState: Equatable, Sendable {
 // AppAction.swift
 import SwiduxAnalytics
 
-enum AppAction: Sendable {
+enum AppAction: Sendable, Equatable {
     case analytics(AnalyticsAction)
     // … other cases
 }
@@ -120,17 +120,18 @@ Return promptly from each method. The plugin calls the service one call at a tim
 
 ### Previews and tests
 
-Use the built-in `MockAnalyticsService` for previews that don't need to check anything, and `RecordingAnalyticsService` for tests (see *Testing* below). Both are backend-agnostic, so neither changes when you switch provider:
+Use the built-in `NoOpAnalyticsService` (`.noOp`) for previews that don't need to check anything, and `RecordingAnalyticsService` for tests (see *Testing* below). Both are backend-agnostic, so neither changes when you switch provider:
 
 ```swift
-let service = MockAnalyticsService()
+let service = NoOpAnalyticsService()
+// Or via static shorthand: let service: any AnalyticsService = .noOp
 ```
 
 If you're on Path A, `SwiduxMixpanelAnalytics` ships its own recording stand-in for previews and tests, which also records Mixpanel's consent controls. See its [DocC reference](https://heirloomlogic.github.io/SwiduxMixpanelAnalytics/documentation/swiduxmixpanelanalytics/).
 
 ## Step 4: Declare an event mapper
 
-The mapper is where you decide which actions become tracked events and what properties they carry. It runs in `afterReduce` for every non-analytics action while the user is opted in.
+The mapper is where you decide which actions become tracked events and what properties they carry. It runs in `didReduce` (after auto-identify in `afterReduce`) for every non-analytics action while the user is opted in.
 
 ```swift
 import SwiduxAnalytics
@@ -152,7 +153,7 @@ let mapper = AnalyticsMapper<AppState, AppAction> { state, action in
 }
 ```
 
-A single action can produce zero, one, or several events. The mapper closure is allowed to read freely from `state` — that's deliberately what gets passed in, post-reducer.
+A single action can produce zero, one, or several events. For state-boundary events, use `AnalyticsMapper.onTransition { oldState, newState, action in ... }` to inspect both pre-reduce and post-reduce state.
 
 ## Step 5: Configure auto-identify
 
@@ -174,7 +175,7 @@ let identity = AnalyticsIdentity<AppState>(
 
 ## Step 6: Wire the plugin
 
-Construct `AnalyticsPlugin` where the app can keep a reference to it, and register it on the `PluginHost` inside your `Store.configured()` factory. `Store` has no typed accessor for a registered plugin, and Step 10 needs the plugin itself to flush with a deadline:
+Construct `AnalyticsPlugin` where the app can keep a reference to it, and pass it in your `Store.configured()` factory. Keeping a reference lets Step 10 flush with a bounded deadline:
 
 ```swift
 import SwiduxAnalytics
@@ -197,17 +198,19 @@ extension AnalyticsPlugin where RootState == AppState, RootAction == AppAction {
 
 extension Store where State == AppState, Action == AppAction {
     static func configured(analytics: AppAnalytics = .configured()) -> AppStore {
-        let plugins = PluginHost<AppState, AppAction>()
-        // … register undo and other plugins first
-        plugins.register(analytics)
-        return Store(initialState: AppState(), reducer: { … }, plugins: plugins)
+        Store(
+            initialState: AppState(),
+            reducer: { state, action in ... },
+            undo: undoPlugin,
+            plugins: [analytics]
+        )
     }
 }
 ```
 
 ## Step 7: Track screen views
 
-Dispatch `.analytics(.screenView(_:))` from your view's `.onAppear` (or equivalent navigation hook). The plugin updates `state.analytics.currentScreen` and emits a `screen_view` event with `screen_name` plus any extra properties.
+Attach `.trackScreen(_:properties:store:action:)` to your view — or dispatch `.analytics(.screenView(_:))` directly. `.trackScreen` records a screen view on appearance *and* whenever the screen name or properties change while the view stays mounted (such as detail views reused across items). The plugin updates `state.analytics.currentScreen` and emits a `screen_view` event with `screen_name` plus any extra properties:
 
 ```swift
 struct ProfileView: View {
@@ -215,7 +218,7 @@ struct ProfileView: View {
 
     var body: some View {
         Form { /* … */ }
-            .onAppear { store.send(.analytics(.screenView("Profile"))) }
+            .trackScreen("Profile", store: store, action: AppAction.analytics)
     }
 }
 ```
@@ -286,7 +289,7 @@ return Store(
     reducer: { state, action in
         reducer.reduce(state: &state, action: action, environment: environment)
     },
-    plugins: plugins
+    plugins: [analytics]
 )
 ```
 
