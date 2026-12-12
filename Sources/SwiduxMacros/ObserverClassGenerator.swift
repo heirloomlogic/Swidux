@@ -6,9 +6,11 @@ func generateObserverClass(
     properties: [ClassifiedProperty],
     accessLevel: String?,
     useExplicitClassAccess: Bool = true,
-    availability: [String] = []
+    availability: [String] = [],
+    nestedFunctionTypeAliases: Set<String> = []
 ) -> DeclSyntax {
     let className = "\(unquotedIdentifier(structName))Observer"
+    let unquotedStructName = unquotedIdentifier(structName)
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
     let effectiveClassPrefix = useExplicitClassAccess ? accessPrefix : ""
 
@@ -21,7 +23,7 @@ func generateObserverClass(
     }.joined(separator: "\n")
 
     let memberwiseParams = properties.map { prop -> String in
-        "\(prop.name): \(parameterTypeName(for: prop))"
+        "\(prop.name): \(parameterTypeName(for: prop, structName: unquotedStructName, nestedFunctionTypeAliases: nestedFunctionTypeAliases))"
     }.joined(separator: ", ")
 
     let initAssignments = properties.map { prop in
@@ -50,13 +52,26 @@ func generateObserverClass(
     return DeclSyntax(stringLiteral: source)
 }
 
-private func parameterTypeName(for prop: ClassifiedProperty) -> String {
+private func parameterTypeName(
+    for prop: ClassifiedProperty,
+    structName: String,
+    nestedFunctionTypeAliases: Set<String>
+) -> String {
     let base = prop.observerTypeName
     guard prop.kind == .leaf else { return base }
-    return needsEscaping(prop.typeSyntax) ? "@escaping \(base)" : base
+    let escapes = needsEscaping(
+        prop.typeSyntax,
+        structName: structName,
+        nestedFunctionTypeAliases: nestedFunctionTypeAliases
+    )
+    return escapes ? "@escaping \(base)" : base
 }
 
-private func needsEscaping(_ type: TypeSyntax) -> Bool {
+private func needsEscaping(
+    _ type: TypeSyntax,
+    structName: String,
+    nestedFunctionTypeAliases: Set<String>
+) -> Bool {
     if type.is(FunctionTypeSyntax.self) {
         return true
     }
@@ -66,7 +81,11 @@ private func needsEscaping(_ type: TypeSyntax) -> Bool {
         only.firstName == nil,
         only.secondName == nil
     {
-        return needsEscaping(only.type)
+        return needsEscaping(
+            only.type,
+            structName: structName,
+            nestedFunctionTypeAliases: nestedFunctionTypeAliases
+        )
     }
     if let attributed = type.as(AttributedTypeSyntax.self) {
         let hasEscaping = attributed.attributes.contains { attr in
@@ -76,7 +95,24 @@ private func needsEscaping(_ type: TypeSyntax) -> Bool {
         if hasEscaping {
             return false
         }
-        return needsEscaping(attributed.baseType)
+        return needsEscaping(
+            attributed.baseType,
+            structName: structName,
+            nestedFunctionTypeAliases: nestedFunctionTypeAliases
+        )
+    }
+    if let identifier = type.as(IdentifierTypeSyntax.self),
+        identifier.genericArgumentClause == nil
+    {
+        return nestedFunctionTypeAliases.contains(unquotedIdentifier(identifier.name.text))
+    }
+    if let member = type.as(MemberTypeSyntax.self),
+        member.genericArgumentClause == nil,
+        let base = member.baseType.as(IdentifierTypeSyntax.self),
+        base.genericArgumentClause == nil,
+        base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
+    {
+        return nestedFunctionTypeAliases.contains(unquotedIdentifier(member.name.text))
     }
     return false
 }

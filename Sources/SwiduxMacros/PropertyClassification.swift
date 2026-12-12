@@ -223,8 +223,12 @@ struct ClassifiedProperty {
     }
 }
 
-func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty] {
-    let nestedTypeNames = collectNestedTypeDeclarations(of: structDecl).nestedTypeNames
+func classifyProperties(
+    of structDecl: StructDeclSyntax,
+    nestedTypeNames: Set<String>? = nil
+) -> [ClassifiedProperty] {
+    let resolvedNestedTypeNames =
+        nestedTypeNames ?? collectNestedTypeDeclarations(of: structDecl).nestedTypeNames
     return structDecl.memberBlock.members.compactMap { member -> ClassifiedProperty? in
         guard let varDecl = member.decl.as(VariableDeclSyntax.self) else { return nil }
         let keyword = varDecl.bindingSpecifier.tokenKind
@@ -243,7 +247,7 @@ func classifyProperties(of structDecl: StructDeclSyntax) -> [ClassifiedProperty]
         let observerTypeSyntax = qualifyNestedTypes(
             in: typeSyntax,
             of: structDecl,
-            nestedTypeNames: nestedTypeNames
+            nestedTypeNames: resolvedNestedTypeNames
         )
         let isConstant = keyword == .keyword(.let)
         let defaultValue = binding.initializer?.value

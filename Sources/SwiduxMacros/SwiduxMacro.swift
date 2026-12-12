@@ -28,7 +28,11 @@ extension SwiduxMacro: PeerMacro {
         }
 
         diagnoseSkippedStoredProperties(of: structDecl, in: context)
-        let properties = classifyProperties(of: structDecl)
+        let nestedDeclarations = collectNestedTypeDeclarations(of: structDecl)
+        let properties = classifyProperties(
+            of: structDecl,
+            nestedTypeNames: nestedDeclarations.nestedTypeNames
+        )
 
         diagnosePrivateNestedTypes(
             of: structDecl,
@@ -126,7 +130,8 @@ extension SwiduxMacro: PeerMacro {
                 properties: properties,
                 accessLevel: accessLevel,
                 useExplicitClassAccess: useExplicitClassAccess,
-                availability: availability
+                availability: availability,
+                nestedFunctionTypeAliases: nestedDeclarations.nestedFunctionTypeAliases
             )
         ]
     }

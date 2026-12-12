@@ -244,4 +244,43 @@ struct StoreBindingTests {
         binding.wrappedValue = [entity]
         #expect(store.items == [entity])
     }
+
+    @Test("bindUndoManager tracker detaches previous store when store instance swaps and on disappear")
+    @MainActor
+    func undoManagerTrackerSwapsAndDetachesStores() {
+        let storeA = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let storeB = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let manager1 = UndoManager()
+        let manager2 = UndoManager()
+        let tracker = BoundStoreTracker<BindingTestState, BindingTestAction>()
+
+        tracker.bind(store: storeA, undoManager: manager1)
+        #expect(storeA.undoManager === manager1)
+
+        // Swapping to storeB detaches storeA and binds storeB.
+        tracker.bind(store: storeB, undoManager: manager1)
+        #expect(storeA.undoManager == nil)
+        #expect(storeB.undoManager === manager1)
+
+        // Swapping environment undoManager updates storeB.
+        tracker.bind(store: storeB, undoManager: manager2)
+        #expect(storeB.undoManager === manager2)
+
+        // Another view taking over storeB is preserved on disappear.
+        let externalManager = UndoManager()
+        storeB.undoManager = externalManager
+        tracker.detach(store: storeB, undoManager: manager2)
+        #expect(storeB.undoManager === externalManager)
+
+        // Matching undoManager is cleared on disappear.
+        tracker.bind(store: storeA, undoManager: manager1)
+        tracker.detach(store: storeA, undoManager: manager1)
+        #expect(storeA.undoManager == nil)
+    }
 }
