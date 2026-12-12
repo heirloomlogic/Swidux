@@ -675,6 +675,48 @@ extension EffectCancellationRaceTests {
 
         #expect(!ran.value)
     }
+
+    @Test("An effect launched by an onCancel action still suppresses stale sends when cancelled")
+    func onCancelLaunchedEffectSuppressesStaleSends() async {
+        let startedA = AsyncStream<Void>.makeStream()
+        let startedB = AsyncStream<Void>.makeStream()
+        let resumeB = AsyncStream<Void>.makeStream()
+        let stale = TestEntity(name: "stale-from-b")
+        let store = Store<TestState, TestAction>(initialState: .init()) { state, action in
+            switch action {
+            case .noOp:
+                return Effect.cancellable(id: "A", onCancel: .effectAction("start-B")) { _ in
+                    startedA.continuation.yield()
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+            case .effectAction("start-B"):
+                return Effect.cancellable(id: "B") { send in
+                    startedB.continuation.yield()
+                    for await _ in resumeB.stream { break }
+                    await send(.insert(stale))
+                }
+            case .insert(let value):
+                state.items.append(value)
+                return nil
+            default:
+                return nil
+            }
+        }
+
+        store.send(.noOp)
+        for await _ in startedA.stream { break }
+
+        store.cancel(id: "A")
+        for await _ in startedB.stream { break }
+
+        store.cancel(id: "B")
+        resumeB.continuation.yield()
+        while store.hasInFlightEffects { await Task.yield() }
+
+        #expect(store.items.isEmpty)
+    }
 }
 
 @MainActor

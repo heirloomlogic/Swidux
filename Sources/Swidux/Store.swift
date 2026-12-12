@@ -218,7 +218,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     public func send(_ action: Action) {
         if isAcceptingCancelReport {
             isAcceptingCancelReport = false
-            dispatch(action)
+            ScopeCancellation.$isDeliveringReport.withValue(false) {
+                dispatch(action)
+            }
             return
         }
         if isDispatching {
@@ -291,13 +293,14 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         for plugin in plugins {
             plugin.afterReduce(state: &next, action: action)
         }
-        for plugin in plugins {
-            plugin.didReduce(before: before, after: next, action: action)
-        }
 
         self.state = next
         State.apply(next, to: observer)
         syncUndoState()
+
+        for plugin in plugins {
+            plugin.didReduce(before: before, after: next, action: action)
+        }
 
         // One platform step per snapshot. A coalesced action shares the step
         // its run opened, and registering it anyway left the Edit menu and
@@ -344,17 +347,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         // Weak `registrar`, so binding the context does not retain the store.
         let context = EffectContext(
             registrar: self, taskID: id, enclosingScopes: declared.map { [$0.token] } ?? [])
-        let task = Task { @concurrent [weak self, declared] in
-            await EffectContext.$current.withValue(context) {
-                do {
-                    try await eff.run(send, declaredScope: declared)
-                } catch is CancellationError {
-                    // Expected on teardown / cancelEffects() / cancel(id:) — not an error.
-                } catch {
-                    effectLogger.error("Unhandled effect error: \(String(describing: error))")
+        let task = ScopeCancellation.$isDeliveringReport.withValue(false) {
+            Task { @concurrent [weak self, declared] in
+                await EffectContext.$current.withValue(context) {
+                    do {
+                        try await eff.run(send, declaredScope: declared)
+                    } catch is CancellationError {
+                        // Expected on teardown / cancelEffects() / cancel(id:) — not an error.
+                    } catch {
+                        effectLogger.error("Unhandled effect error: \(String(describing: error))")
+                    }
                 }
+                await self?.effectFinished(id)
             }
-            await self?.effectFinished(id)
         }
         var handle = EffectHandle(task: task)
         if let declared {

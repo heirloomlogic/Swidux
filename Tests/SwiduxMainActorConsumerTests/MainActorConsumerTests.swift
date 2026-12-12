@@ -395,4 +395,51 @@ struct MainActorConsumerTests {
     nonisolated private func readObserveEffectID() -> AnyHashable {
         PaywallPlugin<ConsumerState, ConsumerAction>.observeEffectID
     }
+
+    @Test("Effect.map accepts default-@MainActor closures and helper functions")
+    func effectMapWithMainActorTransform() async {
+        let box = MainActorActionBox()
+        func lift(_ value: Int) -> ConsumerAction {
+            box.count += 1
+            return .setCount(value)
+        }
+
+        let started = AsyncStream<Void>.makeStream()
+        let store = Store<ConsumerState, ConsumerAction>(
+            initialState: ConsumerState(deviceID: "dev"),
+            reducer: { state, action in
+                switch action {
+                case .load:
+                    let child: Effect<Int> = .cancellable(id: "mapped", onCancel: 42) { _ in
+                        started.continuation.yield()
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                    }
+                    return child.map(lift)
+                case .increment:
+                    return Effect<Int>.send(5).map { value in
+                        box.count += 10
+                        return .setCount(value)
+                    }
+                case .setCount(let count):
+                    state.count = count
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.load)
+        for await _ in started.stream { break }
+        store.cancel(id: "mapped")
+        #expect(store.count == 42)
+        #expect(box.count == 1)
+
+        store.send(.increment)
+        while store.count != 5 { await Task.yield() }
+        #expect(store.count == 5)
+        #expect(box.count == 11)
+    }
 }

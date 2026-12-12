@@ -17,7 +17,7 @@ public struct Effect<Action: Sendable>: Sendable {
         case single(
             operation: @Sendable (@escaping Send<Action>) async throws -> Void,
             cancellation: EffectCancellation?,
-            onCancel: (@Sendable () -> Action)?
+            onCancel: (@MainActor @Sendable () -> Action)?
         )
         case merged([Effect<Action>])
         case concatenated([Effect<Action>])
@@ -30,7 +30,7 @@ public struct Effect<Action: Sendable>: Sendable {
         return nil
     }
 
-    var onCancel: (@Sendable () -> Action)? {
+    var onCancel: (@MainActor @Sendable () -> Action)? {
         if case .single(_, _, let onCancel) = kind { return onCancel }
         return nil
     }
@@ -47,7 +47,7 @@ public struct Effect<Action: Sendable>: Sendable {
 
     init(
         cancellation: EffectCancellation,
-        onCancel: (@Sendable () -> Action)? = nil,
+        onCancel: (@MainActor @Sendable () -> Action)? = nil,
         operation: @escaping @Sendable (@escaping Send<Action>) async throws -> Void
     ) {
         self.kind = .single(operation: operation, cancellation: cancellation, onCancel: onCancel)
@@ -259,7 +259,7 @@ public struct Effect<Action: Sendable>: Sendable {
     /// Transforms dispatched actions while preserving cancellation metadata
     /// and combinator structure.
     public func map<MappedAction: Sendable>(
-        _ transform: @escaping @Sendable (Action) -> MappedAction
+        _ transform: @escaping @MainActor @Sendable (Action) -> MappedAction
     ) -> Effect<MappedAction> {
         switch kind {
         case .merged(let children):
@@ -271,7 +271,7 @@ public struct Effect<Action: Sendable>: Sendable {
                 try await operation { action in send(transform(action)) }
             }
             guard let cancellation else { return Effect<MappedAction>(mapped) }
-            var mappedOnCancel: (@Sendable () -> MappedAction)?
+            var mappedOnCancel: (@MainActor @Sendable () -> MappedAction)?
             if let onCancel {
                 mappedOnCancel = { transform(onCancel()) }
             }
@@ -282,7 +282,7 @@ public struct Effect<Action: Sendable>: Sendable {
     func wrappingCancellable(
         id: AnyHashableSendable,
         cancelInFlight: Bool,
-        onCancel: (@Sendable () -> Action)?
+        onCancel: (@MainActor @Sendable () -> Action)?
     ) -> Effect<Action> {
         if case .single(let operation, nil, nil) = kind {
             return Effect(

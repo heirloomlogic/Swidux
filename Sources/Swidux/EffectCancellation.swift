@@ -79,8 +79,11 @@ final class ScopeCancellation: Sendable {
     /// Binds the work to cancel. Cancels it at once if cancellation was signalled.
     func attach(_ task: Task<some Sendable, some Error>) {
         let cancelled = state.withLock { state in
-            state.cancelWork = { task.cancel() }
-            return state.isSignalled
+            if state.isSignalled { return true }
+            if !state.isFinished {
+                state.cancelWork = { task.cancel() }
+            }
+            return false
         }
         if cancelled { task.cancel() }
     }
@@ -90,7 +93,10 @@ final class ScopeCancellation: Sendable {
     /// hop later; a cancellation landing in between has nothing left to
     /// cancel, and must not report that it did.
     func finish() {
-        state.withLock { $0.isFinished = true }
+        state.withLock {
+            $0.isFinished = true
+            $0.cancelWork = nil
+        }
     }
 
     /// Claims cancellation before any task is signalled, so cancelling an
@@ -107,7 +113,9 @@ final class ScopeCancellation: Sendable {
             let work = state.withLock { state -> (@Sendable () -> Void)? in
                 guard !state.isSignalled else { return nil }
                 state.isSignalled = true
-                return state.cancelWork
+                let work = state.cancelWork
+                state.cancelWork = nil
+                return work
             }
             work?()
         }
@@ -184,7 +192,7 @@ extension Effect {
         onCancel: Action? = nil,
         _ operation: @escaping @Sendable (@escaping Send<Action>) async throws -> Void
     ) -> Effect<Action> {
-        var cancelReport: (@Sendable () -> Action)?
+        var cancelReport: (@MainActor @Sendable () -> Action)?
         if let onCancel {
             cancelReport = { onCancel }
         }
@@ -209,7 +217,7 @@ extension Effect {
         cancelInFlight: Bool = false,
         onCancel: Action? = nil
     ) -> Effect<Action> {
-        var cancelReport: (@Sendable () -> Action)?
+        var cancelReport: (@MainActor @Sendable () -> Action)?
         if let onCancel {
             cancelReport = { onCancel }
         }

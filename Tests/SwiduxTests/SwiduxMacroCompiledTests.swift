@@ -522,6 +522,38 @@ struct SwiduxMacroCompiledTests {
         #expect(underscoreStore._foo == 2)
         #expect(underscoreStore.foo.value == 2)
     }
+
+    @Test("Parenthesized function-typed properties compile and project cleanly")
+    func parenthesizedFunctionTypedPropertiesCompile() {
+        let called = SendableBox(0)
+        let directStore = Store<ParenthesizedClosureState, Int>(
+            initialState: ParenthesizedClosureState(
+                onStep: { called.value = $0 },
+                onSendable: { called.value += 10 },
+                onOptional: { called.value += 100 }
+            ),
+            reducer: { state, delta in
+                let prev = state.onStep
+                state.onStep = { value in prev(value + delta) }
+                return nil
+            }
+        )
+        directStore.send(2)
+        directStore.onStep(5)
+        #expect(called.value == 7)
+        directStore.onSendable()
+        #expect(called.value == 17)
+        directStore.onOptional?()
+        #expect(called.value == 117)
+
+        let defaultStore = Store<ParenthesizedClosureState, Int>(
+            initialState: ParenthesizedClosureState(),
+            reducer: { _, _ in nil }
+        )
+        #expect(defaultStore.onOptional == nil)
+        defaultStore.onStep(1)
+        defaultStore.onSendable()
+    }
 }
 
 @Swidux
@@ -611,4 +643,16 @@ private nonisolated struct SliceUnderscoreSiblingState: Equatable, Sendable {
     @Slice var foo: PinnedState = .init()
     // swift-format-ignore: NoLeadingUnderscores
     var _foo: Int = 0
+}
+
+@Swidux
+private nonisolated struct ParenthesizedClosureState: Equatable, Sendable {
+    var id: Int = 0
+    var onStep: ((@Sendable (Int) -> Void)) = { _ in }
+    var onSendable: (@Sendable () -> Void) = {}
+    var onOptional: (@Sendable () -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && (lhs.onOptional == nil) == (rhs.onOptional == nil)
+    }
 }

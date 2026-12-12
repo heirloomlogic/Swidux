@@ -53,19 +53,30 @@ func generateObserverClass(
 private func parameterTypeName(for prop: ClassifiedProperty) -> String {
     let base = prop.observerTypeName
     guard prop.kind == .leaf else { return base }
-    if prop.typeSyntax.is(FunctionTypeSyntax.self) {
-        return "@escaping \(base)"
+    return needsEscaping(prop.typeSyntax) ? "@escaping \(base)" : base
+}
+
+private func needsEscaping(_ type: TypeSyntax) -> Bool {
+    if type.is(FunctionTypeSyntax.self) {
+        return true
     }
-    if let attributed = prop.typeSyntax.as(AttributedTypeSyntax.self),
-        attributed.baseType.is(FunctionTypeSyntax.self)
+    if let tuple = type.as(TupleTypeSyntax.self),
+        tuple.elements.count == 1,
+        let only = tuple.elements.first,
+        only.firstName == nil,
+        only.secondName == nil
     {
+        return needsEscaping(only.type)
+    }
+    if let attributed = type.as(AttributedTypeSyntax.self) {
         let hasEscaping = attributed.attributes.contains { attr in
             guard case .attribute(let syntax) = attr else { return false }
             return syntax.attributeName.trimmedDescription == "escaping"
         }
-        if !hasEscaping {
-            return "@escaping \(base)"
+        if hasEscaping {
+            return false
         }
+        return needsEscaping(attributed.baseType)
     }
-    return base
+    return false
 }
