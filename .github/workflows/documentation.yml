@@ -4,16 +4,19 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    paths:
+      - 'Sources/**/Documentation.docc/**'
+      - 'Package.swift'
+      - '.github/workflows/documentation.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A deploy, so runs serialise rather than cancel: killing a gh-pages publish
-# halfway leaves the branch in a half-written state.
 concurrency:
-  group: pages-deploy
-  cancel-in-progress: false
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -58,6 +61,7 @@ jobs:
             --disable-indexing \
             --transform-for-static-hosting \
             --hosting-base-path /Swidux \
+            --warnings-as-errors \
             --output-path ./docs
 
       - name: Create .nojekyll file
@@ -81,8 +85,14 @@ jobs:
           if-no-files-found: error
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Serialize gh-pages deploys rather than canceling mid-publish.
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
     # This job runs no package code — it only moves the artifact the build
     # job already produced onto gh-pages — so it's the only place that holds
     # write access.
