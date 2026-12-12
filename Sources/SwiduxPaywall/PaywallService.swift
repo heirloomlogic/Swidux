@@ -21,6 +21,9 @@ public protocol PaywallService: Sendable {
     func restorePurchases() async throws -> EntitlementSnapshot
     /// Clears any cached entitlement state held by the service (for example on
     /// sign-out or reset). Defaults to a no-op returning `true`.
+    ///
+    /// Called synchronously on `@MainActor` during `.paywall(.reset)`; actor
+    /// conformers therefore implement it as `nonisolated`.
     @discardableResult
     func clearCache() -> Bool
 }

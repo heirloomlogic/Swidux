@@ -391,7 +391,8 @@ struct MainActorConsumerTests {
                 if case .paywall(let action) = root { return action }
                 return nil
             },
-            service: MockPaywallService(isPro: true)
+            service: MockPaywallService(isPro: true),
+            openURL: { _ in box.count += 1 }
         )
         var paywallProbeState = ConsumerState(deviceID: "dev")
         _ = paywallPlugin.reduce(state: &paywallProbeState, action: .paywall(.request(reason: "pro")))

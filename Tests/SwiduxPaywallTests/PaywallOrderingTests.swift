@@ -663,6 +663,166 @@ struct PaywallOrderingTests {
         #expect(appStore.paywall.isPro == false)
         #expect(appStore.paywall.isLoading == false)
     }
+
+    @Test("back-to-back refresh then reset cancels all reads and finishes cleanly in TestStore")
+    @MainActor
+    func backToBackRefreshThenResetCompletesCleanly() async throws {
+        let service = CancellableSleepingReadPaywallService()
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let testStore = TestStore(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        try testStore.send(.paywall(.refreshCustomerInfo)) {
+            $0.paywall.isLoading = true
+        }
+        await service.waitForStarts(1)
+
+        // Second refresh cancels the first via PaywallRefreshEffectID(cancelInFlight: true).
+        try testStore.send(.paywall(.refreshCustomerInfo))
+        await service.waitForStarts(2)
+
+        try testStore.send(.paywall(.reset)) {
+            $0.paywall = PaywallState()
+        }
+        _ = try await testStore.receive(description: "reset refreshCancelled") {
+            if case .paywall(.refreshCancelled) = $0 { return true }
+            return false
+        }
+        try await testStore.finish()
+    }
+
+    @Test("re-entrant cancelEffects preserves cancelledAwaitingReport so refreshCancelled clears isLoading")
+    @MainActor
+    func doubleCancelEffectsPreservesCancelledAwaitingReport() async throws {
+        let service = SuspendedPaywallService()
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let reentrant = ReentrantCancelPlugin()
+        let appStore = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin, reentrant]
+        )
+        reentrant.store = appStore
+
+        appStore.send(.paywall(.refreshCustomerInfo))
+        await service.waitForRead()
+        #expect(appStore.paywall.isLoading == true)
+
+        appStore.cancelEffects()
+        #expect(appStore.paywall.isLoading == false)
+
+        await service.finishRead(snapshot: EntitlementSnapshot(isPro: true))
+    }
+
+    @Test("reset with synchronous didReduce re-observe keeps new observation stream alive")
+    @MainActor
+    func resetWithSynchronousReobserveInDidReduceKeepsNewStreamAlive() async throws {
+        let service = MultiStreamPaywallService()
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let reobserver = ReobserveOnResetPlugin()
+        let appStore = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin, reobserver]
+        )
+        reobserver.store = appStore
+        defer { appStore.cancelEffects() }
+
+        appStore.send(.paywall(.observeCustomerInfo))
+        #expect(plugin.isObservingCustomerInfo == true)
+        let stream1 = await service.nextStream()
+        stream1.yield(EntitlementSnapshot(isPro: true))
+        try await pollUntil { appStore.paywall.isPro }
+
+        appStore.send(.paywall(.reset))
+        #expect(plugin.isObservingCustomerInfo == true)
+        let stream2 = await service.nextStream()
+
+        stream2.yield(EntitlementSnapshot(isPro: false, hasPermanentLicense: true))
+        try await pollUntil { appStore.paywall.hasPermanentLicense }
+        #expect(plugin.isObservingCustomerInfo == true)
+
+        // Old stream must stay isolated even after .customerInfoStreamEnded drained.
+        stream1.yield(EntitlementSnapshot(isPro: true))
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(appStore.paywall.isPro == false)
+        #expect(plugin.isObservingCustomerInfo == true)
+
+        stream1.finish()
+        stream2.finish()
+        try await pollUntil { !plugin.isObservingCustomerInfo }
+    }
+}
+
+private actor CancellableSleepingReadPaywallService: PaywallService {
+    private var startedCount = 0
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func customerInfo() async throws -> EntitlementSnapshot {
+        startedCount += 1
+        waiters.removeValue(forKey: startedCount)?.resume()
+        try await Task.sleep(for: .seconds(60))
+        return EntitlementSnapshot(isPro: true)
+    }
+
+    func waitForStarts(_ count: Int) async {
+        guard startedCount < count else { return }
+        await withCheckedContinuation { waiters[count] = $0 }
+    }
+
+    nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
+    func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+}
+
+@MainActor
+private final class ReentrantCancelPlugin: SwiduxPlugin {
+    typealias State = StreamLifecycleRoot
+    typealias Action = StreamLifecycleAction
+
+    weak var store: Store<StreamLifecycleRoot, StreamLifecycleAction>?
+    private var didReenter = false
+
+    func cancel() {
+        guard !didReenter else { return }
+        didReenter = true
+        store?.cancelEffects()
+    }
+}
+
+@MainActor
+private final class ReobserveOnResetPlugin: SwiduxPlugin {
+    typealias State = StreamLifecycleRoot
+    typealias Action = StreamLifecycleAction
+
+    weak var store: Store<StreamLifecycleRoot, StreamLifecycleAction>?
+    private var reobserved = false
+
+    func didReduce(before: StreamLifecycleRoot, after: StreamLifecycleRoot, action: StreamLifecycleAction) {
+        guard !reobserved, case .paywall(.reset) = action else { return }
+        reobserved = true
+        store?.send(.paywall(.observeCustomerInfo))
+    }
 }
 
 @Swidux
