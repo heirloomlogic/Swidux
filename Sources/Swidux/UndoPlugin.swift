@@ -40,9 +40,9 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     private var lastWasCoalescing = false
     private let maxDepth: Int
 
-    private let isUndoable: @Sendable (Action) -> Bool
-    private let isCoalescing: @Sendable (Action) -> Bool
-    private let actionNameProvider: (@Sendable (Action) -> String?)?
+    private let isUndoable: @MainActor (Action) -> Bool
+    private let isCoalescing: @MainActor (Action) -> Bool
+    private let actionNameProvider: (@MainActor (Action) -> String?)?
 
     /// Creates an undo controller.
     ///
@@ -62,9 +62,9 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     ///     `UndoManager` steps ("Undo <name>"). Defaults to `nil`.
     public init(
         maxDepth: Int = 100,
-        isUndoable: @escaping @Sendable (Action) -> Bool = { _ in true },
-        coalescing: @escaping @Sendable (Action) -> Bool = { _ in false },
-        actionName: (@Sendable (Action) -> String?)? = nil
+        isUndoable: @escaping @MainActor (Action) -> Bool = { _ in true },
+        coalescing: @escaping @MainActor (Action) -> Bool = { _ in false },
+        actionName: (@MainActor (Action) -> String?)? = nil
     ) {
         self.maxDepth = maxDepth
         self.isUndoable = isUndoable
@@ -88,7 +88,7 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     }
 
     /// Discards all recorded undo and redo history.
-    public func clear() {
+    package func clear() {
         undoStack.removeAll()
         undoHead = 0
         redoStack.removeAll()

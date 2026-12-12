@@ -158,7 +158,7 @@ func availabilityAttributes(
         }
     }
     if includeEnclosingContainers {
-        for container in lexicalContext.reversed().compactMap({ $0.asProtocol(DeclGroupSyntax.self) }) {
+        for container in lexicalContext.reversed().compactMap({ $0.asProtocol((any DeclGroupSyntax).self) }) {
             collect(container.attributes)
         }
     }
@@ -281,7 +281,7 @@ func unsupportedStructDiagnostics(
         diagnostics.append(Diagnostic(node: generics, message: SwiduxDiagnostic.genericStruct))
     }
     for contextNode in lexicalContext {
-        guard let declGroup = contextNode.asProtocol(DeclGroupSyntax.self) else {
+        guard let declGroup = contextNode.asProtocol((any DeclGroupSyntax).self) else {
             diagnostics.append(
                 Diagnostic(node: structDecl.structKeyword, message: SwiduxDiagnostic.localScopeStruct))
             break
@@ -319,7 +319,7 @@ func unsupportedStructDiagnostics(
                 )
             ))
     }
-    let containers = lexicalContext.compactMap { $0.asProtocol(DeclGroupSyntax.self) }
+    let containers = lexicalContext.compactMap { $0.asProtocol((any DeclGroupSyntax).self) }
     if containers.dropLast().contains(where: { AccessLevel($0.modifiers) == .private }) {
         diagnostics.append(
             Diagnostic(

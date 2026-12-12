@@ -9,7 +9,7 @@
 public import Foundation
 
 /// Failures reported by ``TestStore`` assertions.
-public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable {
+public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable, Hashable {
     /// State after reduction did not match the expected mutation closure.
     case stateMismatch(expected: String, actual: String)
     /// The next received action did not match the expected action or predicate.

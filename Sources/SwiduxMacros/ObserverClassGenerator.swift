@@ -13,7 +13,7 @@ func generateObserverClass(
     let effectiveClassPrefix = useExplicitClassAccess ? accessPrefix : ""
 
     let memberLines = properties.map { prop -> String in
-        let isImmutable = prop.kind == .nested || prop.isConstant
+        let isImmutable = prop.kind == .nested
         let binding = isImmutable ? "let" : "var"
         let access = memberAccessPrefix(structAccess: accessLevel, member: prop.accessLevel)
         let setter = isImmutable ? "" : leafSetterPrefix(structAccess: accessLevel, member: prop.accessLevel)

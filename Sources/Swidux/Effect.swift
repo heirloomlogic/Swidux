@@ -153,14 +153,29 @@ public struct Effect<Action: Sendable>: Sendable {
     func run(_ send: @escaping Send<Action>, declaredScope: (token: UUID, scope: ActiveScope)?) async throws {
         switch kind {
         case .merged(let children):
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            let firstError = await withTaskGroup(of: (any Error)?.self) { group -> (any Error)? in
                 for child in children {
                     group.addTask {
-                        try await child.run(send, declaredScope: nil)
+                        do {
+                            try await child.run(send, declaredScope: nil)
+                            return nil
+                        } catch is CancellationError {
+                            return nil
+                        } catch {
+                            return error
+                        }
                     }
                 }
-                try await group.waitForAll()
+                var captured: (any Error)?
+                for await error in group {
+                    if captured == nil, let error {
+                        captured = error
+                    }
+                }
+                return captured
             }
+            try Task.checkCancellation()
+            if let firstError { throw firstError }
 
         case .concatenated(let children):
             for child in children {

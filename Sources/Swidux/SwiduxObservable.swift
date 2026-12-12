@@ -40,9 +40,8 @@ public protocol SwiduxObservable: Equatable, Sendable {
     @MainActor
     static func makeObserver(from state: Self) -> Observer
 
-    /// Unpack: diff the snapshot against the observer and assign only changed
-    /// properties. Triggers `@Observable` notifications only for properties
-    /// that actually changed.
+    /// Projects canonical state onto the observer tree. Triggers `@Observable`
+    /// notifications only for properties that actually changed.
     @MainActor
     static func apply(_ snapshot: Self, to observer: Observer)
 

@@ -451,6 +451,77 @@ struct SwiduxMacroCompiledTests {
         #expect(store.limit == ModernErgonomicState.defaultLimit)
         #expect(store.slice.label == "before")
     }
+
+    @Test("Replacing slice or root state syncs leaf let observers and Undo restores undefaulted lets")
+    func leafLetsSyncObserverAndRestoreOnUndo() {
+        let store = Store<LetSyncRootState, String>(
+            initialState: LetSyncRootState(
+                id: "root-1",
+                pinned: PinnedState(value: 10),
+                child: LetSyncSlice(tag: "v1")
+            ),
+            reducer: { state, nextTag in
+                state = LetSyncRootState(
+                    id: "root-2",
+                    pinned: PinnedState(value: 99),
+                    child: LetSyncSlice(tag: nextTag)
+                )
+                return nil
+            },
+            undo: UndoPlugin<LetSyncRootState, String>()
+        )
+
+        let rootIDHits = Mutex(0)
+        let sliceTagHits = Mutex(0)
+        withObservationTracking {
+            _ = store.id
+        } onChange: {
+            rootIDHits.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = store.child.tag
+        } onChange: {
+            sliceTagHits.withLock { $0 += 1 }
+        }
+
+        store.send("v2")
+        #expect(store.id == "root-2")
+        #expect(store.child.tag == "v2")
+        #expect(rootIDHits.withLock { $0 } == 1)
+        #expect(sliceTagHits.withLock { $0 } == 1)
+
+        // Undo restores undefaulted `id` and `child`, while keeping `pinned` (restoresOnUndo == false).
+        store.undo()
+        #expect(store.state.id == "root-1")
+        #expect(store.id == "root-1")
+        #expect(store.child.tag == "v1")
+        #expect(store.state.pinned.value == 99)
+    }
+
+    @Test("Private extension and @Slice underscore-sibling compile and project cleanly")
+    func privateExtensionAndSliceUnderscoreCompile() {
+        let extStore = Store<PrivateExtHost.State, Int>(
+            initialState: PrivateExtHost.State(),
+            reducer: { state, delta in
+                state.count += delta
+                return nil
+            }
+        )
+        extStore.send(4)
+        #expect(extStore.count == 4)
+
+        let underscoreStore = Store<SliceUnderscoreSiblingState, Int>(
+            initialState: SliceUnderscoreSiblingState(),
+            reducer: { state, delta in
+                state._foo += delta
+                state.foo.value += delta
+                return nil
+            }
+        )
+        underscoreStore.send(2)
+        #expect(underscoreStore._foo == 2)
+        #expect(underscoreStore.foo.value == 2)
+    }
 }
 
 @Swidux
@@ -511,4 +582,33 @@ private nonisolated struct EphemeralBox: Hashable, Sendable, SwiduxObservable {
     @MainActor static func makeObserver(from _: Self) -> Observer { Observer() }
     @MainActor static func apply(_: Self, to _: Observer) {}
     static func applyRestore(from _: Self, to _: inout Self) {}
+}
+
+@Swidux
+private nonisolated struct LetSyncSlice: Equatable, Sendable {
+    let tag: String
+}
+
+@Swidux
+private nonisolated struct LetSyncRootState: Equatable, Sendable {
+    let id: String
+    let pinned: PinnedState
+    @Slice var child: LetSyncSlice
+}
+
+private enum PrivateExtHost {}
+
+// swift-format-ignore: NoAccessLevelOnExtensionDeclaration
+private extension PrivateExtHost {
+    @Swidux
+    nonisolated struct State: Equatable, Sendable {
+        var count: Int = 0
+    }
+}
+
+@Swidux
+private nonisolated struct SliceUnderscoreSiblingState: Equatable, Sendable {
+    @Slice var foo: PinnedState = .init()
+    // swift-format-ignore: NoLeadingUnderscores
+    var _foo: Int = 0
 }

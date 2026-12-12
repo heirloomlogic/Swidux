@@ -7,6 +7,7 @@
 
 import Foundation
 import Swidux
+import Synchronization
 import Testing
 
 @Suite("Store plugin lifecycle")
@@ -147,5 +148,97 @@ struct StorePluginLifecycleTests {
 
         // Deinit also calls `plugin.cancel()`.
         #expect(spy.cancelCount == 2)
+    }
+
+    @Test("cancelled flush returns false and skips subsequent plugins on both timeout and unbounded paths")
+    func cancelledFlushStopsEarlyAndReturnsFalse() async throws {
+        for useTimeout in [false, true] {
+            let log = SendableBox<[String]>([])
+            let firstEntered = AsyncStream<Void>.makeStream()
+            let releaseFirst = AsyncStream<Void>.makeStream()
+            defer {
+                firstEntered.continuation.finish()
+                releaseFirst.continuation.finish()
+            }
+
+            final class BlockingPlugin: SwiduxPlugin {
+                typealias State = TestState
+                typealias Action = TestAction
+                let entered: AsyncStream<Void>.Continuation
+                let release: AsyncStream<Void>
+                let log: SendableBox<[String]>
+
+                init(
+                    entered: AsyncStream<Void>.Continuation,
+                    release: AsyncStream<Void>,
+                    log: SendableBox<[String]>
+                ) {
+                    self.entered = entered
+                    self.release = release
+                    self.log = log
+                }
+
+                func flush() async {
+                    log.value.append("first.start")
+                    entered.yield()
+                    for await _ in release { break }
+                    log.value.append("first.end")
+                }
+            }
+
+            let first = BlockingPlugin(
+                entered: firstEntered.continuation,
+                release: releaseFirst.stream,
+                log: log
+            )
+            let second = LifecycleSpy(label: "second", log: log)
+            let store = Store<TestState, TestAction>(
+                initialState: TestState(),
+                reducer: { _, _ in nil },
+                plugins: [first, second]
+            )
+
+            let flushTask = Task { @MainActor in
+                if useTimeout {
+                    await store.flush(timeout: .seconds(5))
+                } else {
+                    await store.flush()
+                }
+            }
+
+            for await _ in firstEntered.stream { break }
+            flushTask.cancel()
+            releaseFirst.continuation.yield()
+
+            let finished = await flushTask.value
+            #expect(finished == false)
+            #expect(!log.value.contains("second.flush"))
+        }
+    }
+
+    @Test("deinit off the main thread still cancels registered plugins")
+    func offMainDeinitCancelsPlugins() async throws {
+        let log = SendableBox<[String]>([])
+        let spy = LifecycleSpy(label: "offmain", log: log)
+
+        let holder = Mutex<Store<TestState, TestAction>?>(
+            Store<TestState, TestAction>(
+                initialState: TestState(),
+                reducer: { _, _ in nil },
+                plugins: [spy]
+            )
+        )
+
+        await Task.detached {
+            let taken = holder.withLock { slot -> Store<TestState, TestAction>? in
+                let current = slot
+                slot = nil
+                return current
+            }
+            _ = taken
+        }.value
+
+        try await poll(until: { spy.cancelCount == 1 })
+        #expect(spy.cancelCount == 1)
     }
 }

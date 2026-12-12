@@ -164,11 +164,16 @@ private final class PrivateNestedTypeFinder: SyntaxVisitor {
 
     override func visit(_ node: MemberTypeSyntax) -> SyntaxVisitorContinueKind {
         let name = unquotedIdentifier(node.name.text)
-        if let base = node.baseType.as(IdentifierTypeSyntax.self),
-            unquotedIdentifier(base.name.text) == structName,
-            privateTypeNames.contains(name)
-        {
-            hits.append((Syntax(node), name))
+        if privateTypeNames.contains(name) {
+            if let base = node.baseType.as(IdentifierTypeSyntax.self),
+                base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
+            {
+                hits.append((Syntax(node), name))
+            } else if let base = node.baseType.as(MemberTypeSyntax.self),
+                unquotedIdentifier(base.name.text) == structName
+            {
+                hits.append((Syntax(node), name))
+            }
         }
         return .visitChildren
     }

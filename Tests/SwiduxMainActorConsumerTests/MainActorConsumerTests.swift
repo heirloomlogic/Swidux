@@ -48,6 +48,34 @@ nonisolated enum ConsumerAction: Sendable, Equatable {
     case paywall(PaywallAction)
 }
 
+private struct ConsumerReducer: SwiduxReducer {
+    struct Environment: Sendable {
+        var step: Int
+    }
+
+    func reduce(
+        state: inout ConsumerState,
+        action: ConsumerAction,
+        environment: Environment
+    ) -> Effect<ConsumerAction>? {
+        switch action {
+        case .increment:
+            state.count += environment.step
+            return nil
+        case .load:
+            return .send(.loaded)
+        case .loaded:
+            state.phase = .loaded
+            return nil
+        case .setCount(let count):
+            state.count = count
+            return nil
+        case .analytics, .featureFlags, .killswitch, .parentalGate, .paywall:
+            return nil
+        }
+    }
+}
+
 extension BoolFlag {
     fileprivate static let consumerBanner = BoolFlag("consumer_banner")
 }
@@ -224,5 +252,70 @@ struct MainActorConsumerTests {
             $0.phase = .loaded
         }
         try await testStore.finish()
+    }
+
+    @Test("LoggingPlugin, UndoPlugin, SwiduxReducer, bindings, and value conformances work under @MainActor default")
+    func loggingUndoReducerBindingAndConformancesUnderMainActor() {
+        var loggedActions: [ConsumerAction] = []
+        var loggedDiffs: [(ConsumerAction, Int, Int)] = []
+        var undoTitleRequests = 0
+
+        let actionLogger = LoggingPlugin<ConsumerState, ConsumerAction>(
+            filter: { action in
+                if case .setCount = action { return false }
+                return true
+            },
+            log: { action in
+                loggedActions.append(action)
+            }
+        )
+        let diffLogger = LoggingPlugin<ConsumerState, ConsumerAction>(
+            logDiff: { action, before, after in
+                loggedDiffs.append((action, before.count, after.count))
+            }
+        )
+        let undo = UndoPlugin<ConsumerState, ConsumerAction>(
+            isUndoable: {
+                if case .increment = $0 { return true }
+                return false
+            },
+            actionName: { _ in
+                undoTitleRequests += 1
+                return "Increment"
+            }
+        )
+
+        let store = Store(
+            initialState: ConsumerState(deviceID: "dev"),
+            reducer: ConsumerReducer(),
+            environment: ConsumerReducer.Environment(step: 3),
+            undo: undo,
+            plugins: [actionLogger, diffLogger]
+        )
+
+        let binding = store.binding(\.count, animation: .default) { .setCount($0) }
+        store.send(.increment)
+        #expect(store.count == 3)
+        #expect(store.canUndo)
+        #expect(undoTitleRequests == 1)
+        #expect(loggedActions == [.increment])
+        #expect(loggedDiffs.count == 1)
+        #expect(loggedDiffs.first?.1 == 0 && loggedDiffs.first?.2 == 3)
+
+        binding.wrappedValue = 10
+        #expect(store.count == 10)
+        #expect(loggedActions == [.increment])
+        #expect(loggedDiffs.count == 2)
+
+        store.clearUndoHistory()
+        #expect(!store.canUndo)
+
+        // Core public value conformances.
+        #expect(KeychainKeyValueStore.Accessibility.allCases.count == 5)
+        #expect(Set(KeychainKeyValueStore.Accessibility.allCases).count == 5)
+        let lookupSet: Set<KeyValueLookupResult<Int>> = [.found(1), .missing, .unreadable]
+        #expect(lookupSet.count == 3)
+        let errorSet: Set<TestStoreError> = [.inFlightEffectsRemaining(timeout: .seconds(1))]
+        #expect(errorSet.count == 1)
     }
 }

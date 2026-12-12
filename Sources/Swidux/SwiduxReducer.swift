@@ -5,8 +5,6 @@
 //  Protocol defining the reducer contract.
 //
 
-import Foundation
-
 /// A reducer that transforms state in response to actions.
 ///
 /// Conforming types implement the core business logic of the application.

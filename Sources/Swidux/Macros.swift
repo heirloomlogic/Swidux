@@ -10,8 +10,8 @@
 /// conformance for a value-type state struct.
 ///
 /// Apply `@Swidux` to a `nonisolated struct` that conforms to `Equatable` and
-/// `Sendable`. The macro emits `<StructName>Observer` and bridges pack, unpack,
-/// and undo restoration between the struct and its observer.
+/// `Sendable`. The macro emits `<StructName>Observer` and bridges one-way
+/// observer projection and undo restoration between the struct and its observer.
 @attached(peer, names: suffixed(Observer))
 @attached(
     extension,

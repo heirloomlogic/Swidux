@@ -28,19 +28,19 @@ enum SwiduxDiagnostic: DiagnosticMessage {
             return "@Swidux can only be applied to structs"
         case .requiresTypeAnnotation:
             return
-                "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would silently reset instead of being observed"
+                "Stored properties need an explicit type annotation (var name: Type = …); a property with an inferred type is invisible to the macro, so its value would not be observed or restored on undo"
         case .singleBindingPerDeclaration:
             return
-                "Declare each stored property separately (var a: Int; var b: Int); only the first binding of a combined declaration is visible to the macro, so the rest would silently reset instead of being observed"
+                "Declare each stored property separately (var a: Int; var b: Int); combined declarations are skipped by the macro, so their values would not be observed or restored on undo"
         case .privateNestedType(let name, let enclosing):
             return
                 "Nested type '\(name)' is private and inaccessible from the generated '\(enclosing)Observer' peer in the same file; widen '\(name)' to fileprivate or internal"
         case .storedPropertyInIfConfig:
             return
-                "Stored properties inside #if are not supported; they are invisible to the macro, so their values would silently reset instead of being observed. Declare the property unconditionally and move the #if into its type or value"
+                "Stored properties inside #if are not supported; they are invisible to the macro, so their values would not be observed or restored on undo. Declare the property unconditionally and move the #if into its type or value"
         case .requiresIdentifierPattern:
             return
-                "Declare each stored property with a plain name (var a: Int); a tuple-pattern property is invisible to the macro, so its values would silently reset instead of being observed"
+                "Declare each stored property with a plain name (var a: Int); a tuple-pattern property is invisible to the macro, so its values would not be observed or restored on undo"
         case .lazyStoredProperty:
             return
                 "lazy stored properties are not supported; the generated code reads every stored property from an immutable value, which can't run a lazy initializer. Store the value eagerly or make it computed"

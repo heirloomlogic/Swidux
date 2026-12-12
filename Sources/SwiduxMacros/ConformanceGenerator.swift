@@ -22,7 +22,6 @@ func generateConformanceExtension(
     }.joined(separator: ",\n")
 
     let applyLines = properties.compactMap { prop -> String? in
-        guard !prop.isConstant else { return nil }
         switch prop.kind {
         case .nested:
             return "        \(prop.baseTypeName).apply(snapshot.\(prop.name), to: observer.\(prop.name))"
@@ -32,9 +31,8 @@ func generateConformanceExtension(
     }.joined(separator: "\n")
 
     let restoreLines = properties.compactMap { prop -> String? in
-        if prop.isConstant {
-            guard prop.defaultValue == nil else { return nil }
-            return "        self.\(prop.name) = current.\(prop.name)"
+        if prop.isConstant, prop.defaultValue != nil {
+            return nil
         }
         let call = "_SwiduxRestore.restored(current.\(prop.name), from: snapshot.\(prop.name))"
         return "        self.\(prop.name) = \(call)"

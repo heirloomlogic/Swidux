@@ -403,14 +403,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     deinit {
         for handle in effectTasks.values { handle.task.cancel() }
         // Take the store's steps out of the Edit menu and cancel plugin tasks.
-        // `UndoManager` and plugins belong to the main thread, where a UI-owned
-        // store is released; released anywhere else, undo steps stay inert.
+        // `UndoManager` belongs to the main thread; plugin cancellation hops to
+        // `@MainActor` if a store is released on a background thread.
         if Thread.isMainThread {
             let target = undoTarget
             let plugins = self.plugins
             MainActor.assumeIsolated {
                 for plugin in plugins { plugin.cancel() }
                 undoManager?.removeAllActions(withTarget: target)
+            }
+        } else {
+            let plugins = self.plugins
+            Task { @MainActor in
+                for plugin in plugins { plugin.cancel() }
             }
         }
     }
@@ -547,9 +552,10 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         guard !Task.isCancelled else { return false }
         guard let timeout else {
             for plugin in plugins {
+                if Task.isCancelled { return false }
                 await plugin.flush()
             }
-            return true
+            return !Task.isCancelled
         }
         guard timeout > .zero else { return false }
         let clampedTimeout = min(timeout, .seconds(31_536_000))
@@ -557,9 +563,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         let (winner, finishLine) = AsyncStream<Bool>.makeStream()
         let flushTask = Task { @MainActor in
             for plugin in plugins {
+                if Task.isCancelled { return }
                 await plugin.flush()
             }
-            finishLine.yield(true)
+            if !Task.isCancelled {
+                finishLine.yield(true)
+            }
         }
         let timerTask = Task { @concurrent in
             try await Task.sleep(for: clampedTimeout)
@@ -574,6 +583,8 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             var signals = winner.makeAsyncIterator()
             return await signals.next() ?? false
         } onCancel: {
+            flushTask.cancel()
+            timerTask.cancel()
             finishLine.finish()
         }
     }
@@ -647,7 +658,10 @@ private struct EffectHandle {
 
 extension Store: EffectCancellationRegistrar {
     func register(_ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>) {
-        guard let handle = effectTasks[taskID], !handle.task.isCancelled else { return }
+        guard let handle = effectTasks[taskID],
+            !handle.task.isCancelled,
+            sparing.allSatisfy({ handle.scopes[$0]?.cancellation.isCancelled == false })
+        else { return }
         if cancelInFlight {
             // Concurrent same-id scopes in this effect are replaced like any
             // other; only the scopes enclosing the new one are spared.
