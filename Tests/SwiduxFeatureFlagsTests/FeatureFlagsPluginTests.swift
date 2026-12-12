@@ -1321,6 +1321,144 @@ struct FeatureFlagsPluginTests {
         try await cancelEffect?({ cancelledActions.append($0) })
         #expect(cancelledActions == [.featureFlags(.refreshCancelled)])
     }
+
+    @Test("ConfigWriter retries persistence via flush and subsequent identical refreshSucceeded after failed write")
+    func configWriterRetriesAfterFailedWrite() async throws {
+        let config = FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 100)])
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        // 1. Failed write re-stages config so an explicit flush() retries and persists it.
+        let store1 = FailableWriteFeatureFlagsStore()
+        let plugin1 = makePlugin(keyValueStore: store1)
+        var state1 = TestState()
+        let persist1 = plugin1.reduce(
+            state: &state1,
+            action: .featureFlags(.refreshSucceeded(config, fetchedAt: t0))
+        )
+        try await persist1?({ _ in })
+        #expect(!store1.contains(.featureFlagsConfigV3))
+
+        store1.setAllowWrites(true)
+        await plugin1.flush()
+        #expect(store1.contains(.featureFlagsConfigV3))
+        #expect(store1.value(.featureFlagsConfigV3)?.config == config)
+
+        // 2. Identical refreshSucceeded retries persistence when previous flush failed.
+        let store2 = FailableWriteFeatureFlagsStore()
+        let plugin2 = makePlugin(keyValueStore: store2)
+        var state2 = TestState()
+        let firstAttempt = plugin2.reduce(
+            state: &state2,
+            action: .featureFlags(.refreshSucceeded(config, fetchedAt: t0))
+        )
+        try await firstAttempt?({ _ in })
+        #expect(!store2.contains(.featureFlagsConfigV3))
+
+        store2.setAllowWrites(true)
+        let secondAttempt = try #require(
+            plugin2.reduce(
+                state: &state2,
+                action: .featureFlags(.refreshSucceeded(config, fetchedAt: t0.addingTimeInterval(5)))
+            )
+        )
+        try await secondAttempt({ _ in })
+        #expect(store2.contains(.featureFlagsConfigV3))
+    }
+
+    @Test("programmatic invalid rollout and variant weights are rejected in startRefresh and refreshSucceeded")
+    func invalidDefinitionsRejectedInRefresh() async throws {
+        let badRollout = FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 150)])
+        let badVariants = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "b": .variant(variants: [
+                    .init(value: "control", weight: 60),
+                    .init(value: "treatment", weight: 20),
+                ])
+            ]
+        )
+
+        for invalid in [badRollout, badVariants] {
+            let service = MockFeatureFlagsService(outcome: .success(invalid))
+            let plugin = makePlugin(service: service)
+            var fetchState = TestState()
+            let effect = try #require(plugin.reduce(state: &fetchState, action: .featureFlags(.forceRefresh)))
+            var actions: [FeatureFlagsAction] = []
+            try await effect {
+                if case .featureFlags(let local) = $0 { actions.append(local) }
+            }
+            #expect(plugin.failureLog.lastLogged != nil)
+            #expect(actions.contains { if case .refreshFailed = $0 { true } else { false } })
+            #expect(!actions.contains { if case .refreshSucceeded = $0 { true } else { false } })
+
+            var directState = TestState()
+            directState.featureFlags.isFetching = true
+            let followUp = plugin.reduce(
+                state: &directState,
+                action: .featureFlags(.refreshSucceeded(invalid, fetchedAt: Date()))
+            )
+            #expect(followUp == nil)
+            #expect(directState.featureFlags.isFetching == false)
+            #expect(directState.featureFlags.lastFetchError != nil)
+            #expect(directState.featureFlags.config == .empty)
+        }
+    }
+
+    @Test("zero timeout honors cancellation after uncancelled fetch returns")
+    func zeroTimeoutChecksPostFetchCancellation() async throws {
+        let service = GatedFeatureFlagsService(
+            returning: FeatureFlagsConfig(version: 1, flags: ["x": .boolean(rollout: 100)])
+        )
+        let plugin = makePlugin(service: service, fetchTimeout: .zero)
+        var state = TestState()
+        let effect = try #require(
+            plugin.reduce(state: &state, action: .featureFlags(.forceRefresh))
+        )
+        let task = Task {
+            var actions: [TestAction] = []
+            try await effect { actions.append($0) }
+            return actions
+        }
+        await service.waitUntilParked()
+        task.cancel()
+        service.release()
+        let actions = try await task.value
+
+        #expect(actions == [.featureFlags(.refreshCancelled)])
+    }
+
+    @Test("cancelled exposure effect rolls back dedup so future exposure fires")
+    func cancelledExposureRollsBackDeduplication() async throws {
+        let log = ExposureLog()
+        let plugin = makePlugin(
+            onExposure: { key, value in
+                log.append(key, value)
+                return .exposed(key, value)
+            }
+        )
+        var state = TestState(
+            featureFlags: FeatureFlagsState(
+                config: FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
+            )
+        )
+
+        let firstEffect = try #require(
+            plugin.reduce(state: &state, action: .featureFlags(.recordExposure(of: BoolFlag("flag"))))
+        )
+        let cancelledTask = Task { try await firstEffect { _ in } }
+        cancelledTask.cancel()
+        _ = try? await cancelledTask.value
+        #expect(log.all.isEmpty)
+
+        // Because the first exposure effect was cancelled before firing, a repeat attempt must still fire.
+        let retryEffect = try #require(
+            plugin.reduce(state: &state, action: .featureFlags(.recordExposure(of: BoolFlag("flag"))))
+        )
+        var recordedActions: [TestAction] = []
+        try await retryEffect { recordedActions.append($0) }
+        #expect(log.all.count == 1)
+        #expect(recordedActions == [.exposed("flag", .bool(true))])
+    }
 }
 
 @Swidux
@@ -1411,6 +1549,81 @@ private final class SlowFirstFeatureFlagsStore: KeyValueStore {
     func removeValue<Value>(for key: KVKey<Value>) -> Bool { backing.removeValue(for: key) }
 
     func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
+}
+
+private final class FailableWriteFeatureFlagsStore: KeyValueStore {
+    private let backing = InMemoryKeyValueStore()
+    private let allowWrites = Mutex(false)
+
+    func setAllowWrites(_ allowed: Bool) {
+        allowWrites.withLock { $0 = allowed }
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        guard allowWrites.withLock({ $0 }) else { return false }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool { backing.removeValue(for: key) }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
+}
+
+private final class GatedFeatureFlagsService: FeatureFlagsService {
+    private struct GateState {
+        var parked = false
+        var released = false
+        var fetchCont: CheckedContinuation<Void, Never>?
+        var parkWaiter: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(GateState())
+    private let config: FeatureFlagsConfig
+
+    init(returning config: FeatureFlagsConfig) {
+        self.config = config
+    }
+
+    func fetch() async throws -> FeatureFlagsConfig {
+        await withCheckedContinuation { continuation in
+            let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+                s.parked = true
+                if s.released {
+                    continuation.resume()
+                    return nil
+                }
+                s.fetchCont = continuation
+                defer { s.parkWaiter = nil }
+                return s.parkWaiter
+            }
+            waiter?.resume()
+        }
+        return config
+    }
+
+    func waitUntilParked() async {
+        await withCheckedContinuation { continuation in
+            let ready = state.withLock { s in
+                if s.parked { return true }
+                s.parkWaiter = continuation
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let cont = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.released = true
+            defer { s.fetchCont = nil }
+            return s.fetchCont
+        }
+        cont?.resume()
+    }
 }
 
 private struct DelayedFeatureFlagsService: FeatureFlagsService {

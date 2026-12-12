@@ -26,17 +26,17 @@
 /// ```
 public struct AnalyticsIdentity<State>: Sendable {
     /// Returns the active user's ID for the current state, or `nil` for anonymous.
-    public let userID: @Sendable (State) -> String?
+    public let userID: @MainActor (State) -> String?
 
     /// Returns the people-properties to attach when identifying. Re-evaluated
     /// every non-analytics dispatch; `identify` re-fires whenever the
     /// returned dictionary differs from the last value sent.
-    public let userProperties: @Sendable (State) -> [String: AnalyticsValue]
+    public let userProperties: @MainActor (State) -> [String: AnalyticsValue]
 
     /// Creates an identity source with explicit closures.
     public init(
-        userID: @escaping @Sendable (State) -> String?,
-        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+        userID: @escaping @MainActor (State) -> String?,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue] = { _ in [:] }
     ) {
         self.userID = userID
         self.userProperties = userProperties
@@ -48,9 +48,10 @@ extension AnalyticsIdentity {
     /// lifecycle (signed-out auth): `AnalyticsIdentity(userID: \.auth.currentUserID)`.
     /// `nil → value` fires `identify`; `value → nil` fires `reset`. For an
     /// always-present ID, use the `KeyPath<State, String>` overload.
+    @MainActor
     public init(
-        userID keyPath: any KeyPath<State, String?> & Sendable,
-        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+        userID keyPath: KeyPath<State, String?>,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue] = { _ in [:] }
     ) {
         self.init(
             userID: { state in state[keyPath: keyPath] },
@@ -62,9 +63,10 @@ extension AnalyticsIdentity {
     /// `AnalyticsIdentity(userID: \.deviceID)`. State holds a non-optional
     /// `String`. Use the `KeyPath<State, String?>` overload for IDs that may
     /// be absent (signed-out auth).
+    @MainActor
     public init(
-        userID keyPath: any KeyPath<State, String> & Sendable,
-        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+        userID keyPath: KeyPath<State, String>,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue] = { _ in [:] }
     ) {
         self.init(
             userID: { state in state[keyPath: keyPath] },

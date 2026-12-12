@@ -6,10 +6,10 @@
 /// A source of math challenges for the parental gate.
 public struct ParentalChallengeSource: Sendable {
     /// Produces a fresh challenge each time it is called.
-    public var generate: @Sendable () -> MathChallenge
+    public var generate: @MainActor () -> MathChallenge
 
     /// Creates a source from a closure that generates a challenge on demand.
-    public init(generate: @escaping @Sendable () -> MathChallenge) {
+    public init(generate: @escaping @MainActor () -> MathChallenge) {
         self.generate = generate
     }
 

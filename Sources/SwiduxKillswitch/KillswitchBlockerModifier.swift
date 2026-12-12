@@ -124,44 +124,52 @@ struct KillswitchBlockerView: View {
     let message: String?
     let onUpdate: (() -> Void)?
 
+    #if os(watchOS)
+    private let horizontalPadding: CGFloat = 12
+    private let verticalPadding: CGFloat = 8
+    #else
+    private let horizontalPadding: CGFloat = 32
+    private let verticalPadding: CGFloat = 16
+    #endif
+
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(.regularMaterial)
                 .ignoresSafeArea()
 
-            GeometryReader { proxy in
-                ScrollView {
-                    VStack(spacing: 16) {
-                        Text(title ?? "Update Required")
-                            .font(.title2.bold())
-                            .multilineTextAlignment(.center)
-                            .accessibilityAddTraits(.isHeader)
+            ScrollView {
+                VStack(spacing: 16) {
+                    Text(title ?? "Update Required")
+                        .font(.title2.bold())
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
 
-                        Text(message ?? "This version is no longer supported.")
-                            .font(.body)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(32)
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                    Text(message ?? "This version is no longer supported.")
+                        .font(.body)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
                 }
-                .safeAreaInset(edge: .bottom) {
-                    if let onUpdate {
-                        Button(action: onUpdate) {
-                            Text("Update")
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .accessibilityHint("Opens the update page in your browser or App Store")
-                        .padding(.horizontal, 32)
-                        .padding(.vertical, 16)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, verticalPadding)
+                .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical)
             }
+            .safeAreaInset(edge: .bottom) {
+                if let onUpdate {
+                    Button(action: onUpdate) {
+                        Text("Update")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .accessibilityHint("Opens the update page in your browser or App Store")
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
     }
 }

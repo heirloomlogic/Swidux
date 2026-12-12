@@ -65,6 +65,45 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
     /// `false` when any scalar flag value holds a non-finite `Double`.
     var hasOnlyFiniteDoubles: Bool { flags.values.allSatisfy(\.isFinite) }
 
+    /// Returns a diagnostic message when the config has an unsupported version
+    /// or contains an invalid programmatic flag definition, or `nil` when valid.
+    func validationErrorMessage() -> String? {
+        guard version == 1 else {
+            return "Unsupported feature-flags config version \(version)."
+        }
+        for (key, definition) in flags {
+            switch definition {
+            case .boolean(let rollout):
+                guard (0...100).contains(rollout) else {
+                    return
+                        "Feature flag '\(key)' has invalid boolean rollout \(rollout) (must be in 0...100)."
+                }
+            case .variant(let variants):
+                guard !variants.isEmpty else {
+                    return "Feature flag '\(key)' has no variants."
+                }
+                guard variants.count <= 256 else {
+                    return "Feature flag '\(key)' exceeds 256 variants."
+                }
+                guard variants.allSatisfy({ (0...100).contains($0.weight) }) else {
+                    return "Feature flag '\(key)' has variant weight outside 0...100."
+                }
+                let total = variants.reduce(0) { min(101, $0 + $1.weight) }
+                guard total == 100 else {
+                    return "Feature flag '\(key)' variant weights must sum to 100 (got \(total))."
+                }
+            case .value(let value):
+                guard value.isFinite else {
+                    return "Feature-flags config contains a non-finite Double."
+                }
+            }
+        }
+        return nil
+    }
+
+    /// `true` when the config passes structural and semantic validation.
+    var isValid: Bool { validationErrorMessage() == nil }
+
     /// One `flags` entry, decoded as a ``FlagDefinition`` only when this build
     /// knows its `type`.
     private struct Entry: Decodable {

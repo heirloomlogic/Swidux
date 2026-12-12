@@ -157,6 +157,7 @@ public struct KillswitchService: Sendable {
                 return cached.config
             },
             saveCached: { config in
+                guard config.version == 1 else { return }
                 freshCache.save(config)
                 guard let data = try? JSONEncoder().encode(CachedConfig(endpoint: origin, config: config))
                 else { return }

@@ -30,8 +30,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     private let extractAction: @MainActor (RootAction) -> KillswitchAction?
     private let service: KillswitchService
     private let appVersion: @MainActor () -> String
-    private let openURL: @Sendable (URL) async -> Void
+    private let openURL: @MainActor (URL) async -> Void
     private let now: @MainActor () -> Date
+    private let fetchID = UUID()
     /// Logs failed network fetches. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Killswitch", category: "killswitch")
 
@@ -64,7 +65,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         appVersion: @escaping @MainActor () -> String = {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         },
-        openURL: (@Sendable (URL) async -> Void)? = nil,
+        openURL: (@MainActor (URL) async -> Void)? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.stateKeyPath = state
@@ -76,20 +77,18 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         self.now = now
     }
 
-    private nonisolated static func defaultOpenURL(_ url: URL) async {
+    private static func defaultOpenURL(_ url: URL) async {
         #if os(watchOS)
-        await MainActor.run { WKApplication.shared().openSystemURL(url) }
+        WKApplication.shared().openSystemURL(url)
         #elseif canImport(UIKit)
-        await Task { @MainActor in
-            let selector = NSSelectorFromString("sharedApplication")
-            guard UIApplication.responds(to: selector),
-                let application = UIApplication.perform(selector)?
-                    .takeUnretainedValue() as? UIApplication
-            else { return }
-            _ = await application.open(url)
-        }.value
+        let selector = NSSelectorFromString("sharedApplication")
+        guard UIApplication.responds(to: selector),
+            let application = UIApplication.perform(selector)?
+                .takeUnretainedValue() as? UIApplication
+        else { return }
+        _ = await application.open(url)
         #elseif canImport(AppKit)
-        await MainActor.run { _ = NSWorkspace.shared.open(url) }
+        _ = NSWorkspace.shared.open(url)
         #endif
     }
 
@@ -121,7 +120,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             // Expired, or fresh with nothing on disk (the write failed): go to
             // the network.
             guard let cacheAge, cacheAge >= 0, cacheAge < service.cacheLifetime.timeInterval,
-                let cached = service.loadCached()
+                let cached = service.loadCached(), cached.version == 1
             else {
                 return startNetworkFetch(state: &state)
             }
@@ -189,7 +188,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             previewedCache = false
         }
         return Effect.cancellable(
-            id: KillswitchFetchID(),
+            id: KillswitchFetchID(id: fetchID),
             cancelInFlight: true,
             onCancel: .fetchCancelled
         ) { send in
@@ -250,7 +249,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         try Task.checkCancellation()
         guard let rawLimit = BoundedResponse.deadline(forTimeout: service.fetchTimeout.timeInterval)
         else {
-            return try await service.fetch()
+            let config = try await service.fetch()
+            try Task.checkCancellation()
+            return config
         }
         let limit = min(rawLimit, .seconds(31_536_000))
         let (outcomes, outcome) = AsyncStream<Result<KillswitchConfig, any Error>>.makeStream()
@@ -283,7 +284,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     }
 }
 
-private struct KillswitchFetchID: Hashable, Sendable {}
+private struct KillswitchFetchID: Hashable, Sendable {
+    let id: UUID
+}
 
 private struct UnsupportedKillswitchConfigVersion: Error, LocalizedError {
     let version: Int

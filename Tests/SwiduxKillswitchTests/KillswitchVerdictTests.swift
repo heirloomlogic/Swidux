@@ -200,4 +200,18 @@ struct KillswitchVerdictTests {
         )
         #expect(withUserAndPass.openableUpdateURL == nil)
     }
+
+    @Test("unsupported killswitch config version fails open in evaluate and hydrated")
+    func unsupportedVersionFailsOpenInEvaluateAndHydrated() {
+        let v2 = KillswitchConfig(version: 2, minimumSupportedVersion: "99.0.0")
+        #expect(KillswitchVerdict.evaluate(v2, against: "1.0.0") == .allowed)
+
+        let service = KillswitchService(
+            fetch: { KillswitchConfig() },
+            loadCached: { v2 },
+            saveCached: { _ in },
+            cacheLifetime: .seconds(60)
+        )
+        #expect(KillswitchState.hydrated(from: service, appVersion: "1.0.0").verdict == .unknown)
+    }
 }

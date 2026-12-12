@@ -73,4 +73,16 @@ struct ConsoleAnalyticsServiceTests {
         #expect(sanitizedEscape == String(repeating: "a", count: 510) + "\u{2026}")
         #expect(!sanitizedEscape.hasSuffix("\\\u{2026}"))
     }
+
+    @Test("sanitizeConsoleText escapes bidi controls and caps per-grapheme combining scalars")
+    func sanitizeConsoleTextEscapesBidiAndCapsCombiningScalars() {
+        let bidi = "user\u{202E}txt\u{2066}hidden\u{2069}\u{061C}\u{200E}\u{200F}"
+        let sanitizedBidi = sanitizeConsoleText(bidi)
+        #expect(sanitizedBidi == "user txt hidden    ")
+
+        let zalgo = "a" + String(repeating: "\u{0301}", count: 50_000) + "b"
+        let sanitizedZalgo = sanitizeConsoleText(zalgo)
+        #expect(sanitizedZalgo.count == 2)
+        #expect(sanitizedZalgo.unicodeScalars.count == 33)
+    }
 }
