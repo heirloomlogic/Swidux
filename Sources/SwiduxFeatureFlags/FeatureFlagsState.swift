@@ -93,25 +93,29 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         let isValidConfig: (FeatureFlagsConfig) -> Bool = { config in
             config.version == 1 && config.hasOnlyFiniteDoubles
         }
+        let v3Lookup = store.lookup(.featureFlagsConfigV3)
         let config: FeatureFlagsConfig
-        if let cached = store.value(.featureFlagsConfigV3),
+        if case .found(let cached) = v3Lookup,
             cached.cacheScope == service.cacheScope,
             isValidConfig(cached.config)
         {
             config = cached.config
-        } else if let scope = service.cacheScope,
+        } else if case .missing = v3Lookup,
+            let scope = service.cacheScope,
             let legacyV2 = store.value(.legacyFeatureFlagsConfigV2),
             legacyV2.endpointDigest == scope,
             isValidConfig(legacyV2.config)
         {
             config = legacyV2.config
-        } else if service.cacheScope == nil,
+        } else if case .missing = v3Lookup,
+            service.cacheScope == nil,
             let legacyV1 = store.value(.legacyFeatureFlagsConfigV1),
             isValidConfig(legacyV1)
         {
             config = legacyV1
         } else {
-            config = defaultConfig ?? .empty
+            let validDefault = defaultConfig.flatMap { isValidConfig($0) ? $0 : nil }
+            config = validDefault ?? .empty
         }
 
         return FeatureFlagsState(
@@ -119,6 +123,11 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
             resolvedDeviceID: deviceID,
             resolvedUserID: userID
         )
+    }
+
+    static func clearLegacyCaches(in store: any KeyValueStore) {
+        _ = store.removeValue(for: .legacyFeatureFlagsConfigV2)
+        _ = store.removeValue(for: .legacyFeatureFlagsConfigV1)
     }
 
     /// SHA-256 hex digest of `endpoint.absoluteString` used to isolate cached

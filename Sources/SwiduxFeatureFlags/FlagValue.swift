@@ -49,6 +49,7 @@ extension Double: FlagScalar {
     public init?(flagValue: FlagValue) {
         switch flagValue {
         case .double(let value):
+            guard value.isFinite else { return nil }
             self = value
         case .int(let value):
             self = Double(value)
@@ -79,6 +80,48 @@ public enum FlagValue: Sendable, Hashable, Codable {
     case int(Int)
     case double(Double)
     case string(String)
+
+    /// Treats two `.double(NaN)` values as equal so non-finite floats never
+    /// break state equality, exposure deduplication, or `TestStore` diffs.
+    public static func == (lhs: FlagValue, rhs: FlagValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.bool(let a), .bool(let b)):
+            a == b
+        case (.int(let a), .int(let b)):
+            a == b
+        case (.double(let a), .double(let b)):
+            (a.isNaN && b.isNaN) || a == b
+        case (.string(let a), .string(let b)):
+            a == b
+        default:
+            false
+        }
+    }
+
+    /// Hashes values consistently with ``==(_:_:)``, canonicalizing `NaN` and `-0.0`.
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .bool(let value):
+            hasher.combine(0)
+            hasher.combine(value)
+        case .int(let value):
+            hasher.combine(1)
+            hasher.combine(value)
+        case .double(let value):
+            hasher.combine(2)
+            if value.isNaN {
+                hasher.combine(UInt8(1))
+                hasher.combine(Double.nan.bitPattern)
+            } else {
+                let normalized = value == 0 ? 0.0 : value
+                hasher.combine(UInt8(0))
+                hasher.combine(normalized.bitPattern)
+            }
+        case .string(let value):
+            hasher.combine(3)
+            hasher.combine(value)
+        }
+    }
 
     /// Decodes a single JSON scalar — `Bool`, `Int`, `Double`, or `String`.
     /// Order matters: `Bool` is checked before `Int` so `true` doesn't decode as `1`.
@@ -137,11 +180,6 @@ public enum FlagValue: Sendable, Hashable, Codable {
     var isFinite: Bool {
         if case .double(let value) = self { return value.isFinite }
         return true
-    }
-
-    /// Wraps a supported scalar flag value into its wire enum representation.
-    package init?<Value: FlagScalar>(scalar value: Value) {
-        self = value.flagValue
     }
 
     /// Extracts a supported scalar flag value, coercing whole-number `.int`

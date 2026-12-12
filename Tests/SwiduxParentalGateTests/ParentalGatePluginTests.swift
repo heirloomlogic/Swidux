@@ -18,7 +18,7 @@ struct ParentalGatePluginTests {
         var parental = ParentalGateState()
     }
 
-    enum TestAction: Sendable {
+    enum TestAction: Sendable, Equatable {
         case parental(ParentalGateAction)
         case unrelated
     }
@@ -384,4 +384,79 @@ struct ParentalGatePluginTests {
         #expect(state.parental.cooldownUntil == nil)
         #expect(effect != nil)
     }
+
+    @Test("regenerate and request clear an elapsed in-process pinned cooldown without .cooldownExpired")
+    func regenerateAndRequestClearElapsedPinnedCooldown() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        // Pin an in-process cooldown via wrong answer with a short monotonic duration.
+        let regenPlugin = makePlugin(attemptLimit: 1, cooldown: .milliseconds(20), now: { fixedNow })
+        var regenState = TestState(
+            parental: ParentalGateState(pendingReason: "buy", challenge: fixedChallenge)
+        )
+        _ = regenPlugin.reduce(state: &regenState, action: .parental(.submitAnswer(999)))
+        #expect(regenState.parental.cooldownUntil != nil)
+
+        // Each plugin instance owns its monotonic pin; pin a second instance for
+        // the independent `.request` branch before sleeping past the cooldown.
+        let reqPlugin = makePlugin(attemptLimit: 1, cooldown: .milliseconds(20), now: { fixedNow })
+        var reqState = TestState(
+            parental: ParentalGateState(pendingReason: "buy", challenge: fixedChallenge)
+        )
+        _ = reqPlugin.reduce(state: &reqState, action: .parental(.submitAnswer(999)))
+        #expect(reqState.parental.cooldownUntil != nil)
+
+        // Wait past the monotonic cooldown without delivering `.cooldownExpired`
+        // (matching `store.cancelEffects()` cancelling the expiry timer).
+        try await Task.sleep(for: .milliseconds(45))
+
+        let regenEffect = regenPlugin.reduce(state: &regenState, action: .parental(.regenerateChallenge))
+        #expect(regenState.parental.cooldownUntil == nil)
+        #expect(regenEffect != nil)
+
+        reqState.parental.pendingReason = nil
+        reqState.parental.challenge = nil
+        let reqEffect = reqPlugin.reduce(state: &reqState, action: .parental(.request(reason: "export")))
+        #expect(reqState.parental.cooldownUntil == nil)
+        #expect(reqState.parental.pendingReason == "export")
+        #expect(reqState.parental.challenge != nil)
+        #expect(reqEffect == nil)
+    }
+
+    @Test("onAccepted dispatches follow-up action in TestStore")
+    func onAcceptedDispatchesFollowUpInTestStore() async throws {
+        let plugin = ParentalGatePlugin<ObservableGateTestState, TestAction>(
+            state: \.parental,
+            action: TestAction.parental,
+            extractAction: {
+                if case .parental(let a) = $0 { return a }
+                return nil
+            },
+            challengeSource: .fixed(fixedChallenge),
+            onAccepted: { reason in
+                reason == "buy" ? .unrelated : nil
+            }
+        )
+        let testStore = TestStore(
+            initialState: ObservableGateTestState(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        try testStore.send(.parental(.request(reason: "buy"))) {
+            $0.parental.pendingReason = "buy"
+            $0.parental.challenge = fixedChallenge
+        }
+        try testStore.send(.parental(.submitAnswer(5))) {
+            $0.parental.pendingReason = nil
+            $0.parental.challenge = nil
+        }
+        try await testStore.receive(.parental(.answerAccepted(reason: "buy")))
+        try await testStore.receive(.unrelated)
+        try await testStore.finish()
+    }
+}
+
+@Swidux
+private nonisolated struct ObservableGateTestState: Equatable, Sendable {
+    @Slice var parental: ParentalGateState = .init()
 }

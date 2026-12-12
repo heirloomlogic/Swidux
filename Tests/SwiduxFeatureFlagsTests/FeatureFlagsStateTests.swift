@@ -157,4 +157,62 @@ struct FeatureFlagsStateTests {
         )
         #expect(FeatureFlagsState.hydrated(from: v1Store, deviceID: "d", service: serviceA).config == .empty)
     }
+
+    @Test("hydrated never resurrects legacy v2/v1 caches when a v3 cache already exists")
+    func hydratedDoesNotResurrectLegacyCachesOnceV3Exists() {
+        let endpointA = URL(static: "https://a.example.test/flags.json")
+        let endpointB = URL(static: "https://b.example.test/flags.json")
+        let serviceA = HTTPFeatureFlagsService(url: endpointA)
+        let serviceB = HTTPFeatureFlagsService(url: endpointB)
+        let staticService = StaticFeatureFlagsService()
+
+        let legacyAConfig = FeatureFlagsConfig(version: 1, flags: ["ancient_a": .boolean(rollout: 100)])
+        let legacyV1Config = FeatureFlagsConfig(version: 1, flags: ["ancient_v1": .boolean(rollout: 100)])
+        let currentBConfig = FeatureFlagsConfig(version: 1, flags: ["current_b": .boolean(rollout: 100)])
+
+        struct V2Envelope: Codable {
+            let endpointDigest: String
+            let config: FeatureFlagsConfig
+        }
+        let store = InMemoryKeyValueStore()
+        store.setValue(
+            V2Envelope(
+                endpointDigest: FeatureFlagsState.endpointDigest(for: endpointA),
+                config: legacyAConfig
+            ),
+            for: KVKey<V2Envelope>("swidux.featureFlags.config.v2")
+        )
+        store.setValue(legacyV1Config, for: KVKey<FeatureFlagsConfig>("swidux.featureFlags.config"))
+        store.setValue(
+            CachedFeatureFlagsConfig(cacheScope: serviceB.cacheScope, config: currentBConfig),
+            for: .featureFlagsConfigV3
+        )
+
+        #expect(FeatureFlagsState.hydrated(from: store, deviceID: "d", service: serviceA).config == .empty)
+        #expect(FeatureFlagsState.hydrated(from: store, deviceID: "d", service: staticService).config == .empty)
+        #expect(FeatureFlagsState.hydrated(from: store, deviceID: "d", service: serviceB).config == currentBConfig)
+    }
+
+    @Test("hydrated rejects invalid defaultConfig with non-finite double or unsupported version")
+    func hydratedRejectsInvalidDefaultConfig() {
+        let store = InMemoryKeyValueStore()
+        let nanDefault = FeatureFlagsConfig(version: 1, flags: ["x": .value(.double(.nan))])
+        #expect(
+            FeatureFlagsState.hydrated(
+                from: store,
+                deviceID: "d",
+                service: StaticFeatureFlagsService(),
+                defaultConfig: nanDefault
+            ).config == .empty
+        )
+        let badVersionDefault = FeatureFlagsConfig(version: 2, flags: ["x": .boolean(rollout: 100)])
+        #expect(
+            FeatureFlagsState.hydrated(
+                from: store,
+                deviceID: "d",
+                service: StaticFeatureFlagsService(),
+                defaultConfig: badVersionDefault
+            ).config == .empty
+        )
+    }
 }

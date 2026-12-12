@@ -101,4 +101,24 @@ struct FlagValueTests {
         let overridden = FeatureFlagsState(localOverrides: ["rollout_cap": .int(80)])
         #expect(overridden.value(of: flag) == Percentage(80))
     }
+
+    @Test("FlagValue treats NaN as reflexive for Equatable/Hashable and Double(flagValue:) rejects non-finite")
+    func flagValueNanEquivalenceAndFiniteDoubleGuard() {
+        #expect(FlagValue.double(.nan) == FlagValue.double(.nan))
+        #expect(FlagValue.double(-0.0) == FlagValue.double(0.0))
+        #expect(Set([FlagValue.double(.nan), FlagValue.double(.nan)]).count == 1)
+        #expect(Set([FlagValue.double(-0.0), FlagValue.double(0.0)]).count == 1)
+
+        #expect(Double(flagValue: .double(.nan)) == nil)
+        #expect(Double(flagValue: .double(.infinity)) == nil)
+        #expect(Double(flagValue: .double(-.infinity)) == nil)
+        #expect(Double(flagValue: .double(1.5)) == 1.5)
+        #expect(Double(flagValue: .int(7)) == 7.0)
+
+        let flag = ValueFlag<Double>("rate", default: 2.5)
+        let state = FeatureFlagsState(
+            config: FeatureFlagsConfig(version: 1, flags: ["rate": .value(.double(.nan))])
+        )
+        #expect(state.value(of: flag) == 2.5)
+    }
 }

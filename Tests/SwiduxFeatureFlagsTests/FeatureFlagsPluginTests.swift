@@ -1283,6 +1283,44 @@ struct FeatureFlagsPluginTests {
         ]
         #expect(actions.count == 4)
     }
+
+    @Test("ConfigWriter flush removes legacy v2/v1 keys and URLError(.cancelled) dispatches .refreshCancelled")
+    func flushRemovesLegacyKeysAndURLErrorCancelledMapsToRefreshCancelled() async throws {
+        let store = InMemoryKeyValueStore()
+        struct V2Envelope: Codable {
+            let endpointDigest: String
+            let config: FeatureFlagsConfig
+        }
+        let v2Key = KVKey<V2Envelope>("swidux.featureFlags.config.v2")
+        let v1Key = KVKey<FeatureFlagsConfig>("swidux.featureFlags.config")
+        store.setValue(V2Envelope(endpointDigest: "old", config: .empty), for: v2Key)
+        store.setValue(.empty, for: v1Key)
+
+        let service = MockFeatureFlagsService(
+            outcome: .success(FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 100)]))
+        )
+        let plugin = makePlugin(service: service, keyValueStore: store)
+        var state = TestState()
+        let refreshEffect = plugin.reduce(state: &state, action: .featureFlags(.forceRefresh))
+        var refreshed: [TestAction] = []
+        try await refreshEffect?({ refreshed.append($0) })
+        for action in refreshed {
+            if let persistEffect = plugin.reduce(state: &state, action: action) {
+                try await persistEffect({ _ in })
+            }
+        }
+        #expect(store.contains(.featureFlagsConfigV3))
+        #expect(!store.contains(v2Key))
+        #expect(!store.contains(v1Key))
+
+        let cancelledService = MockFeatureFlagsService(outcome: .failure(URLError(.cancelled)))
+        let cancelledPlugin = makePlugin(service: cancelledService, fetchTimeout: .zero)
+        var cancelledState = TestState()
+        let cancelEffect = cancelledPlugin.reduce(state: &cancelledState, action: .featureFlags(.forceRefresh))
+        var cancelledActions: [TestAction] = []
+        try await cancelEffect?({ cancelledActions.append($0) })
+        #expect(cancelledActions == [.featureFlags(.refreshCancelled)])
+    }
 }
 
 @Swidux

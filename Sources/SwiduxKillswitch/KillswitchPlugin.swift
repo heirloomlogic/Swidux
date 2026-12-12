@@ -26,12 +26,12 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     public typealias Action = RootAction
 
     private let stateKeyPath: WritableKeyPath<RootState, KillswitchState>
-    private let toRootAction: @Sendable (KillswitchAction) -> RootAction
-    private let extractAction: @Sendable (RootAction) -> KillswitchAction?
+    private let toRootAction: @MainActor (KillswitchAction) -> RootAction
+    private let extractAction: @MainActor (RootAction) -> KillswitchAction?
     private let service: KillswitchService
-    private let appVersion: @Sendable () -> String
+    private let appVersion: @MainActor () -> String
     private let openURL: @Sendable (URL) async -> Void
-    private let now: @Sendable () -> Date
+    private let now: @MainActor () -> Date
     /// Logs failed network fetches. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Killswitch", category: "killswitch")
 
@@ -58,14 +58,14 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ///     ``KillswitchState/lastFetchedAt`` timestamps.
     public init(
         state: WritableKeyPath<RootState, KillswitchState>,
-        action toRootAction: @escaping @Sendable (KillswitchAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> KillswitchAction?,
+        action toRootAction: @escaping @MainActor (KillswitchAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> KillswitchAction?,
         service: KillswitchService,
-        appVersion: @escaping @Sendable () -> String = {
+        appVersion: @escaping @MainActor () -> String = {
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         },
         openURL: (@Sendable (URL) async -> Void)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -181,7 +181,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         // config exists, evaluate it synchronously right here so blocked builds
         // cannot stay usable while awaiting the network response.
         let previewedCache: Bool
-        if state.verdict == .unknown, let preview = service.loadCached() {
+        if state.verdict == .unknown, let preview = service.loadCached(), preview.version == 1 {
             state.verdict = KillswitchVerdict.evaluate(preview, against: appVersion)
             state.lastFetchError = nil
             previewedCache = true
@@ -209,19 +209,26 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ) async {
         do {
             let config = try await boundedFetch(from: service)
+            guard config.version == 1 else {
+                throw UnsupportedKillswitchConfigVersion(version: config.version)
+            }
             failureLog.succeeded()
             service.saveCached(config)
             let verdict = KillswitchVerdict.evaluate(
                 config, against: appVersion
             )
             await send(.verdictReceived(verdict, fromNetwork: true))
-        } catch is CancellationError {
+        } catch let error
+            where error is CancellationError
+            || (error as? URLError)?.code == .cancelled
+            || Task.isCancelled
+        {
             await send(.fetchCancelled)
         } catch {
             failureLog.failed(error, endpoint: service.endpoint)
             // A previewed cache is already the verdict, and the in-flight
             // guard means nothing has rewritten the file since.
-            if fallsBackToCache, let cached = service.loadCached() {
+            if fallsBackToCache, let cached = service.loadCached(), cached.version == 1 {
                 let verdict = KillswitchVerdict.evaluate(
                     cached, against: appVersion
                 )
@@ -277,3 +284,8 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
 }
 
 private struct KillswitchFetchID: Hashable, Sendable {}
+
+private struct UnsupportedKillswitchConfigVersion: Error, LocalizedError {
+    let version: Int
+    var errorDescription: String? { "Unsupported killswitch config version \(version)." }
+}

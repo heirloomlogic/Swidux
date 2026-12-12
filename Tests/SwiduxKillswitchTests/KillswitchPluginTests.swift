@@ -629,7 +629,7 @@ struct KillswitchPluginTests {
         #expect(allowed.canOpenUpdateURL == false)
     }
 
-    @Test("fetchFailed sanitizes control characters and caps length")
+    @Test("fetchFailed sanitizes control characters")
     func fetchFailedSanitizesAndCaps() async throws {
         struct NoisyError: LocalizedError {
             var errorDescription: String? {
@@ -745,6 +745,42 @@ struct KillswitchPluginTests {
         #expect(state.killswitch.verdict == .allowed)
         #expect(state.killswitch.isFetching == false)
         #expect(state.killswitch.lastFetchError == nil)
+    }
+
+    @Test("URLError(.cancelled) dispatches .fetchCancelled without cache fallback and version != 1 fails safely")
+    func urlErrorCancelledAndUnsupportedConfigVersion() async throws {
+        let cancelledService = KillswitchService(
+            fetch: { throw URLError(.cancelled) },
+            loadCached: { KillswitchConfig(minimumSupportedVersion: "9.9.9") },
+            saveCached: { _ in },
+            cacheLifetime: .seconds(60),
+            fetchTimeout: .zero
+        )
+        let cancelledPlugin = makePlugin(service: cancelledService)
+        var cancelledState = TestState(killswitch: KillswitchState(verdict: .allowed))
+        let cancelledEffect = try #require(
+            cancelledPlugin.reduce(state: &cancelledState, action: .killswitch(.forceFetch))
+        )
+        let cancelledActions = try await collectActions(from: cancelledEffect)
+        #expect(cancelledActions == [.fetchCancelled])
+
+        let savedVersions = Mutex<[Int]>([])
+        let badVersionService = KillswitchService(
+            fetch: { KillswitchConfig(version: 2, minimumSupportedVersion: "9.9.9") },
+            loadCached: { KillswitchConfig(version: 2, minimumSupportedVersion: "9.9.9") },
+            saveCached: { config in savedVersions.withLock { $0.append(config.version) } },
+            cacheLifetime: .seconds(60)
+        )
+        let badVersionPlugin = makePlugin(service: badVersionService)
+        var badState = TestState()
+        let badEffect = try #require(
+            badVersionPlugin.reduce(state: &badState, action: .killswitch(.forceFetch))
+        )
+        #expect(badState.killswitch.verdict == .unknown)
+        let badActions = try await collectActions(from: badEffect)
+        #expect(savedVersions.withLock { $0 }.isEmpty)
+        #expect(!badActions.contains { if case .verdictReceived = $0 { true } else { false } })
+        #expect(badActions.contains { if case .fetchFailed = $0 { true } else { false } })
     }
 }
 

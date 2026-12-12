@@ -5,6 +5,7 @@
 
 import Foundation
 import Swidux
+import Synchronization
 import Testing
 
 @testable import SwiduxAnalytics
@@ -606,7 +607,7 @@ struct AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
         await plugin.flush()
 
-        // Next non-analytics dispatch should fire identify("u1").
+        // Opting back in immediately triggers auto-identify("u1").
         plugin.afterReduce(state: &state, action: .unrelated)
         await plugin.flush()
 
@@ -1173,10 +1174,16 @@ struct AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: "", previousID: "anon")))
         _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: " \n\t ", previousID: "anon")))
         _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: "user-1", previousID: "anon")))
+        _ = plugin.reduce(state: &state, action: .analytics(.alias(newID: "user-2", previousID: "  \n\t ")))
         await plugin.flush()
 
         let aliases = await recorder.aliasCalls
-        #expect(aliases == [RecordingAnalyticsService.AliasCall(newID: "user-1", previousID: "anon")])
+        #expect(
+            aliases == [
+                RecordingAnalyticsService.AliasCall(newID: "user-1", previousID: "anon"),
+                RecordingAnalyticsService.AliasCall(newID: "user-2", previousID: nil),
+            ]
+        )
 
         let actionSet: Set<AnalyticsAction> = [.reset, .setOptedOut(true), .alias(newID: "a", previousID: nil)]
         #expect(actionSet.count == 3)
@@ -1188,6 +1195,43 @@ struct AnalyticsPluginTests {
             RecordingAnalyticsService.IdentifyCall(userID: "u1", properties: ["k": .int(1)])
         ]
         #expect(idSet.count == 1)
+    }
+
+    @Test("plugin.cancel cancels all chained opt-out withdrawal hooks, not just the tail")
+    func cancelCancelsAllChainedWithdrawalHooks() async throws {
+        let firstEntered = AsyncStream<Void>.makeStream()
+        let releaseFirst = AsyncStream<Void>.makeStream()
+        let callLog = Mutex<[Int]>([])
+        let hookNumber = Mutex(0)
+
+        let plugin = makePlugin(
+            service: RecordingAnalyticsService(),
+            onConsentChange: { _ in
+                let index = hookNumber.withLock { n -> Int in
+                    n += 1
+                    return n
+                }
+                callLog.withLock { $0.append(index) }
+                if index == 1 {
+                    firstEntered.continuation.yield()
+                    for await _ in releaseFirst.stream { break }
+                }
+            }
+        )
+        var state = TestState()
+
+        // Enqueue W1 <- W2 chained withdrawal hooks.
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
+
+        for await _ in firstEntered.stream { break }
+        plugin.cancel()
+        releaseFirst.continuation.yield()
+        releaseFirst.continuation.finish()
+        firstEntered.continuation.finish()
+
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(callLog.withLock { $0 } == [1])
     }
 }
 

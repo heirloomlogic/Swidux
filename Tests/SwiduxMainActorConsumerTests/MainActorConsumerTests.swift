@@ -460,4 +460,91 @@ struct MainActorConsumerTests {
         #expect(store.count == 5)
         #expect(box.count == 11)
     }
+
+    @Test("Domain plugin initializers accept default-@MainActor closures capturing MainActor state")
+    func domainPluginsAcceptMainActorClosures() {
+        let box = MainActorActionBox()
+        let kv = InMemoryKeyValueStore()
+
+        let flags = FeatureFlagsPlugin<ConsumerState, ConsumerAction>(
+            state: \.featureFlags,
+            action: {
+                box.count += 1
+                return .featureFlags($0)
+            },
+            extractAction: {
+                box.count += 1
+                if case .featureFlags(let a) = $0 { return a }
+                return nil
+            },
+            service: StaticFeatureFlagsService(),
+            deviceIDKeyPath: \.deviceID,
+            keyValueStore: kv,
+            onExposure: { _, _ in
+                box.count += 1
+                return nil
+            },
+            now: {
+                box.count += 1
+                return Date()
+            }
+        )
+        let killswitch = KillswitchPlugin<ConsumerState, ConsumerAction>(
+            state: \.killswitch,
+            action: {
+                box.count += 1
+                return .killswitch($0)
+            },
+            extractAction: {
+                box.count += 1
+                if case .killswitch(let a) = $0 { return a }
+                return nil
+            },
+            service: .mock(),
+            appVersion: {
+                box.count += 1
+                return "1.0.0"
+            },
+            now: {
+                box.count += 1
+                return Date()
+            }
+        )
+        let analytics = AnalyticsPlugin<ConsumerState, ConsumerAction>(
+            state: \.analytics,
+            extractAction: {
+                box.count += 1
+                if case .analytics(let a) = $0 { return a }
+                return nil
+            },
+            service: NoOpAnalyticsService.noOp
+        )
+        let parental = ParentalGatePlugin<ConsumerState, ConsumerAction>(
+            state: \.parentalGate,
+            action: {
+                box.count += 1
+                return .parentalGate($0)
+            },
+            extractAction: {
+                box.count += 1
+                if case .parentalGate(let a) = $0 { return a }
+                return nil
+            },
+            now: {
+                box.count += 1
+                return Date()
+            },
+            onAccepted: { _ in
+                box.count += 1
+                return nil
+            }
+        )
+
+        var state = ConsumerState(deviceID: "dev")
+        _ = flags.reduce(state: &state, action: .featureFlags(.refreshCancelled))
+        _ = killswitch.reduce(state: &state, action: .killswitch(.fetchCancelled))
+        _ = analytics.reduce(state: &state, action: .analytics(.reset))
+        _ = parental.reduce(state: &state, action: .parentalGate(.request(reason: "buy")))
+        #expect(box.count == 4)
+    }
 }
