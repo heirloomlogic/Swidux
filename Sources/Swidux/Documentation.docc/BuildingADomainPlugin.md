@@ -21,10 +21,13 @@ These are closures, not protocols. The host app provides them at init — no ass
 ## Step 1: Define Feature State
 
 ```swift
-public struct AnnouncementState: Sendable, Equatable {
-    public var message: String?
-    public var isLoading: Bool
-    public var error: String?
+@Swidux
+public nonisolated struct AnnouncementState: Sendable, Equatable {
+    public static var restoresOnUndo: Bool { false }
+
+    public var message: String? = nil
+    public var isLoading: Bool = false
+    public var error: String? = nil
 
     public init(
         message: String? = nil,
@@ -82,14 +85,14 @@ public struct AnnouncementPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
     public typealias Action = RootAction
 
     private let stateKeyPath: WritableKeyPath<RootState, AnnouncementState>
-    private let toRootAction: @Sendable (AnnouncementAction) -> RootAction
-    private let extractAction: @Sendable (RootAction) -> AnnouncementAction?
+    private let toRootAction: @MainActor (AnnouncementAction) -> RootAction
+    private let extractAction: @MainActor (RootAction) -> AnnouncementAction?
     private let service: AnnouncementService
 
     public init(
         state: WritableKeyPath<RootState, AnnouncementState>,
-        action toRootAction: @escaping @Sendable (AnnouncementAction) -> RootAction,
-        extractAction: @escaping @Sendable (RootAction) -> AnnouncementAction?,
+        action toRootAction: @escaping @MainActor (AnnouncementAction) -> RootAction,
+        extractAction: @escaping @MainActor (RootAction) -> AnnouncementAction?,
         service: AnnouncementService
     ) {
         self.stateKeyPath = state

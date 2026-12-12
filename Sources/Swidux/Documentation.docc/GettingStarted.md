@@ -121,7 +121,7 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-`Store` handles the snapshot pattern internally — packing the observer tree into a struct, running the reducer, then unpacking only changed properties back. Views access state through `@dynamicMemberLookup`, which forwards to the generated observer class tree.
+`Store` holds the canonical state struct internally, runs reducers against a mutable copy, then projects only changed properties onto the observer tree. Views access state through `@dynamicMemberLookup`, which forwards to the generated observer class tree.
 
 ## Wire Views
 

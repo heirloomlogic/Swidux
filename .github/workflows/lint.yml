@@ -39,4 +39,4 @@ jobs:
           .build/checkouts/Persnicket/bin/ci-lint-setup
 
       - name: Lint (strict)
-        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Sources Tests
+        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Sources Tests Examples/Counter

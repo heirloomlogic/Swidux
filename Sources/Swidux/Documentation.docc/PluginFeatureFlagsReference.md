@@ -70,6 +70,24 @@ Bucketing is only stable if the fallback identity is. The plugin takes a non-opt
 Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)`:
 
 ```swift
+public init(
+    state: WritableKeyPath<RootState, FeatureFlagsState>,
+    action toRootAction: @escaping @MainActor (FeatureFlagsAction) -> RootAction,
+    extractAction: @escaping @MainActor (RootAction) -> FeatureFlagsAction?,
+    service: any FeatureFlagsService,
+    deviceIDKeyPath: KeyPath<RootState, String>,
+    keyValueStore: any KeyValueStore,
+    userIDKeyPath: KeyPath<RootState, String?>? = nil,
+    refreshPolicy: RefreshPolicy = .automatic,
+    fetchTimeout: Duration = .seconds(30),
+    onExposure: (@MainActor (String, FlagValue) -> RootAction?)? = nil,
+    now: @escaping @MainActor () -> Date = { Date() }
+)
+```
+
+In Store.configured() with Keychain-backed device identity:
+
+```swift
 // In Store.configured()
 let deviceID = KeychainKeyValueStore(service: "com.example.app").deviceIdentity()
 
@@ -216,7 +234,7 @@ Third-party adapters (LaunchDarkly, GrowthBook, Statsig) conform to the same `Fe
 
 ### Diagnostics
 
-A failed refresh keeps the current config, so nothing on screen changes. The plugin logs it at error level to the `swidux` subsystem, `featureflags` category, with a summary of the error. When the service is `HTTPFeatureFlagsService`, the line also names its URL, without the query, fragment, or credentials; other services' failures are logged without one. A non-2xx response to `HTTPFeatureFlagsService` names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a refresh succeeds, so an outage is logged once per launch as long as the error stays the same, and a different error is logged again. A cancelled refresh isn't logged and dispatches `.refreshCancelled` (clearing `isFetching` without updating `lastFetchError`); any non-cancellation failure records `lastFetchError`.
+A failed refresh keeps the current config, so nothing on screen changes. The plugin logs it at error level to the `swidux` subsystem, `featureflags` category, with a summary of the error. When the service is `HTTPFeatureFlagsService`, the line also names its URL, without the query, fragment, or credentials; other services' failures are logged without one. A non-2xx response to `HTTPFeatureFlagsService` names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a refresh succeeds, so an outage is logged once per launch as long as the error stays the same, and a different error is logged again. A cancelled refresh (`CancellationError`, `URLError.cancelled`, or effect cancellation) isn't logged and dispatches `.refreshCancelled` (clearing `isFetching` without updating `lastFetchError`); any non-cancellation failure records `lastFetchError`.
 
 In debug builds, an `HTTPFeatureFlagsService` response that is 2xx and carries `X-Config-Source: default` logs at warning level, `remoteconfig` category. A config worker can send that header when nothing is stored under the requested key and it serves its fallback instead, which usually means the app ID in the URL is wrong. See <doc:HostingRemoteConfig>.
 
@@ -229,7 +247,8 @@ public protocol FlagScalar: Sendable, Hashable {
 }
 
 public struct BoolFlag: Sendable, Hashable
-public struct VariantFlag<Variant: RawRepresentable & Sendable> where Variant.RawValue == String
+public struct VariantFlag<Variant>: Sendable
+where Variant: RawRepresentable & Sendable, Variant.RawValue == String // Equatable & Hashable when Variant is
 public struct ValueFlag<Value: FlagScalar>: Sendable, Equatable, Hashable
 public struct FlagExposure: Sendable, Equatable, Hashable, CustomStringConvertible
 public enum FeatureFlagsAction: Sendable, Equatable, Hashable

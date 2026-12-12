@@ -32,7 +32,7 @@ nonisolated struct UIState: Equatable, Sendable {
     var selectedCounterID: UUID? = nil
 
     /// Delay (in seconds) that the `incrementAsync` effect waits before
-    /// dispatching its increment. Tunable from the toolbar slider in
+    /// dispatching its increment. Tunable from the footer slider in
     /// ``ContentView`` to demonstrate ``Store/binding(_:sending:)``.
     var asyncDelay: TimeInterval = 1.0
 }

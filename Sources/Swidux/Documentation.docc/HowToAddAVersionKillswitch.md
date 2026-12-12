@@ -83,7 +83,7 @@ extension Store where State == AppState, Action == AppAction {
         // ... existing reducer / undo setup
 
         let killswitchService = KillswitchService.live(
-            endpoint: URL(static: "https://example.com/killswitch.json")
+            endpoint: URL(string: "https://example.com/killswitch.json")!
         )
         let killswitchPlugin = KillswitchPlugin<AppState, AppAction>(
             state: \.killswitch,

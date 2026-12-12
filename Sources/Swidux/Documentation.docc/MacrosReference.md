@@ -4,7 +4,7 @@ Reference for `@Swidux` and `@Slice`, the observation bridge between value-type 
 
 ## Why these macros exist
 
-SwiftUI's `@Observable` requires a class. Reducers want a value type so mutation is predictable: a struct passed `inout` is the canonical state, easy to snapshot, easy to diff, easy to undo. The two requirements are in tension. Hand-written code resolves it by maintaining a struct *and* a parallel `@Observable` class tree, then pack-and-unpack between them on every dispatch. The boilerplate is mechanical and error-prone — every new property has to be wired in three places.
+SwiftUI's `@Observable` requires a class. Reducers want a value type so mutation is predictable: a struct passed `inout` is the canonical state, easy to snapshot, easy to diff, easy to undo. The two requirements are in tension. Hand-written code resolves it by maintaining a struct *and* a parallel `@Observable` class tree, then projecting changes onto the class tree on every dispatch. The boilerplate is mechanical and error-prone — every new property has to be wired in three places.
 
 `@Swidux` writes that boilerplate for you. Applied to a struct, it peer-emits an `@Observable` companion class and an extension making the struct conform to ``SwiduxObservable``. The struct stays the source of truth; the generated class is a projection that fires per-property observation notifications when individual fields change. `@Slice` is a one-property marker that tells `@Swidux` "this property is itself a `@Swidux` struct — wire it as a nested observer instead of a leaf."
 
@@ -16,7 +16,15 @@ Annotate a state struct to generate its observer class and ``SwiduxObservable`` 
 
 ```swift
 @attached(peer, names: suffixed(Observer))
-@attached(extension, conformances: SwiduxObservable, names: arbitrary)
+@attached(
+    extension,
+    conformances: SwiduxObservable,
+    names: named(Observer),
+    named(makeObserver(from:)),
+    named(apply(_:to:)),
+    named(applyRestore(from:to:)),
+    named(init(swiduxRestoring:from:))
+)
 public macro Swidux()
 ```
 
@@ -24,11 +32,11 @@ public macro Swidux()
 
 For a struct named `MyState`, the macro emits:
 
-1. **A peer class `MyStateObserver`** — `@Observable`, `@MainActor`, `final class … : @unchecked Sendable`. One stored property per stored property of the struct.
+1. **A peer class `MyStateObserver`** — `@Observable`, `@MainActor`, `final class … : Sendable`. One stored property per stored property of the struct.
 2. **An extension `MyState: SwiduxObservable`** — providing:
    - `typealias Observer = MyStateObserver`
    - `static func makeObserver(from:) -> MyStateObserver` — factory projecting initial values onto the observer.
-   - `static func apply(_:to:)` — one-way unpack: assign struct fields back onto the observer. `@Observable` only fires notifications for fields whose values actually change.
+   - `static func apply(_:to:)` — one-way projection: assign struct fields onto the observer. `@Observable` only fires notifications for fields whose values actually change.
    - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each mutable property from `_SwiduxRestore.restored(_:from:)`, whose overloads choose by the property's resolved type: a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`.
 
 ### Requirements on the annotated struct
@@ -54,7 +62,7 @@ Static properties and computed properties are skipped. Properties with `willSet`
 ### Supported patterns & observer rules
 
 - **Typed `let` constants work with or without defaults.** They emit `fileprivate(set) var` on the generated observer (read-only externally) so `apply(_:to:)` and undo restoration keep them synchronized.
-- **`@Slice` structs work with inline defaults OR custom initializers.** Provide inline defaults or an accessible zero-argument `init()` (for example `init(zoom: Double = 1.0)`), and the parent observer constructs `@Slice` cleanly.
+- **`@Slice` structs work with inline defaults OR custom initializers.** A `@Slice` child struct does not need a zero-argument `init()` — `makeObserver(from:)` initializes child observers by calling `Child.makeObserver(from: state.child)` and passing the result to the parent observer's `fileprivate init`.
 - **Unqualified nested types work.** You can write `var phase: Phase = .idle` directly for an enum declared inside the state struct (`Phase?`, `[Phase]`, etc.); `@Swidux` qualifies nested types automatically in the generated peer observer.
 
 **All leaf `var` observer properties use `fileprivate(set)`** (preserving read visibility), because projection is one-way from ``Store`` to UI views. Reducers mutate the value-type ``Store/state`` inside ``Store/send(_:)``, and `@dynamicMemberLookup` on ``Store`` exposes read-only key paths, so `store.someSlice.field = …` doesn't compile.
@@ -106,6 +114,7 @@ extension AppState: SwiduxObservable {
     }
 
     static func applyRestore(from snapshot: AppState, to current: inout AppState) {
+        guard Self.restoresOnUndo else { return }
         current = AppState(swiduxRestoring: current, from: snapshot)
     }
 
@@ -122,7 +131,7 @@ Two things worth noticing. First, the nested `ui` property is `let` on the obser
 
 `UndoPlugin`'s `isUndoable` decides *when* a snapshot is taken. ``SwiduxObservable/restoresOnUndo`` decides *what* is restored from it. A snapshot is the whole state, so without an opt-out, undo reverts every change since the snapshot, including state an undoable action never touched.
 
-A `@Swidux` type that returns `false` from `static var restoresOnUndo` is left at its current value by its parent's `applyRestore`, whether or not the property is marked `@Slice`, and also when the property holds it as an optional or an array. Every plugin-owned slice Swidux ships opts out (`KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState`), so plugin slices are never restored. See <doc:UndoRedo>.
+A `@Swidux` type that returns `false` from `static var restoresOnUndo` is left at its current value by its parent's `applyRestore`, whether or not the property is marked `@Slice`, and also when held as an optional (`T?`), an array (`[T]`), a set (`Set<T>`), or dictionary values (`[Key: T]`, including recursively preserving opted-out nested fields inside dictionary values present in both current and snapshot states). Every plugin-owned slice Swidux ships opts out (`KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState`), so plugin slices are never restored. See <doc:UndoRedo>.
 
 ## `@Slice`
 
@@ -180,8 +189,8 @@ If you see **"call to main actor-isolated initializer … in a synchronous nonis
 - **The struct must be `nonisolated`** in practice. The generated extension methods are `@MainActor`, but reducers run with the struct passed `inout` from non-isolated contexts inside ``Store``. Marking the struct `nonisolated` lets it cross that boundary.
 - **Properties must be `Sendable`.** The struct itself declares `Sendable`, so the compiler will reject any non-`Sendable` field.
 - **Computed properties are not observed.** If you want a derived value to participate in observation, store it (and update it inside the reducer) — or compute it inline in the view.
-- **Default values are projected into the generated code.** Nested types are qualified automatically, and static members referencing `Self` should use the struct's name when needed.
-- **You can opt out.** For exotic shapes (collections of state slices, generic state), hand-write conformance to ``SwiduxObservable`` instead of using the macro. The protocol requires four methods; the macro just removes the boilerplate.
+- **Observer properties receive initial values via `makeObserver(from:)`.** Nested types are qualified automatically, and static members referencing `Self` should use the struct's name when needed.
+- **You can opt out.** For exotic shapes (custom containers of state slices, generic state), hand-write conformance to ``SwiduxObservable`` instead of using the macro. The protocol requires `typealias Observer` and three static methods (`makeObserver(from:)`, `apply(_:to:)`, and `applyRestore(from:to:)`), plus optional `restoresOnUndo` (defaulting to `true`).
 
 ## See Also
 

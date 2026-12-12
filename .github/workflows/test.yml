@@ -33,9 +33,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # swift test resolves third-party packages and runs the Persnoop
-          # build-tool plugin in this job. Without this the GITHUB_TOKEN stays
-          # readable by every step after the checkout, including that plugin.
+          # swift test resolves third-party packages (swift-syntax) in this
+          # job. Without persist-credentials: false, the GITHUB_TOKEN stays
+          # readable by every step after the checkout.
           persist-credentials: false
 
       - name: Test (Debug, with coverage)
@@ -57,7 +57,8 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
       # Release run guards against optimization-only regressions (e.g. generic
-      # `#Predicate` miscompiles) that the Debug suite passes through silently.
+      # specialization or optimizer differences) that the Debug suite passes
+      # through silently.
       - name: Test (Release)
         run: swift test -c release
 

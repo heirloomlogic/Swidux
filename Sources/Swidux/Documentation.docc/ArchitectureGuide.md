@@ -8,7 +8,7 @@ Swidux relies on specific patterns to ensure correct `@Observable` behavior, eff
 
 ## The Snapshot Pattern
 
-`Store.send()` copies the observer tree into a local struct, mutates the copy via the reducer, then assigns changed properties back. This happens internally via `SwiduxObservable` — `State(observer:)` packs, `State.apply(_:to:)` unpacks.
+`Store.send()` passes the canonical value-type state to the reducer as a mutable `inout` copy, then assigns changed properties onto the observer tree via ``SwiduxObservable/apply(_:to:)``.
 
 The pattern exists for two reasons:
 

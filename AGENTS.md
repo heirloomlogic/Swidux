@@ -68,7 +68,7 @@ ContentView()
 Slider(value: store.binding(\.ui.asyncDelay) { .setAsyncDelay($0) }, in: 0.1...3.0)
 ```
 
-Use `Effect.send(_:)`, `Effect.merge(...)`, `Effect.concatenate(...)`, `cancellable(id:cancelInFlight:_:)`, and `cancel(id:)` to compose async work without boilerplate.
+Use `Effect.send(_:)`, `Effect.merge(...)`, `Effect.concatenate(...)`, `cancellable(id:cancelInFlight:onCancel:_:)`, and `cancel(id:)` to compose async work without boilerplate.
 
 ## Testing Recipe (`TestStore` + Mock Services)
 
@@ -96,7 +96,7 @@ Built-in test/preview doubles across targets:
 - `RecordingAnalyticsService` / `NoOpAnalyticsService` (`.noOp`) (`SwiduxAnalytics`)
 - `StaticFeatureFlagsService` (`SwiduxFeatureFlags`)
 - `KillswitchService.mock(...)` (`SwiduxKillswitch`)
-- `MockPaywallService` (`SwiduxPaywall`) / `SimulatedPaywallService` (`SwiduxDevPaywallUI`)
+- `MockPaywallService` (`SwiduxPaywall`) / `SimulatedPaywallService` (`SwiduxDevPaywallUI`) / `StoreKitPaywallService.mock(...)` (`SwiduxStoreKitPaywall`)
 - `ParentalChallengeSource.fixed(...)` (`SwiduxParentalGate`)
 
 ## Plugin Catalog

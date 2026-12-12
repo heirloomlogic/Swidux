@@ -59,7 +59,7 @@ At app launch, mint a stable per-install **device ID** (Keychain-backed so it su
 
 ```swift
 let kv = UserDefaultsKeyValueStore()                       // flags config cache
-let configURL = URL(static: "https://<host>/<appID>/flags")
+let configURL = URL(string: "https://<host>/<appID>/flags")!
 let flagsService = HTTPFeatureFlagsService(url: configURL)
 
 // Stable bucketing identity — Keychain so it survives reinstall, and shared

@@ -10,7 +10,7 @@ Swidux's surface area looks small — a `Store`, a reducer protocol, a plugin pr
 
 State is a struct. Mutations go through `inout State`, which is predictable, snapshottable, and testable. SwiftUI observation needs an `@Observable` reference type. Reconciling these two requires a class that mirrors the struct.
 
-`@Swidux` generates that class for you (`<StructName>Observer`) and wires up the `SwiduxObservable` conformance that bridges the two. Don't hand-write the observer. The `pack → reduce → unpack-diff → observe` cycle is what gives you per-property re-renders without coupling reducers to a class.
+`@Swidux` generates that class for you (`<StructName>Observer`) and wires up the `SwiduxObservable` conformance that bridges the two. Don't hand-write the observer. The `reduce → project → diff → observe` cycle is what gives you per-property re-renders without coupling reducers to a class.
 
 `@Slice` extends this to nested struct slices: each slice gets its own observer class so observation stays granular even across composition.
 
@@ -34,13 +34,13 @@ Swidux intentionally does not own a database ORM or change-tracking collection. 
 
 State updates synchronously inside the reducer for instant UI feedback. Disk and network writes happen asynchronously in `Effect`s off the MainActor, keeping reducers pure and storage decoupled.
 
-## 6. Plugins are the single extension point
+## 6. Plugins extend the dispatch cycle
 
-Everything that hangs off the dispatch cycle is a ``SwiduxPlugin``. Undo, killswitch, parental gate, paywall, analytics, and feature flags use the same protocol and lifecycle hooks. You can add your own without forking Swidux.
+Store extensions flow through ``SwiduxPlugin`` (six lifecycle hooks: `willReduce`, `reduce`, `afterReduce`, `didReduce`, `flush`, and `cancel`), while undo/redo is handled by ``UndoPlugin`` via `Store`'s `undo:` slot. Killswitch, parental gate, paywall, analytics, and feature flags all use ``SwiduxPlugin`` — and you can add your own without forking Swidux.
 
 Two structural patterns:
 
-- **Core plugins** (``UndoPlugin``) — action-agnostic. Doesn't know your action type. Couples only to state shape (`Equatable` for undo).
+- **Action-agnostic infrastructure** (``LoggingPlugin`` via ``SwiduxPlugin``, and ``UndoPlugin`` via `Store(undo:)`) — never inspects your domain action enum beyond logging/filtering or undoability predicates. Couples only to generic `State`/`Action` constraints (`SwiduxObservable` for undo).
 - **Domain plugins** (`AnalyticsPlugin`, `FeatureFlagsPlugin`, `KillswitchPlugin`, `ParentalGatePlugin`, `PaywallPlugin`, your own) — owns a state slice and an action enum. Wires into your root types via keypath + action lifter + extractor.
 
 The decision rule: *does this need to know your action type?* If no, implement ``SwiduxPlugin`` in `Swidux` using `willReduce`, `afterReduce`, or `didReduce` (or use `Store(undo:)` for undo). If yes, write a domain plugin and use `reduce`.

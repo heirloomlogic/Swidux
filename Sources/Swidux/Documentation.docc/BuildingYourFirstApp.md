@@ -364,10 +364,10 @@ struct CounterRow: View {
 
 The `TextField` above reads `counter.name` after an optional unwrap and dispatches `setName(counterID, ...)`. That's a *transformed read* — the keypath doesn't fit cleanly — so the explicit `Binding(get:set:)` is the right tool.
 
-When the read is a plain keypath into the store, prefer ``Store/binding(_:sending:)``. The Counter example demonstrates this with a toolbar slider that tunes the delay used by `incrementAsync`:
+When the read is a plain keypath into the store, prefer ``Store/binding(_:sending:)``. The Counter example demonstrates this with a footer slider that tunes the delay used by `incrementAsync`:
 
 ```swift
-// In ContentView's toolbar
+// In ContentView's footer
 Slider(
     value: store.binding(\.ui.asyncDelay) { .setAsyncDelay($0) },
     in: 0.1...3.0,
@@ -386,7 +386,7 @@ Two cases that still want raw `Binding(get:set:)`:
 
 ## Step 9: Wire the app entry
 
-Own the store with `@State` so it survives `Scene` body re-evaluations. Inject it via `.environment()`. On macOS, replace the standard undo command group so cmd-Z talks to ``Store/undo()`` instead of the system undo manager.
+Own the store with `@State` so it survives `Scene` body re-evaluations. Inject it via `.environment()`. `ContentView` attaches `.bindUndoManager(to: store)`, which bridges cmd-Z and the Edit menu via the window's `UndoManager`. On macOS, replacing `CommandGroup(replacing: .undoRedo)` lets explicit `Undo`/`Redo` menu items drive ``Store/undo()`` and ``Store/redo()`` too (when no `UndoManager` is bridged, or alongside it through the same history):
 
 ```swift
 // CounterApp.swift
@@ -425,7 +425,7 @@ On macOS, hit cmd-Z to undo. Each add, remove, increment, decrement, and rename 
 
 ## What just happened
 
-Four parts wired together. **Views** render from `store.counters` and `store.ui` and dispatch actions through `store.send(...)`. **Actions** (`AppAction`, `CounterAction`) describe what happened. The **reducer** translates actions into state mutations, optionally returning an **effect** for async work. The **store** runs the dispatch loop: it packs the observer tree into a struct snapshot, hands it to your reducer, then unpacks the result back onto the observer — firing per-property observation only for fields that actually changed.
+Four parts wired together. **Views** render from `store.counters` and `store.ui` and dispatch actions through `store.send(...)`. **Actions** (`AppAction`, `CounterAction`) describe what happened. The **reducer** translates actions into state mutations, optionally returning an **effect** for async work. The **store** runs the dispatch loop: it hands the canonical state struct to your reducer, then projects changed fields onto the observer — firing per-property observation only for fields that actually changed.
 
 The async increment shows the round trip. A button click dispatches `.counter(.incrementAsync(id))`. The reducer returns an effect that sleeps off the MainActor, then calls `send(.counter(.increment(id)))`. That second dispatch goes through the same loop, hits the synchronous `.increment` case, and updates the counter — which fires observation and re-renders just that row's count label.
 
