@@ -5,21 +5,11 @@ import SwiftSyntaxBuilder
 func generateConformanceExtension(
     typeName: String,
     properties: [ClassifiedProperty],
-    keptLets: [String] = [],
     accessLevel: String?,
     availability: [String] = []
 ) -> ExtensionDeclSyntax? {
     let observerName = suffixedTypeName(typeName, suffix: "Observer")
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
-
-    let initLines = properties.map { prop -> String in
-        switch prop.kind {
-        case .nested:
-            return "        self.\(prop.name) = \(prop.baseTypeName)(observer: observer.\(prop.name))"
-        case .leaf:
-            return "        self.\(prop.name) = observer.\(prop.name)"
-        }
-    }.joined(separator: "\n")
 
     let makeArgs = properties.map { prop -> String in
         let label = unquotedIdentifier(prop.name)
@@ -31,7 +21,8 @@ func generateConformanceExtension(
         }
     }.joined(separator: ",\n")
 
-    let applyLines = properties.map { prop -> String in
+    let applyLines = properties.compactMap { prop -> String? in
+        guard !prop.isConstant else { return nil }
         switch prop.kind {
         case .nested:
             return "        \(prop.baseTypeName).apply(snapshot.\(prop.name), to: observer.\(prop.name))"
@@ -40,20 +31,19 @@ func generateConformanceExtension(
         }
     }.joined(separator: "\n")
 
-    let restoreLines =
-        (properties.map { prop -> String in
-            "        self.\(prop.name) = SwiduxRestore.restored(current.\(prop.name), from: snapshot.\(prop.name))"
-        } + keptLets.map { "        self.\($0) = current.\($0)" }).joined(separator: "\n")
+    let restoreLines = properties.compactMap { prop -> String? in
+        if prop.isConstant {
+            guard prop.defaultValue == nil else { return nil }
+            return "        self.\(prop.name) = current.\(prop.name)"
+        }
+        let call = "_SwiduxRestore.restored(current.\(prop.name), from: snapshot.\(prop.name))"
+        return "        self.\(prop.name) = \(call)"
+    }.joined(separator: "\n")
 
     let availabilityBlock = availability.isEmpty ? "" : availability.joined(separator: "\n") + "\n"
     let source = """
         \(availabilityBlock)extension \(typeName): SwiduxObservable {
             \(accessPrefix)typealias Observer = \(observerName)
-
-            @MainActor
-            \(accessPrefix)init(observer: \(observerName)) {
-        \(initLines)
-            }
 
             @MainActor
             \(accessPrefix)static func makeObserver(from state: Self) -> \(observerName) {
@@ -67,13 +57,11 @@ func generateConformanceExtension(
         \(applyLines)
             }
 
-            @MainActor
             \(accessPrefix)static func applyRestore(from snapshot: Self, to current: inout Self) {
                 guard Self.restoresOnUndo else { return }
                 current = Self(swiduxRestoring: current, from: snapshot)
             }
 
-            @MainActor
             private init(swiduxRestoring current: Self, from snapshot: Self) {
         \(restoreLines)
             }

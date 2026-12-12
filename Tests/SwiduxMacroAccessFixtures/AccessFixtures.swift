@@ -12,6 +12,9 @@ public nonisolated struct PublicMixedAccessState: Equatable, Sendable {
     /// A public value whose default is private to this module.
     public var count: Int = internalDefault
     var detail: InternalDetail = .init()
+
+    /// Creates a default mixed-access state.
+    public init() {}
 }
 
 /// A package-scoped state with module-private implementation details.
@@ -19,13 +22,20 @@ public nonisolated struct PublicMixedAccessState: Equatable, Sendable {
 package nonisolated struct PackageMixedAccessState: Equatable, Sendable {
     package var count: Int = internalDefault
     var detail: InternalDetail = .init()
+
+    package init() {}
 }
 
-/// A public child used to check observer construction from another module.
+/// A public child used to check cross-module observer projection.
 @Swidux
 public nonisolated struct PublicChildState: Equatable, Sendable {
     /// The value carried by the child observer.
     public var value: Int = 0
+
+    /// Creates a child state.
+    public init(value: Int = 0) {
+        self.value = value
+    }
 }
 
 /// A public state whose observer owns another public observer.
@@ -33,6 +43,11 @@ public nonisolated struct PublicChildState: Equatable, Sendable {
 public nonisolated struct PublicParentState: Equatable, Sendable {
     /// The sliced child state.
     @Slice public var child: PublicChildState = .init()
+
+    /// Creates a parent state.
+    public init(child: PublicChildState = .init()) {
+        self.child = child
+    }
 }
 
 /// A public child state whose property has no inline default.
@@ -47,11 +62,16 @@ public nonisolated struct PublicCustomDefaultChildState: Equatable, Sendable {
     }
 }
 
-/// A public state with a module-qualified `@Swidux.Slice` and a custom child default.
+/// A public state with a module-qualified `@Swidux.Slice` and an undefaulted child.
 @Swidux
 public nonisolated struct PublicCustomSliceParentState: Equatable, Sendable {
     /// The sliced child state initialized with a custom argument.
     @Swidux.Slice public var child: PublicCustomDefaultChildState = .init(value: 42)
+
+    /// Creates a custom slice parent state.
+    public init(child: PublicCustomDefaultChildState = .init(value: 42)) {
+        self.child = child
+    }
 }
 
 /// A public state with an undefaulted `@Slice` child requiring explicit initialization.
@@ -59,6 +79,38 @@ public nonisolated struct PublicCustomSliceParentState: Equatable, Sendable {
 public nonisolated struct PublicRequiredSliceParentState: Equatable, Sendable {
     /// The required sliced child state.
     @Slice public var child: PublicCustomDefaultChildState
+
+    /// Creates a parent state with an explicit child slice.
+    public init(child: PublicCustomDefaultChildState) {
+        self.child = child
+    }
+}
+
+/// A public state with an undefaulted `let`, `Self` in a default, and an unqualified nested enum.
+@Swidux
+public nonisolated struct PublicIdiomaticState: Equatable, Sendable {
+    /// Lifecycle phase nested inside the state struct.
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case ready
+    }
+
+    /// Default limit referenced via `Self`.
+    public static let defaultLimit: Int = 5
+
+    /// Undefaulted immutable constant.
+    public let deviceID: String
+    /// Property typed with bare nested type name.
+    public var phase: Phase = .idle
+    /// Property whose default references `Self`.
+    public var limit: Int = Self.defaultLimit
+
+    /// Creates an idiomatic state.
+    public init(deviceID: String, phase: Phase = .idle, limit: Int = Self.defaultLimit) {
+        self.deviceID = deviceID
+        self.phase = phase
+        self.limit = limit
+    }
 }
 
 /// A public state whose name uses a backticked Swift keyword.
@@ -66,6 +118,11 @@ public nonisolated struct PublicRequiredSliceParentState: Equatable, Sendable {
 public nonisolated struct `Default`: Equatable, Sendable {
     /// A stored property inside the backticked state.
     public var value: Int = 12
+
+    /// Creates a default backticked state.
+    public init(value: Int = 12) {
+        self.value = value
+    }
 }
 
 /// A public parent state slicing a backticked child state under a backticked property name.
@@ -73,6 +130,11 @@ public nonisolated struct `Default`: Equatable, Sendable {
 public nonisolated struct BacktickSliceParentState: Equatable, Sendable {
     /// The sliced child state with a keyword property identifier.
     @Slice public var `switch`: `Default` = .init()
+
+    /// Creates a backticked slice parent state.
+    public init(switch: `Default` = .init()) {
+        self.switch = `switch`
+    }
 }
 
 private enum PrivateContainer {
@@ -101,7 +163,7 @@ public func makeContainerCappedObserverCounts() -> (privateCapped: Int, internal
     return (privateObserver.count, internalObserver.count)
 }
 
-/// Fixture verifying explicit `public extension` access inheritance and preserved setter restrictions.
+/// Fixture verifying explicit `public extension` access inheritance.
 public enum ExtendedFixture {}
 
 // swift-format-ignore: NoAccessLevelOnExtensionDeclaration
@@ -109,10 +171,10 @@ public extension ExtendedFixture {
     /// A `@Swidux` struct declared inside a `public extension` without its own access keyword.
     @Swidux
     nonisolated struct InheritedState: Equatable, Sendable {
-        /// Exposed publicly with internal setter.
-        public internal(set) var token: Int = 9
-        /// Exposed with fileprivate setter (widened from private(set) only within this file).
-        public private(set) var secret: String = "a"
+        /// Exposed publicly with fileprivate setter.
+        public private(set) var token: Int = 9
+        /// Exposed publicly with fileprivate setter.
+        public var secret: String = "a"
         /// Implicitly `= nil` defaulted optional property.
         public var subtitle: String?
 

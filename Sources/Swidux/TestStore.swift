@@ -41,6 +41,18 @@ public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Send
     public var errorDescription: String? { description }
 }
 
+/// Controls whether ``TestStore`` checks state equality and unreceived actions
+/// when assertions are omitted.
+public enum Exhaustivity: Sendable, Equatable, Hashable {
+    /// Verifies that every `send`, `receive`, `undo`, and `redo` matches
+    /// expected state (unchanged when no `assert` closure is provided) and that
+    /// `finish` consumes all received actions by default.
+    case on
+    /// Checks state only when an `assert` closure is passed and allows
+    /// `finish()` to leave unreceived actions unless overridden.
+    case off
+}
+
 /// Deterministic test harness around ``Store`` that captures follow-up actions
 /// from effects (including `onCancel` reports and re-entrant sends) so tests
 /// can assert synchronous mutations and asynchronous follow-ups without
@@ -50,7 +62,7 @@ public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Send
 /// `#expect(throws:)` or `XCTAssertNoThrow` in whichever test framework you use.
 ///
 /// ```swift
-/// let store = TestStore(initialState: AppState(), reducer: ...)
+/// let store = TestStore(initialState: AppState(), reducer: AppReducer(), environment: .mock)
 /// try store.send(.loadItems) { $0.isLoading = true }
 /// try await store.receive(.itemsLoaded([item])) {
 ///     $0.isLoading = false
@@ -64,10 +76,14 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     /// The underlying store under test.
     public let store: Store<State, Action>
 
+    /// Whether omitted `assert` closures verify unchanged state and `finish()`
+    /// checks for unreceived actions.
+    public var exhaustivity: Exhaustivity
+
     private let recorder: TestStoreRecorder<State, Action>
 
-    /// Current snapshot of the store's state.
-    public var state: State { State(observer: store.observer) }
+    /// Current canonical snapshot of the store's state.
+    public var state: State { store.state }
 
     /// Follow-up actions dispatched by effects (or re-entrantly) that have not
     /// yet been consumed via ``receive(timeout:description:matching:assert:)``
@@ -80,19 +96,78 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     /// Creates a test store wrapping a real ``Store``.
     ///
     /// - Parameters:
-    ///   - initialState: Initial state value.
-    ///   - reducer: Reducer under test.
-    ///   - plugins: Optional plugin host. `TestStore` appends an internal
-    ///     recording plugin so all registered plugins participate normally.
+    ///   - initialState: Initial canonical state.
+    ///   - reducer: Reducer closure under test.
+    ///   - undo: Optional undo/redo controller under test.
+    ///   - plugins: Plugins executed alongside the internal test recorder.
+    ///   - exhaustivity: Assertion strictness; defaults to ``Exhaustivity/on``.
     public init(
         initialState: State,
         reducer: @escaping (inout State, Action) -> Effect<Action>?,
-        plugins: PluginHost<State, Action> = PluginHost()
+        undo: UndoPlugin<State, Action>? = nil,
+        plugins: [any SwiduxPlugin<State, Action>] = [],
+        exhaustivity: Exhaustivity = .on
     ) {
-        let recorder = TestStoreRecorder<State, Action>(initialState: initialState)
+        let recorder = TestStoreRecorder<State, Action>()
         self.recorder = recorder
-        plugins.register(recorder)
-        self.store = Store(initialState: initialState, reducer: reducer, plugins: plugins)
+        self.exhaustivity = exhaustivity
+        self.store = Store(
+            initialState: initialState,
+            reducer: reducer,
+            undo: undo,
+            plugins: plugins + [recorder]
+        )
+    }
+
+    /// Creates a test store wired directly to a ``SwiduxReducer`` and environment.
+    ///
+    /// - Parameters:
+    ///   - initialState: Initial canonical state.
+    ///   - reducer: Root reducer under test.
+    ///   - environment: Environment injected into `reduce`.
+    ///   - undo: Optional undo/redo controller under test.
+    ///   - plugins: Plugins executed alongside the internal test recorder.
+    ///   - exhaustivity: Assertion strictness; defaults to ``Exhaustivity/on``.
+    public convenience init<R: SwiduxReducer<State, Action, Action, Environment>, Environment>(
+        initialState: State,
+        reducer: R,
+        environment: Environment,
+        undo: UndoPlugin<State, Action>? = nil,
+        plugins: [any SwiduxPlugin<State, Action>] = [],
+        exhaustivity: Exhaustivity = .on
+    ) {
+        self.init(
+            initialState: initialState,
+            reducer: { state, action in reducer.reduce(state: &state, action: action, environment: environment) },
+            undo: undo,
+            plugins: plugins,
+            exhaustivity: exhaustivity
+        )
+    }
+
+    /// Creates a test store wired directly to a ``SwiduxReducer`` whose `Environment` is `Void`.
+    ///
+    /// - Parameters:
+    ///   - initialState: Initial canonical state.
+    ///   - reducer: Root reducer with `Environment == Void`.
+    ///   - undo: Optional undo/redo controller under test.
+    ///   - plugins: Plugins executed alongside the internal test recorder.
+    ///   - exhaustivity: Assertion strictness; defaults to ``Exhaustivity/on``.
+    public convenience init<R: SwiduxReducer<State, Action, Action, Void>>(
+        initialState: State,
+        reducer: R,
+        undo: UndoPlugin<State, Action>? = nil,
+        plugins: [any SwiduxPlugin<State, Action>] = [],
+        exhaustivity: Exhaustivity = .on
+    ) {
+        self.init(
+            initialState: initialState,
+            reducer: reducer,
+            environment: (),
+            undo: undo,
+            plugins: plugins,
+            exhaustivity: exhaustivity
+        )
     }
 
     /// Forwards property reads to the store's observer tree.
@@ -100,8 +175,12 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         store.observer[keyPath: keyPath]
     }
 
-    /// Dispatches `action` synchronously and optionally verifies the resulting
-    /// state by mutating a copy of pre-dispatch state and comparing equality.
+    /// Dispatches `action` synchronously and verifies the resulting state.
+    ///
+    /// When ``exhaustivity`` is ``Exhaustivity/on`` (the default), omitting
+    /// `assert` verifies that state did not change. When ``exhaustivity`` is
+    /// ``Exhaustivity/off``, state equality is checked only when `assert` is
+    /// provided.
     ///
     /// If `action` triggers synchronous re-entrant or `onCancel` follow-ups,
     /// `assert` checks the state immediately after `action` itself reduced,
@@ -111,9 +190,8 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     ///   - action: Action to send into the store.
     ///   - assert: Optional closure mutating `expected` into the expected
     ///     post-reduction state.
-    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if `assert`
-    ///   is provided and the actual state after reducing `action` differs, or
-    ///   any error thrown by `assert`.
+    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if the
+    ///   actual state differs from `expected`, or any error thrown by `assert`.
     public func send(
         _ action: Action,
         assert: ((inout State) throws -> Void)? = nil
@@ -122,8 +200,11 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         recorder.beginDirectSend()
         store.send(action)
         let actual = recorder.endDirectSend() ?? state
-        guard let assert else { return }
-        try assert(&expected)
+        if let assert {
+            try assert(&expected)
+        } else if exhaustivity == .off {
+            return
+        }
         guard actual == expected else {
             throw TestStoreError.stateMismatch(
                 expected: String(describing: expected),
@@ -133,7 +214,10 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     }
 
     /// Waits for the next effect-dispatched (or follow-up) action matching
-    /// `predicate`, optionally verifying the state produced by that action.
+    /// `predicate`, verifying the state produced by that action.
+    ///
+    /// When ``exhaustivity`` is ``Exhaustivity/on`` (the default), omitting
+    /// `assert` verifies that state did not change.
     ///
     /// - Parameters:
     ///   - timeout: Maximum duration to wait when no action is queued yet.
@@ -158,9 +242,13 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
                 actual: String(describing: event.action)
             )
         }
-        guard let assert else { return event.action }
+        if assert == nil, exhaustivity == .off {
+            return event.action
+        }
         var expected = event.stateBefore
-        try assert(&expected)
+        if let assert {
+            try assert(&expected)
+        }
         guard event.stateAfter == expected else {
             throw TestStoreError.stateMismatch(
                 expected: String(describing: expected),
@@ -171,7 +259,7 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     }
 
     /// Waits for the next effect-dispatched action equal to `expected`,
-    /// optionally verifying the state produced by that action.
+    /// verifying the state produced by that action.
     ///
     /// - Parameters:
     ///   - expected: Expected `Action` value.
@@ -193,25 +281,25 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         )
     }
 
-    /// Waits for all in-flight effects to finish and asserts that no
+    /// Waits for all in-flight effects to finish and optionally asserts that no
     /// unreceived follow-up actions remain.
     ///
     /// - Parameters:
     ///   - timeout: Maximum duration to wait for in-flight effects.
-    ///   - assertNoUnreceivedActions: When `true` (default), throws
-    ///     ``TestStoreError/unreceivedActionsRemaining(count:actions:)`` if any
-    ///     received actions were not consumed by `receive`.
+    ///   - assertNoUnreceivedActions: Overrides whether remaining queued
+    ///     actions fail `finish()`; `nil` defaults to `exhaustivity == .on`.
     /// - Throws: ``TestStoreError`` if effects remain active past `timeout` or
     ///   unreceived actions remain, or `CancellationError` if cancelled.
     public func finish(
         timeout: Duration = .seconds(2),
-        assertNoUnreceivedActions: Bool = true
+        assertNoUnreceivedActions: Bool? = nil
     ) async throws {
         let completed = try await store.waitForEffects(timeout: timeout)
         guard completed else {
             throw TestStoreError.inFlightEffectsRemaining(timeout: timeout)
         }
-        if assertNoUnreceivedActions, !recorder.receivedQueue.isEmpty {
+        let shouldAssertUnreceived = assertNoUnreceivedActions ?? (exhaustivity == .on)
+        if shouldAssertUnreceived, !recorder.receivedQueue.isEmpty {
             throw TestStoreError.unreceivedActionsRemaining(
                 count: recorder.receivedQueue.count,
                 actions: String(describing: recorder.receivedQueue.map(\.action))
@@ -222,12 +310,11 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     /// Flushes all registered plugins on the underlying store.
     ///
     /// - Parameter timeout: Optional timeout budget; `nil` waits unconditionally.
-    public func flush(timeout: Duration? = nil) async {
-        if let timeout {
-            await store.flush(timeout: timeout)
-        } else {
-            await store.flush()
-        }
+    /// - Returns: `true` if all plugins finished flushing, or `false` if `timeout`
+    ///   elapsed or the task was cancelled.
+    @discardableResult
+    public func flush(timeout: Duration? = nil) async -> Bool {
+        await store.flush(timeout: timeout)
     }
 
     /// Cancels all in-flight effects on the underlying store.
@@ -235,14 +322,57 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
         store.cancelEffects()
     }
 
-    /// Triggers undo on the underlying store.
-    public func undo() {
-        store.undo()
+    /// Cancels every in-flight effect tagged with `id` on the underlying store.
+    ///
+    /// - Parameter id: Cancellation identity passed to ``Effect/cancellable(id:cancelInFlight:onCancel:_:)``.
+    public func cancel(id: some Hashable & Sendable) {
+        store.cancel(id: id)
     }
 
-    /// Triggers redo on the underlying store.
-    public func redo() {
+    /// Triggers undo on the underlying store and verifies the resulting state.
+    ///
+    /// - Parameter assert: Optional closure mutating `expected` into the
+    ///   expected post-undo state.
+    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if the
+    ///   restored state differs from `expected`, or any error thrown by `assert`.
+    public func undo(assert: ((inout State) throws -> Void)? = nil) throws {
+        var expected = state
+        store.undo()
+        let actual = state
+        if let assert {
+            try assert(&expected)
+        } else if exhaustivity == .off {
+            return
+        }
+        guard actual == expected else {
+            throw TestStoreError.stateMismatch(
+                expected: String(describing: expected),
+                actual: String(describing: actual)
+            )
+        }
+    }
+
+    /// Triggers redo on the underlying store and verifies the resulting state.
+    ///
+    /// - Parameter assert: Optional closure mutating `expected` into the
+    ///   expected post-redo state.
+    /// - Throws: ``TestStoreError/stateMismatch(expected:actual:)`` if the
+    ///   re-applied state differs from `expected`, or any error thrown by `assert`.
+    public func redo(assert: ((inout State) throws -> Void)? = nil) throws {
+        var expected = state
         store.redo()
+        let actual = state
+        if let assert {
+            try assert(&expected)
+        } else if exhaustivity == .off {
+            return
+        }
+        guard actual == expected else {
+            throw TestStoreError.stateMismatch(
+                expected: String(describing: expected),
+                actual: String(describing: actual)
+            )
+        }
     }
 
     /// Clears all undo and redo history on the underlying store.
@@ -262,14 +392,11 @@ private final class TestStoreRecorder<State: SwiduxObservable, Action: Sendable>
     var receivedQueue: [Event] = []
     var allDispatched: [Action] = []
 
-    private var preReduceStack: [State] = []
     private var awaitingDirectSend = false
     private var directSendStateAfter: State?
     private var waiters: [UUID: CheckedContinuation<Event?, Never>] = [:]
     private var waiterOrder: [UUID] = []
     private var timeoutTasks: [UUID: Task<Void, Never>] = [:]
-
-    init(initialState _: State) {}
 
     func beginDirectSend() {
         awaitingDirectSend = true
@@ -282,19 +409,14 @@ private final class TestStoreRecorder<State: SwiduxObservable, Action: Sendable>
         return directSendStateAfter
     }
 
-    func willReduce(state: State, action _: Action) {
-        preReduceStack.append(state)
-    }
-
-    func afterReduce(state: inout State, action: Action) {
+    func didReduce(before: State, after: State, action: Action) {
         allDispatched.append(action)
-        let stateBefore = preReduceStack.popLast() ?? state
         if awaitingDirectSend {
             awaitingDirectSend = false
-            directSendStateAfter = state
+            directSendStateAfter = after
             return
         }
-        let event = Event(action: action, stateBefore: stateBefore, stateAfter: state)
+        let event = Event(action: action, stateBefore: before, stateAfter: after)
         while !waiterOrder.isEmpty {
             let nextID = waiterOrder.removeFirst()
             timeoutTasks.removeValue(forKey: nextID)?.cancel()

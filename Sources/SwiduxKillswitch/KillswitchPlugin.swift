@@ -17,7 +17,7 @@ import AppKit
 /// A Swidux plugin that evaluates a remote killswitch configuration
 /// against the current app version and blocks usage when required.
 @MainActor
-public struct KillswitchPlugin<RootState, RootAction>: SwiduxPlugin {
+public struct KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.

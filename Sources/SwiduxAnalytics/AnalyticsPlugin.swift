@@ -68,7 +68,7 @@ import Swidux
 /// ``AnalyticsService`` stays at five members: consent APIs vary too much
 /// between vendors to abstract, and only the app knows which it is using.
 @MainActor
-public final class AnalyticsPlugin<RootState, RootAction>: SwiduxPlugin {
+public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.

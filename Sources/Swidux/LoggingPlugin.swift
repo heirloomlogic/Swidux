@@ -11,16 +11,22 @@ import os
 /// A built-in ``SwiduxPlugin`` that observes every dispatched action (and
 /// optionally pre/post-reduce state diffs).
 ///
-/// Register `LoggingPlugin` **before** ``UndoPlugin`` or other plugins so log
-/// lines precede undo snapshots and reducer side effects.
+/// Action-mode logging runs in `willReduce`; diff-mode logging runs in
+/// `didReduce` after all plugin `afterReduce` mutations commit, so the logged
+/// `after` state always reflects the final committed state regardless of plugin
+/// array order.
 ///
 /// ```swift
-/// let plugins = PluginHost<AppState, AppAction>()
-/// plugins.register(LoggingPlugin())
-/// plugins.register(undoPlugin)
+/// let store = Store(
+///     initialState: AppState(),
+///     reducer: AppReducer(),
+///     environment: environment,
+///     undo: undoPlugin,
+///     plugins: [LoggingPlugin(), ...]
+/// )
 /// ```
 @MainActor
-public final class LoggingPlugin<State, Action>: SwiduxPlugin {
+public final class LoggingPlugin<State, Action: Sendable>: SwiduxPlugin {
     private enum Sink {
         case action(@Sendable (Action) -> Void)
         case diff(@Sendable (Action, State, State) -> Void)
@@ -28,7 +34,6 @@ public final class LoggingPlugin<State, Action>: SwiduxPlugin {
 
     private let filter: (@Sendable (Action) -> Bool)?
     private let sink: Sink
-    private var preReduceStates: [State?] = []
 
     /// Creates a logging plugin that forwards matching actions to a custom sink.
     ///
@@ -63,12 +68,12 @@ public final class LoggingPlugin<State, Action>: SwiduxPlugin {
         }
     }
 
-    /// Creates a logging plugin that receives both pre-reduce and post-reduce
-    /// state snapshots for matching actions.
+    /// Creates a logging plugin that receives both pre-reduce and final
+    /// post-reduce state snapshots for matching actions.
     ///
     /// - Parameters:
     ///   - filter: Optional predicate selecting which actions to log.
-    ///   - logDiff: Sink invoked in `afterReduce` with `(action, before, after)`.
+    ///   - logDiff: Sink invoked in `didReduce` with `(action, before, after)`.
     public init(
         filter: (@Sendable (Action) -> Bool)? = nil,
         logDiff: @escaping @Sendable (Action, State, State) -> Void
@@ -77,25 +82,20 @@ public final class LoggingPlugin<State, Action>: SwiduxPlugin {
         self.sink = .diff(logDiff)
     }
 
-    /// Logs the action (action mode) or snapshots `state` before reduction (diff mode).
+    /// Logs matching actions before reduction when configured in action mode.
     public func willReduce(state: State, action: Action) {
-        let matches = filter?(action) ?? true
-        switch sink {
-        case .action(let log):
-            if matches {
-                log(action)
-            }
-        case .diff:
-            preReduceStates.append(matches ? state : nil)
+        guard case .action(let log) = sink else { return }
+        if filter?(action) ?? true {
+            log(action)
         }
     }
 
-    /// Emits `(action, before, state)` when configured in diff mode.
-    public func afterReduce(state: inout State, action: Action) {
+    /// Emits `(action, before, after)` after all `afterReduce` mutations complete
+    /// when configured in diff mode.
+    public func didReduce(before: State, after: State, action: Action) {
         guard case .diff(let logDiff) = sink else { return }
-        guard let before = preReduceStates.popLast() else { return }
-        if let before {
-            logDiff(action, before, state)
+        if filter?(action) ?? true {
+            logDiff(action, before, after)
         }
     }
 }

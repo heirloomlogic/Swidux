@@ -25,7 +25,7 @@ nonisolated struct FeatureFlagsSliceRoot: Equatable, Sendable {
 @MainActor
 struct FeatureFlagsSliceWiringTests {
     /// Every field off its default, so a property the observer failed to mirror
-    /// can't coincidentally survive the round trip.
+    /// can't coincidentally survive the projection.
     private func populated() -> FeatureFlagsSliceRoot {
         FeatureFlagsSliceRoot(
             featureFlags: FeatureFlagsState(
@@ -45,32 +45,43 @@ struct FeatureFlagsSliceWiringTests {
         )
     }
 
-    @Test("Packing an observer round-trips every field")
-    func roundTripsThroughObserver() {
+    @Test("makeObserver projects every field onto the observer")
+    func projectsEveryField() {
         let original = populated()
 
         let observer = FeatureFlagsSliceRoot.makeObserver(from: original)
 
-        #expect(FeatureFlagsSliceRoot(observer: observer) == original)
+        #expect(observer.unrelated == 7)
+        #expect(observer.featureFlags.config == original.featureFlags.config)
+        #expect(observer.featureFlags.lastFetchedAt == original.featureFlags.lastFetchedAt)
+        #expect(observer.featureFlags.lastFetchError == "timeout")
+        #expect(observer.featureFlags.isFetching == true)
+        #expect(observer.featureFlags.localOverrides == ["newEditor": .bool(false)])
+        #expect(observer.featureFlags.exposedValues == ["newEditor": [.bool(false)]])
+        #expect(observer.featureFlags.resolvedDeviceID == "device-1")
+        #expect(observer.featureFlags.resolvedUserID == "user-1")
     }
 
     @Test("The slice observer survives a change to a sibling property")
     func sliceObserverIdentityIsStable() {
-        let observer = FeatureFlagsSliceRoot.makeObserver(from: populated())
+        let original = populated()
+        let observer = FeatureFlagsSliceRoot.makeObserver(from: original)
         let sliceObserver = observer.featureFlags
 
-        var next = FeatureFlagsSliceRoot(observer: observer)
+        var next = original
         next.unrelated += 1
         FeatureFlagsSliceRoot.apply(next, to: observer)
 
         #expect(observer.featureFlags === sliceObserver)
+        #expect(observer.unrelated == 8)
     }
 
     @Test("Applying a snapshot propagates into the slice observer")
     func applyReachesTheSlice() {
-        let observer = FeatureFlagsSliceRoot.makeObserver(from: populated())
+        let original = populated()
+        let observer = FeatureFlagsSliceRoot.makeObserver(from: original)
 
-        var next = FeatureFlagsSliceRoot(observer: observer)
+        var next = original
         next.featureFlags.isFetching = false
         next.featureFlags.lastFetchError = nil
         FeatureFlagsSliceRoot.apply(next, to: observer)

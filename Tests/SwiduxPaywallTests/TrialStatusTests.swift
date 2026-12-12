@@ -113,11 +113,12 @@ struct TrialStatusTests {
         #expect(observer.trial == .active(startedAt: start, expiresAt: end))
 
         state.trial = .expired(endedAt: end)
-        observer.trial = state.trial
+        PaywallState.apply(state, to: observer)
         #expect(state.isGateSatisfied == false)
         #expect(observer.isGateSatisfied == false)
 
-        observer.hasPermanentLicense = true
+        state.hasPermanentLicense = true
+        PaywallState.apply(state, to: observer)
         #expect(observer.isPaid == true)
         #expect(observer.isGateSatisfied == true)
     }

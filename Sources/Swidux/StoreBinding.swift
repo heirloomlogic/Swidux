@@ -26,8 +26,9 @@ extension Store {
     /// view when the read property actually changes.
     ///
     /// For transformed reads (optional unwraps, dictionary lookups,
-    /// negated booleans) or setters that need extra work (animation, branching),
-    /// fall back to `Binding(get:set:)`.
+    /// negated booleans) or setters that need branching, fall back to
+    /// `Binding(get:set:)`. Use ``binding(_:animation:sending:)`` when writes
+    /// should animate.
     ///
     /// - Parameters:
     ///   - keyPath: A keypath into the observer tree identifying the property
@@ -125,14 +126,14 @@ extension View {
     /// - Parameter store: The store whose ``Store/undoManager`` should track the
     ///   view's environment undo manager.
     /// - Returns: A view that synchronizes `EnvironmentValues.undoManager` with `store`.
-    public func bindUndoManager<State: SwiduxObservable, Action>(
+    public func bindUndoManager<State: SwiduxObservable, Action: Sendable>(
         to store: Store<State, Action>
     ) -> some View {
         modifier(UndoManagerBindingModifier(store: store))
     }
 }
 
-private struct UndoManagerBindingModifier<State: SwiduxObservable, Action>: ViewModifier {
+private struct UndoManagerBindingModifier<State: SwiduxObservable, Action: Sendable>: ViewModifier {
     let store: Store<State, Action>
     @Environment(\.undoManager) private var undoManager
 

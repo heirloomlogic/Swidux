@@ -5,11 +5,12 @@
 //  Stack-based undo/redo for state snapshots.
 //
 
-/// Snapshot-based undo/redo plugin.
+/// Snapshot-based undo/redo controller passed directly to ``Store``.
 ///
 /// Captures state before the reducer runs for actions matching the
 /// `isUndoable` predicate. Supports coalescing rapid consecutive
-/// actions (e.g. per-keystroke edits) into a single undo step.
+/// actions (e.g. per-keystroke edits) into a single undo step, and honors
+/// ``SwiduxObservable/restoresOnUndo`` whenever steps are undone or redone.
 ///
 /// Memory-based — undo history does not survive app relaunch.
 ///
@@ -24,14 +25,15 @@
 ///         return false
 ///     }
 /// )
-/// plugins.register(undo)
-///
-/// // Direct calls for user-initiated undo/redo:
-/// if let restored = undo.undo(current: state) { ... }
-/// if let restored = undo.redo(current: state) { ... }
+/// let store = Store(
+///     initialState: AppState(),
+///     reducer: AppReducer(),
+///     environment: environment,
+///     undo: undo
+/// )
 /// ```
 @MainActor
-public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin {
+public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     private var undoStack: [State] = []
     private var undoHead = 0
     private var redoStack: [State] = []
@@ -42,7 +44,7 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
     private let isCoalescing: @Sendable (Action) -> Bool
     private let actionNameProvider: (@Sendable (Action) -> String?)?
 
-    /// Creates an undo plugin.
+    /// Creates an undo controller.
     ///
     /// - Parameters:
     ///   - maxDepth: Maximum number of undo steps to retain. Each step holds a
@@ -56,31 +58,13 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
     ///     any action it doesn't match ends the run, including a non-undoable
     ///     one. Match a non-undoable action here to let it pass through a run
     ///     without ending it. Defaults to no coalescing.
-    public init(
-        maxDepth: Int = 100,
-        isUndoable: @escaping @Sendable (Action) -> Bool = { _ in true },
-        coalescing: @escaping @Sendable (Action) -> Bool = { _ in false }
-    ) {
-        self.maxDepth = maxDepth
-        self.isUndoable = isUndoable
-        self.isCoalescing = coalescing
-        self.actionNameProvider = nil
-    }
-
-    /// Creates an undo plugin that also provides localized menu titles for
-    /// platform `UndoManager` steps ("Undo <name>").
-    ///
-    /// - Parameters:
-    ///   - maxDepth: Maximum number of undo steps to retain.
-    ///   - isUndoable: Predicate that decides which actions trigger a snapshot.
-    ///   - coalescing: Predicate that decides which actions coalesce with the
-    ///     previous snapshot.
-    ///   - actionName: Optional title for the platform Undo/Redo menu item.
+    ///   - actionName: Optional localized title provider for platform
+    ///     `UndoManager` steps ("Undo <name>"). Defaults to `nil`.
     public init(
         maxDepth: Int = 100,
         isUndoable: @escaping @Sendable (Action) -> Bool = { _ in true },
         coalescing: @escaping @Sendable (Action) -> Bool = { _ in false },
-        actionName: @escaping @Sendable (Action) -> String?
+        actionName: (@Sendable (Action) -> String?)? = nil
     ) {
         self.maxDepth = maxDepth
         self.isUndoable = isUndoable
@@ -111,15 +95,15 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
         lastWasCoalescing = false
     }
 
-    // MARK: - SwiduxPlugin
+    // MARK: - Dispatch & Restore
 
-    /// Snapshots state when `isUndoable(action)` returns `true`.
+    /// Snapshots `state` when `isUndoable(action)` returns `true`.
     ///
     /// Any action the `coalescing` predicate doesn't match ends a coalescing
     /// run, undoable or not. Selecting another item between two edits is what
     /// tells the edits apart, so letting a non-undoable action through would
     /// merge edits to different items into one undo step.
-    public func willReduce(state: State, action: Action) {
+    package func record(state: State, action: Action) {
         let coalescing = isCoalescing(action)
         guard isUndoable(action) else {
             if !coalescing { lastWasCoalescing = false }
@@ -143,15 +127,14 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
         lastWasCoalescing = coalescing
     }
 
-    // MARK: - Direct Undo/Redo
-
-    /// Restores the previous state.
+    /// Restores the previous state, honoring `SwiduxObservable.restoresOnUndo`.
     ///
-    /// Pops the undo stack and pushes the current state onto the redo stack.
+    /// Pops the undo stack and pushes `current` onto the redo stack.
     ///
-    /// - Parameter current: The current state (will be pushed to redo).
+    /// - Parameter current: The current state (pushed to redo and preserved for
+    ///   opted-out slices).
     /// - Returns: The restored state, or `nil` if nothing to undo.
-    public func undo(current: State) -> State? {
+    package func undo(current: State) -> State? {
         guard canUndo, let previous = undoStack.popLast() else { return nil }
         if undoHead >= undoStack.count {
             undoStack.removeAll()
@@ -161,16 +144,19 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
         }
         redoStack.append(current)
         lastWasCoalescing = false
-        return previous
+        var restored = current
+        State.applyRestore(from: previous, to: &restored)
+        return restored
     }
 
-    /// Re-applies a previously undone state.
+    /// Re-applies a previously undone state, honoring `SwiduxObservable.restoresOnUndo`.
     ///
-    /// Pops the redo stack and pushes the current state onto the undo stack.
+    /// Pops the redo stack and pushes `current` onto the undo stack.
     ///
-    /// - Parameter current: The current state (will be pushed to undo).
+    /// - Parameter current: The current state (pushed to undo and preserved for
+    ///   opted-out slices).
     /// - Returns: The restored state, or `nil` if nothing to redo.
-    public func redo(current: State) -> State? {
+    package func redo(current: State) -> State? {
         guard let next = redoStack.popLast() else { return nil }
         if maxDepth > 0 {
             undoStack.append(current)
@@ -180,7 +166,9 @@ public final class UndoPlugin<State: Equatable & Sendable, Action>: SwiduxPlugin
             }
         }
         lastWasCoalescing = false
-        return next
+        var restored = current
+        State.applyRestore(from: next, to: &restored)
+        return restored
     }
 
     private func compactUndoStackIfNeeded() {

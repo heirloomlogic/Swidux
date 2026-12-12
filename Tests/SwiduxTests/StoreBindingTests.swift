@@ -57,14 +57,6 @@ extension BindingTestState: SwiduxObservable {
     typealias Observer = BindingTestStateObserver
 
     @MainActor
-    init(observer: BindingTestStateObserver) {
-        self.items = observer.items
-        self.extras = observer.extras
-        self.isSheetPresented = observer.isSheetPresented
-        self.selectedID = observer.selectedID
-    }
-
-    @MainActor
     static func makeObserver(from state: BindingTestState) -> BindingTestStateObserver {
         BindingTestStateObserver(
             items: state.items,
@@ -82,7 +74,6 @@ extension BindingTestState: SwiduxObservable {
         observer.selectedID = snapshot.selectedID
     }
 
-    @MainActor
     static func applyRestore(from snapshot: BindingTestState, to current: inout BindingTestState) {
         current.items = snapshot.items
         current.extras = snapshot.extras

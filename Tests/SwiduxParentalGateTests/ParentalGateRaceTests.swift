@@ -50,8 +50,6 @@ extension ParentalGatePluginTests {
             attemptLimit: 1,
             cooldown: .milliseconds(80)
         )
-        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
-        host.register(plugin)
         let store = Store(
             initialState: LockoutStoreRoot(),
             reducer: { _, action in
@@ -60,7 +58,7 @@ extension ParentalGatePluginTests {
                 }
                 return nil
             },
-            plugins: host
+            plugins: [plugin]
         )
         defer { store.cancelEffects() }
 
@@ -97,8 +95,6 @@ extension ParentalGatePluginTests {
             attemptLimit: 1,
             cooldown: .milliseconds(60)
         )
-        let host = PluginHost<LockoutStoreRoot, LockoutStoreAction>()
-        host.register(plugin)
         let store = Store(
             initialState: LockoutStoreRoot(),
             reducer: { _, action in
@@ -107,7 +103,7 @@ extension ParentalGatePluginTests {
                 }
                 return nil
             },
-            plugins: host
+            plugins: [plugin]
         )
         defer { store.cancelEffects() }
 

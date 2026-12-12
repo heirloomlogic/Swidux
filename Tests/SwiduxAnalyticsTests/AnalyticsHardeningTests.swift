@@ -148,12 +148,10 @@ struct AnalyticsHardeningTests {
         initialState: HardeningAppState = HardeningAppState(),
         plugin: AnalyticsPlugin<HardeningAppState, HardeningAppAction>
     ) -> Store<HardeningAppState, HardeningAppAction> {
-        let plugins = PluginHost<HardeningAppState, HardeningAppAction>()
-        plugins.register(plugin)
-        return Store(
+        Store(
             initialState: initialState,
             reducer: reduceHardeningApp,
-            plugins: plugins
+            plugins: [plugin]
         )
     }
 

@@ -4,7 +4,7 @@ Extend the dispatch cycle with lifecycle hooks — from invisible infrastructure
 
 ## Overview
 
-Swidux's plugin system is a single protocol (``SwiduxPlugin``) with four lifecycle hooks and an ordered registry (``PluginHost``). All store extensibility flows through this contract. The built-in ``UndoPlugin`` uses it, and so do domain-specific features like killswitch enforcement and paywall management.
+Swidux's plugin system centers on ``SwiduxPlugin`` with five lifecycle hooks passed in order to ``Store``. All store extensibility flows through this contract, while undo/redo is handled directly by ``UndoPlugin`` via `Store`'s `undo:` parameter.
 
 ## The Dispatch Lifecycle
 
@@ -91,18 +91,20 @@ The fix is to add `import Swidux<Plugin>` to that file.
 - **`afterReduce(state:action:)`** — Observe state *after* all reducing is done. Use for event mapping, identity sync, or metrics. Cannot return effects.
 - **`flush() async`** — Shutdown hook. Flush pending async buffers (analytics batches, etc.). Called once when the app exits.
 
-## Registration Order
+## Configuring Plugins and Undo
 
-``PluginHost`` executes plugins in registration order. Recommended ordering:
+``Store`` snapshots undo history before any plugin hook or reducer runs, and executes `plugins` in array order:
 
 ```swift
-let plugins = PluginHost<AppState, AppAction>()
-plugins.register(undoPlugin)         // 1. Must snapshot before any mutation
-plugins.register(killswitchPlugin)   // 2. Domain plugins in any order
-plugins.register(paywallPlugin)
+let store = Store(
+    initialState: AppState(),
+    reducer: { state, action in ... },
+    undo: undoPlugin,
+    plugins: [killswitchPlugin, paywallPlugin]
+)
 ```
 
-Undo must come first — it snapshots state in `willReduce`, before the app reducer or any plugin modifies it. Domain plugins handle their own actions in `reduce`, so their relative order rarely matters.
+Passing ``UndoPlugin`` to `Store.init(initialState:reducer:undo:plugins:)` ensures snapshots capture the state before any reducer or plugin modifies it, while domain plugins handle their own actions in `reduce` and observe post-reduction state in `afterReduce` / `didReduce`.
 
 ## Service-Result Actions and Transition Observation
 

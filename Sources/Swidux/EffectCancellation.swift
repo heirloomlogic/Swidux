@@ -2,8 +2,8 @@
 //  EffectCancellation.swift
 //  Swidux
 //
-//  Keyed effect cancellation. `cancellable(id:)` tags an effect with a
-//  caller-supplied identity; `cancel(id:)` (and `Store.cancel(id:)`) cancels
+//  Keyed effect cancellation. `Effect.cancellable(id:)` tags an effect with a
+//  caller-supplied identity; `Effect.cancel(id:)` (and `Store.cancel(id:)`) cancels
 //  every in-flight effect sharing that identity. Identity lives out of band —
 //  static metadata plus a task-local context and the store registry keep
 //  effect bodies independent of the store type.
@@ -45,7 +45,7 @@ protocol EffectCancellationRegistrar: AnyObject, Sendable {
     func cancelCancellable(id: AnyHashableSendable)
 }
 
-/// One running `cancellable(id:)` scope, as the store's registry holds it.
+/// One running `Effect.cancellable(id:)` scope, as the store's registry holds it.
 struct ActiveScope: Sendable {
     let id: AnyHashableSendable
     let cancellation: ScopeCancellation
@@ -143,89 +143,90 @@ struct EffectContext: Sendable {
     @TaskLocal static var current: EffectContext?
 }
 
-/// Tags an effect with a cancellation identity so it can later be cancelled by
-/// ``cancel(id:)`` or `Store.cancel(id:)`.
-///
-/// ```swift
-/// // Debounced search — each keystroke cancels the prior in-flight request:
-/// return cancellable(id: SearchID(), cancelInFlight: true) { send in
-///     try await Task.sleep(for: .milliseconds(300))
-///     await send(.results(try await api.search(query)))
-/// }
-/// ```
-///
-/// Distinct ids are independent; two effects tagged with the same id are
-/// cancelled together. The tag is dropped automatically when the effect
-/// finishes. Top-level scopes register synchronously at dispatch; scopes
-/// invoked inside another effect become active only at invocation, and run as
-/// a child task, so cancelling one cancels that scope rather than the effect
-/// hosting it. Use `Effect.map` to preserve metadata when lifting actions.
-/// Outside a store-run effect (for example a direct call in a unit
-/// test) there is no context to register with, and the effect simply runs.
-///
-/// Once cancelled, the effect's sends are dropped — including one from a
-/// `catch` block — so a stale result can't be published. To clear an
-/// in-flight flag when the effect is cancelled, pass `onCancel:` instead.
-///
-/// - Parameters:
-///   - id: Any `Hashable & Sendable` value identifying the effect.
-///   - cancelInFlight: When `true`, cancels any effect already running under
-///     `id` before starting this one — the one-line debounce / latest-wins knob.
-///   - operation: The effect to run.
-/// - Returns: An `Effect` that is registered under `id` for as long as it runs.
-public func cancellable<Action>(
-    id: some Hashable & Sendable,
-    cancelInFlight: Bool = false,
-    _ operation: @escaping @Sendable (@escaping Send<Action>) async throws -> Void
-) -> Effect<Action> {
-    Effect(cancellation: .scope(AnyHashableSendable(id), cancelInFlight: cancelInFlight), operation: operation)
-}
+extension Effect {
+    /// Tags an effect with a cancellation identity so it can later be
+    /// cancelled by ``Effect/cancel(id:)`` or ``Store/cancel(id:)``.
+    ///
+    /// ```swift
+    /// // Debounced search — each keystroke cancels the prior in-flight request:
+    /// return .cancellable(id: SearchID(), cancelInFlight: true) { send in
+    ///     try await Task.sleep(for: .milliseconds(300))
+    ///     await send(.results(try await api.search(query)))
+    /// }
+    /// ```
+    ///
+    /// Distinct ids are independent; two effects tagged with the same id are
+    /// cancelled together. The tag is dropped automatically when the effect
+    /// finishes. Top-level scopes register synchronously at dispatch; scopes
+    /// invoked inside another effect become active only at invocation, and run
+    /// as a child task, so cancelling one cancels that scope rather than the
+    /// effect hosting it. Use ``map(_:)`` to preserve metadata when lifting
+    /// actions. Outside a store-run effect (for example a direct call in a unit
+    /// test) there is no context to register with, and the effect simply runs.
+    ///
+    /// Once cancelled, the effect's sends are dropped — including one from a
+    /// `catch` block — so a stale result can't be published. To clear an
+    /// in-flight flag when the effect is cancelled, pass `onCancel:`.
+    ///
+    /// - Parameters:
+    ///   - id: Any `Hashable & Sendable` value identifying the effect.
+    ///   - cancelInFlight: When `true`, cancels any effect already running
+    ///     under `id` before starting this one.
+    ///   - onCancel: Optional action dispatched when the effect is cancelled
+    ///     via ``Effect/cancel(id:)``, ``Store/cancel(id:)``, or
+    ///     ``Store/cancelEffects()``. Not dispatched when a `cancelInFlight`
+    ///     replacement supersedes the running scope.
+    ///   - operation: The effect to run.
+    /// - Returns: An `Effect` registered under `id` for as long as it runs.
+    public static func cancellable(
+        id: some Hashable & Sendable,
+        cancelInFlight: Bool = false,
+        onCancel: Action? = nil,
+        _ operation: @escaping @Sendable (@escaping Send<Action>) async throws -> Void
+    ) -> Effect<Action> {
+        var cancelReport: (@Sendable () -> Action)?
+        if let onCancel {
+            cancelReport = { onCancel }
+        }
+        return Effect(
+            cancellation: .scope(AnyHashableSendable(id), cancelInFlight: cancelInFlight),
+            onCancel: cancelReport,
+            operation: operation
+        )
+    }
 
-/// Tags an effect with a cancellation identity, and names the action the
-/// store dispatches if it is cancelled.
-///
-/// A cancelled keyed effect can't send from its own `catch` block — its sends
-/// are dropped so a stale result can't be published — so this is how it
-/// reports the cancellation, typically to clear an in-flight flag:
-///
-/// ```swift
-/// case .search(let query):
-///     state.isSearching = true
-///     return cancellable(id: SearchID(), onCancel: .searchCancelled) { send in
-///         await send(.results(try await api.search(query)))
-///     }
-/// ```
-///
-/// The store dispatches `onCancel` when ``cancel(id:)``, `Store.cancel(id:)`,
-/// or `Store.cancelEffects()` cancels the effect while it is running — right
-/// away, or right after the action being dispatched when the cancellation
-/// comes from a reducer. A scope nested in a cancelled scope is cancelled with
-/// it and dispatches its own `onCancel` too, after the outer one's. It is not
-/// dispatched when a `cancelInFlight` effect replaces this one: the action that
-/// started the replacement is already handling that state.
-///
-/// - Parameters:
-///   - id: Any `Hashable & Sendable` value identifying the effect.
-///   - cancelInFlight: When `true`, cancels any effect already running under
-///     `id` before starting this one.
-///   - onCancel: The action dispatched when the effect is cancelled.
-///   - operation: The effect to run.
-/// - Returns: An `Effect` that is registered under `id` for as long as it runs.
-public func cancellable<Action: Sendable>(
-    id: some Hashable & Sendable,
-    cancelInFlight: Bool = false,
-    onCancel: Action,
-    _ operation: @escaping @Sendable (@escaping Send<Action>) async throws -> Void
-) -> Effect<Action> {
-    Effect(
-        cancellation: .scope(AnyHashableSendable(id), cancelInFlight: cancelInFlight),
-        onCancel: { onCancel },
-        operation: operation
-    )
-}
+    /// Tags an existing effect (including merged, concatenated, or child-reducer
+    /// effects) with a cancellation identity.
+    ///
+    /// - Parameters:
+    ///   - id: Any `Hashable & Sendable` value identifying the effect.
+    ///   - cancelInFlight: When `true`, cancels any effect already running
+    ///     under `id` before starting this one.
+    ///   - onCancel: Optional action dispatched when cancelled externally.
+    /// - Returns: A cancellable `Effect` registered under `id`.
+    public func cancellable(
+        id: some Hashable & Sendable,
+        cancelInFlight: Bool = false,
+        onCancel: Action? = nil
+    ) -> Effect<Action> {
+        var cancelReport: (@Sendable () -> Action)?
+        if let onCancel {
+            cancelReport = { onCancel }
+        }
+        return wrappingCancellable(
+            id: AnyHashableSendable(id),
+            cancelInFlight: cancelInFlight,
+            onCancel: cancelReport
+        )
+    }
 
-/// Cancels scopes active when the store dispatches this effect, or when it is
-/// invoked dynamically inside another effect. Undeclared future work is unaffected.
-public func cancel<Action>(id: some Hashable & Sendable) -> Effect<Action> {
-    Effect(cancellation: .cancel(AnyHashableSendable(id)), operation: { _ in })
+    /// Cancels scopes active when the store dispatches this effect, or when
+    /// invoked dynamically inside another effect. Undeclared future work is
+    /// unaffected.
+    ///
+    /// - Parameter id: The cancellation identity to cancel.
+    /// - Returns: An effect that cancels every running scope tagged with `id`.
+    public static func cancel(id: some Hashable & Sendable) -> Effect<Action> {
+        Effect(cancellation: .cancel(AnyHashableSendable(id)), operation: { _ in })
+    }
 }

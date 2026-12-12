@@ -2,7 +2,7 @@
 //  Store.swift
 //  Swidux
 //
-//  Generic store owning the dispatch cycle and observation layer.
+//  Generic store owning canonical state, the dispatch cycle, and observation layer.
 //
 
 import Foundation
@@ -14,8 +14,8 @@ private let dispatchLogger = Logger(subsystem: "swidux", category: "dispatch")
 /// Logs unhandled errors thrown by effects.
 private let effectLogger = Logger(subsystem: "swidux", category: "effects")
 
-/// Generic store that owns the dispatch cycle, plugin lifecycle, and
-/// observation layer.
+/// Generic store that owns canonical state, the dispatch cycle, plugin lifecycle,
+/// and the read-only observation projection.
 ///
 /// Views access state through `@dynamicMemberLookup`, which forwards to the
 /// observer class tree. SwiftUI observation tracks the actual `@Observable`
@@ -30,10 +30,17 @@ private let effectLogger = Logger(subsystem: "swidux", category: "effects")
 @Observable
 @MainActor
 @dynamicMemberLookup
-public final class Store<State: SwiduxObservable, Action> {
-    // MARK: - Observation Layer
+public final class Store<State: SwiduxObservable, Action: Sendable> {
+    // MARK: - State & Observation Layer
 
-    /// The `@Observable` class tree providing per-property observation.
+    /// Canonical value-type state owned by the store.
+    ///
+    /// Mutated synchronously in reducers and plugin hooks during `send(_:)`,
+    /// then projected one-way onto ``observer``.
+    @ObservationIgnored
+    public private(set) var state: State
+
+    /// The `@Observable` class tree providing per-property SwiftUI observation.
     @ObservationIgnored
     public let observer: State.Observer
 
@@ -42,35 +49,15 @@ public final class Store<State: SwiduxObservable, Action> {
     @ObservationIgnored
     private let reduce: (inout State, Action) -> Effect<Action>?
 
-    /// Registered plugins driving the dispatch lifecycle.
+    /// Optional undo/redo controller driven before every reduction.
     @ObservationIgnored
-    public let plugins: PluginHost<State, Action>
+    public let undoPlugin: UndoPlugin<State, Action>?
+
+    /// Registered plugins driving the dispatch lifecycle, in execution order.
+    @ObservationIgnored
+    public let plugins: [any SwiduxPlugin<State, Action>]
 
     // MARK: - Undo
-
-    private struct DiscoveredUndo {
-        var pluginCount = 0
-        var plugin: UndoPlugin<State, Action>?
-    }
-
-    /// The undo plugin found on the host, and how many plugins it held when
-    /// it was looked up. The host only ever appends, so a changed count is
-    /// exactly "something was registered since".
-    @ObservationIgnored
-    private var discoveredUndo = DiscoveredUndo()
-
-    /// The plugin ``undo()`` / ``redo()`` drive, looked up lazily on
-    /// ``plugins`` so one registered after the store was built is found too.
-    private var undoPlugin: UndoPlugin<State, Action>? {
-        let registered = plugins.plugins
-        if registered.count != discoveredUndo.pluginCount {
-            discoveredUndo = DiscoveredUndo(
-                pluginCount: registered.count,
-                plugin: registered.lazy.compactMap { $0 as? UndoPlugin<State, Action> }.first
-            )
-        }
-        return discoveredUndo.plugin
-    }
 
     /// Whether there is a state to undo to.
     public private(set) var canUndo = false
@@ -102,7 +89,7 @@ public final class Store<State: SwiduxObservable, Action> {
     @ObservationIgnored
     private var isAcceptingCancelReport = false
 
-    /// True between `willReduce` taking a snapshot and `registerPlatformStep`
+    /// True between `undoPlugin.record` taking a snapshot and `registerPlatformStep`
     /// filing it on `undoManager`, so a mid-dispatch `undo()` still defers to
     /// `UndoManager` rather than popping `UndoPlugin` alone.
     @ObservationIgnored
@@ -123,10 +110,9 @@ public final class Store<State: SwiduxObservable, Action> {
     // MARK: - Effect Lifecycle
 
     /// In-flight effect tasks, keyed by an internal UUID. Each entry tracks its
-    /// active cancellation scopes (see ``cancellable(id:cancelInFlight:_:)``).
-    /// Entries remove themselves on
-    /// completion via `effectFinished`; all are cancelled by `cancelEffects()`
-    /// and on deinit.
+    /// active cancellation scopes (see ``Effect/cancellable(id:cancelInFlight:onCancel:_:)``).
+    /// Entries remove themselves on completion via `effectFinished`; all are
+    /// cancelled by `cancelEffects()` and on deinit.
     @ObservationIgnored
     private var effectTasks: [UUID: EffectHandle] = [:]
 
@@ -142,25 +128,74 @@ public final class Store<State: SwiduxObservable, Action> {
 
     // MARK: - Init
 
-    /// Creates a store with the given initial state, reducer, and optional plugins.
+    /// Creates a store with the given initial state, reducer closure, optional
+    /// undo controller, and plugins.
     ///
-    /// Every snapshot an ``UndoPlugin`` registered on `plugins` takes is
-    /// registered with the platform `UndoManager` as one step, so the
-    /// plugin's own `isUndoable` predicate decides what the Edit menu and
-    /// shake-to-undo offer.
+    /// Every snapshot `undo` takes is registered with the platform
+    /// `UndoManager` as one step, so the controller's `isUndoable` predicate
+    /// decides what the Edit menu and shake-to-undo offer.
     ///
     /// - Parameters:
-    ///   - initialState: The state the observer tree is built from.
-    ///   - reducer: The app reducer.
-    ///   - plugins: The registered plugins, in execution order.
+    ///   - initialState: Initial canonical state and source for ``observer``.
+    ///   - reducer: Synchronous reducer closure mutating state and returning optional effects.
+    ///   - undo: Optional undo/redo controller invoked before every reduction.
+    ///   - plugins: Plugins executed in array order around every dispatch.
     public init(
         initialState: State,
         reducer: @escaping (inout State, Action) -> Effect<Action>?,
-        plugins: PluginHost<State, Action> = PluginHost()
+        undo: UndoPlugin<State, Action>? = nil,
+        plugins: [any SwiduxPlugin<State, Action>] = []
     ) {
+        self.state = initialState
         self.observer = State.makeObserver(from: initialState)
         self.reduce = reducer
+        self.undoPlugin = undo
         self.plugins = plugins
+    }
+
+    /// Creates a store wired directly to a ``SwiduxReducer`` and environment.
+    ///
+    /// - Parameters:
+    ///   - initialState: Initial canonical state and source for ``observer``.
+    ///   - reducer: Root reducer conforming to ``SwiduxReducer``.
+    ///   - environment: Environment passed into every `reduce` call.
+    ///   - undo: Optional undo/redo controller invoked before every reduction.
+    ///   - plugins: Plugins executed in array order around every dispatch.
+    public convenience init<R: SwiduxReducer<State, Action, Action, Environment>, Environment>(
+        initialState: State,
+        reducer: R,
+        environment: Environment,
+        undo: UndoPlugin<State, Action>? = nil,
+        plugins: [any SwiduxPlugin<State, Action>] = []
+    ) {
+        self.init(
+            initialState: initialState,
+            reducer: { state, action in reducer.reduce(state: &state, action: action, environment: environment) },
+            undo: undo,
+            plugins: plugins
+        )
+    }
+
+    /// Creates a store wired directly to a ``SwiduxReducer`` whose `Environment` is `Void`.
+    ///
+    /// - Parameters:
+    ///   - initialState: Initial canonical state and source for ``observer``.
+    ///   - reducer: Root reducer with `Environment == Void`.
+    ///   - undo: Optional undo/redo controller invoked before every reduction.
+    ///   - plugins: Plugins executed in array order around every dispatch.
+    public convenience init<R: SwiduxReducer<State, Action, Action, Void>>(
+        initialState: State,
+        reducer: R,
+        undo: UndoPlugin<State, Action>? = nil,
+        plugins: [any SwiduxPlugin<State, Action>] = []
+    ) {
+        self.init(
+            initialState: initialState,
+            reducer: reducer,
+            environment: (),
+            undo: undo,
+            plugins: plugins
+        )
     }
 
     // MARK: - @dynamicMemberLookup
@@ -172,14 +207,14 @@ public final class Store<State: SwiduxObservable, Action> {
 
     // MARK: - Dispatch
 
-    /// Dispatches an action through the full plugin → reducer → effect cycle.
+    /// Dispatches an action through the full undo → plugin → reducer → effect cycle.
     ///
     /// Re-entrant calls — a synchronous `send` from inside a reducer or plugin
     /// hook — are deferred and run as full cycles immediately after the current
-    /// one, in FIFO order. Running them inline would pack stale state and let
-    /// the outer dispatch clobber the inner one's changes. Prefer dispatching
-    /// follow-up actions from an `Effect`; deferral is a safety net, and each
-    /// occurrence logs a fault.
+    /// one, in FIFO order. Running them inline would read pre-commit state and
+    /// let the outer dispatch overwrite the inner one's changes. Prefer
+    /// dispatching follow-up actions from an `Effect`; deferral is a safety
+    /// net, and each occurrence logs a fault.
     public func send(_ action: Action) {
         if isAcceptingCancelReport {
             isAcceptingCancelReport = false
@@ -192,8 +227,8 @@ public final class Store<State: SwiduxObservable, Action> {
         perform { self.dispatch(action) }
     }
 
-    /// Every mutation path uses the same FIFO. A nested mutation must pack its
-    /// snapshot after the outer one commits, just like a re-entrant action.
+    /// Every mutation path uses the same FIFO. A nested mutation operates on
+    /// canonical state after the outer one commits, just like a re-entrant action.
     private func perform(_ operation: @escaping @MainActor () -> Void) {
         guard !isDispatching else {
             pendingOperations.append(operation)
@@ -225,86 +260,43 @@ public final class Store<State: SwiduxObservable, Action> {
         pendingPostDispatch.removeAll()
     }
 
-    /// Runs async work that must not hold state across its suspensions, then
-    /// folds the result into a **freshly packed** snapshot in one
-    /// suspension-free step.
-    ///
-    /// This is the supported way to bring the result of an `await` into a live
-    /// store. The obvious hand-rolled shape is a lost-write bug:
-    ///
-    /// ```swift
-    /// var snapshot = State(observer: store.observer)   // ← packed BEFORE the await
-    /// await load(into: &snapshot)                      // ← dispatches land here…
-    /// State.apply(snapshot, to: store.observer)        // ← …and are overwritten here
-    /// ```
-    ///
-    /// `mutate` closes that window by construction. `produce` receives no
-    /// state, so it *cannot* hold one across an `await`; `apply` is
-    /// synchronous, so no dispatch can interleave between the pack and the
-    /// unpack (re-entering the main actor requires a suspension point, and
-    /// there is none).
-    ///
-    /// ```swift
-    /// try await store.mutate {
-    ///     try await api.fetchItems()
-    /// } merging: { items, state in
-    ///     state.items = items
-    /// }
-    /// ```
-    ///
-    /// A `send(_:)` issued from inside `apply` is deferred and runs after the
-    /// merge commits — see ``send(_:)``.
-    public func mutate<Value>(
-        awaiting produce: @MainActor () async throws -> Value,
-        merging apply: @escaping @MainActor (Value, inout State) -> Void
-    ) async rethrows {
-        let value = try await produce()
-        mutate { apply(value, &$0) }
-    }
-
-    /// Folds a synchronous mutation into a freshly packed snapshot.
-    ///
-    /// The whole body runs without a suspension point, so no dispatch can land
-    /// between the pack and the unpack. Use this directly when the `await`ing
-    /// is already done and you just need the result folded in safely;
-    /// ``mutate(awaiting:merging:)`` is the same thing with the await attached.
-    ///
-    /// A `send(_:)` issued from inside `apply` is deferred and runs after the
-    /// merge commits.
-    public func mutate(_ apply: @escaping @MainActor (inout State) -> Void) {
-        perform {
-            var state = State(observer: self.observer)
-            apply(&state)
-            State.apply(state, to: self.observer)
-        }
-    }
-
     /// Runs one complete dispatch cycle. Callers must hold `isDispatching`.
     private func dispatch(_ action: Action) {
-        var state = State(observer: observer)
-        let undoPlugin = undoPlugin
+        let before = self.state
+        var next = before
+        let undoPlugin = self.undoPlugin
         let snapshotsBefore = undoPlugin?.snapshotCount
 
-        plugins.willReduce(state: state, action: action)
+        undoPlugin?.record(state: before, action: action)
         if let undoPlugin, undoPlugin.snapshotCount != snapshotsBefore {
             hasPendingPlatformStep = true
         }
         defer { hasPendingPlatformStep = false }
 
-        let effect = reduce(&state, action)
+        for plugin in plugins {
+            plugin.willReduce(state: before, action: action)
+        }
+
+        let effect = reduce(&next, action)
         var firstPluginEffect: Effect<Action>?
         var extraPluginEffects: [Effect<Action>] = []
-        for plugin in plugins.plugins {
-            guard let pluginEffect = plugin.reduce(state: &state, action: action) else { continue }
+        for plugin in plugins {
+            guard let pluginEffect = plugin.reduce(state: &next, action: action) else { continue }
             if firstPluginEffect == nil {
                 firstPluginEffect = pluginEffect
             } else {
                 extraPluginEffects.append(pluginEffect)
             }
         }
-        plugins.afterReduce(state: &state, action: action)
+        for plugin in plugins {
+            plugin.afterReduce(state: &next, action: action)
+        }
+        for plugin in plugins {
+            plugin.didReduce(before: before, after: next, action: action)
+        }
 
-        State.apply(state, to: observer)
+        self.state = next
+        State.apply(next, to: observer)
         syncUndoState()
 
         // One platform step per snapshot. A coalesced action shares the step
@@ -377,28 +369,29 @@ public final class Store<State: SwiduxObservable, Action> {
         resumeIdleWaitersIfNeeded()
     }
 
-    /// Cancels all in-flight effects.
+    /// Cancels all in-flight effects and tears down plugin workers.
     ///
     /// Streaming effects (`for await …`) end at their next suspension point.
     /// Called automatically when the store deinitializes; call it directly to
     /// tear down long-lived effects earlier (for example on scene teardown).
     ///
     /// Each running `cancellable(id:onCancel:_:)` scope's `onCancel` action is
-    /// dispatched afterwards, as for ``cancel(id:)``.
+    /// dispatched afterwards, as for ``Effect/cancel(id:)``.
     public func cancelEffects() {
         let reports = cancelScopes(reporting: true) { _, _ in true }
         for handle in effectTasks.values { handle.task.cancel() }
         effectTasks.removeAll()
+        for plugin in plugins { plugin.cancel() }
         dispatchReports(reports)
         resumeIdleWaitersIfNeeded()
     }
 
     /// Cancels every in-flight effect tagged with `id` via
-    /// ``cancellable(id:cancelInFlight:_:)``.
+    /// ``Effect/cancellable(id:cancelInFlight:onCancel:_:)``.
     ///
     /// Safe to call from view or scene lifecycle code (e.g. `.onDisappear`);
     /// ids with nothing running are ignored. To cancel from *inside* a reducer,
-    /// return the ``Swidux/cancel(id:)`` effect instead.
+    /// return the ``Effect/cancel(id:)`` effect instead.
     ///
     /// A cancelled keyed effect's own sends are dropped, including one from a
     /// `catch` block, so it can't clear an in-flight flag itself. Give it an
@@ -409,12 +402,14 @@ public final class Store<State: SwiduxObservable, Action> {
 
     deinit {
         for handle in effectTasks.values { handle.task.cancel() }
-        // Take the store's steps out of the Edit menu. `UndoManager` belongs
-        // to the main thread, where a UI-owned store is released; released
-        // anywhere else, the steps stay behind as no-ops instead.
+        // Take the store's steps out of the Edit menu and cancel plugin tasks.
+        // `UndoManager` and plugins belong to the main thread, where a UI-owned
+        // store is released; released anywhere else, undo steps stay inert.
         if Thread.isMainThread {
             let target = undoTarget
+            let plugins = self.plugins
             MainActor.assumeIsolated {
+                for plugin in plugins { plugin.cancel() }
                 undoManager?.removeAllActions(withTarget: target)
             }
         }
@@ -447,9 +442,8 @@ public final class Store<State: SwiduxObservable, Action> {
         }
         perform {
             guard let undoPlugin = self.undoPlugin else { return }
-            let current = State(observer: self.observer)
-            guard let restored = undoPlugin.undo(current: current) else { return }
-            self.applySnapshot(current: current, restored: restored)
+            guard let restored = undoPlugin.undo(current: self.state) else { return }
+            self.applyRestored(restored)
             // Only an undo the manager is running files the inverse on its redo
             // stack. Registered from anywhere else it becomes a new *undo*, and
             // the next system Undo would redo what the user just undid.
@@ -475,16 +469,15 @@ public final class Store<State: SwiduxObservable, Action> {
         }
         perform {
             guard let undoPlugin = self.undoPlugin else { return }
-            let current = State(observer: self.observer)
-            guard let restored = undoPlugin.redo(current: current) else { return }
-            self.applySnapshot(current: current, restored: restored)
+            guard let restored = undoPlugin.redo(current: self.state) else { return }
+            self.applyRestored(restored)
             if self.undoManager?.isRedoing == true {
                 self.registerPlatformStep { $0.undo() }
             }
         }
     }
 
-    /// Clears all recorded undo and redo history on the registered ``UndoPlugin``
+    /// Clears all recorded undo and redo history on ``undoPlugin``
     /// and removes this store's steps from the attached ``undoManager``.
     public func clearUndoHistory() {
         perform {
@@ -527,10 +520,9 @@ public final class Store<State: SwiduxObservable, Action> {
         return undoManager.groupingLevel == 0 || (undoManager.groupsByEvent && undoManager.groupingLevel == 1)
     }
 
-    private func applySnapshot(current: State, restored: State) {
-        var next = current
-        State.applyRestore(from: restored, to: &next)
-        State.apply(next, to: observer)
+    private func applyRestored(_ restored: State) {
+        self.state = restored
+        State.apply(restored, to: observer)
         syncUndoState()
     }
 
@@ -541,37 +533,49 @@ public final class Store<State: SwiduxObservable, Action> {
 
     // MARK: - Shutdown
 
-    /// Immediately flushes all pending plugin work.
-    public func flush() async {
-        await plugins.flush()
-    }
-
-    /// Flushes pending plugin work, giving up once `timeout` elapses.
+    /// Flushes all registered plugins, optionally giving up once `timeout` elapses.
     ///
-    /// Recommended on shutdown paths (`scenePhase == .background`,
+    /// Pass a `timeout` on shutdown paths (`scenePhase == .background`,
     /// `applicationWillTerminate`) so a hung service cannot stall indefinitely.
     ///
-    /// - Parameter timeout: Maximum time to wait for plugins to finish flushing.
-    public func flush(timeout: Duration) async {
-        guard timeout > .zero, !Task.isCancelled else { return }
+    /// - Parameter timeout: Maximum time to wait for plugins to finish flushing,
+    ///   or `nil` to wait unconditionally.
+    /// - Returns: `true` if all plugins finished flushing, or `false` if
+    ///   `timeout` elapsed, `timeout` was non-positive, or the task was cancelled.
+    @discardableResult
+    public func flush(timeout: Duration? = nil) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        guard let timeout else {
+            for plugin in plugins {
+                await plugin.flush()
+            }
+            return true
+        }
+        guard timeout > .zero else { return false }
         let clampedTimeout = min(timeout, .seconds(31_536_000))
         let plugins = self.plugins
-        let (winner, finishLine) = AsyncStream<Void>.makeStream()
+        let (winner, finishLine) = AsyncStream<Bool>.makeStream()
         let flushTask = Task { @MainActor in
-            await plugins.flush()
-            finishLine.yield()
+            for plugin in plugins {
+                await plugin.flush()
+            }
+            finishLine.yield(true)
         }
         let timerTask = Task { @concurrent in
             try await Task.sleep(for: clampedTimeout)
-            finishLine.yield()
+            finishLine.yield(false)
         }
         defer {
             flushTask.cancel()
             timerTask.cancel()
             finishLine.finish()
         }
-        var signals = winner.makeAsyncIterator()
-        _ = await signals.next()
+        return await withTaskCancellationHandler {
+            var signals = winner.makeAsyncIterator()
+            return await signals.next() ?? false
+        } onCancel: {
+            finishLine.finish()
+        }
     }
 
     // MARK: - Effect Waiting
@@ -629,8 +633,6 @@ public final class Store<State: SwiduxObservable, Action> {
         waiter.resume(returning: becameIdle)
     }
 }
-
-extension Store: @MainActor SwiduxDispatcher {}
 
 /// The target the store's platform undo steps are registered against.
 private final class UndoTarget: Sendable {}

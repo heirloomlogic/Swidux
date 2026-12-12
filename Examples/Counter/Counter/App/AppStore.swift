@@ -58,20 +58,15 @@ extension Store where State == AppState, Action == AppAction {
             keyValueStore: keyValueStore
         )
 
-        let plugins = PluginHost<AppState, AppAction>()
-        plugins.register(loggingPlugin)
-        plugins.register(undoPlugin)
-        plugins.register(featureFlagsPlugin)
-
         return Store(
             initialState: AppState(
                 featureFlags: .hydrated(from: keyValueStore, deviceID: deviceID),
                 deviceID: deviceID
             ),
-            reducer: { state, action in
-                reducer.reduce(state: &state, action: action, environment: environment)
-            },
-            plugins: plugins
+            reducer: reducer,
+            environment: environment,
+            undo: undoPlugin,
+            plugins: [loggingPlugin, featureFlagsPlugin]
         )
     }
 }

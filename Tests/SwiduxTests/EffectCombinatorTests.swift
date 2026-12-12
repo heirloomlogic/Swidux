@@ -91,11 +91,11 @@ struct EffectCombinatorTests {
                 switch action {
                 case .noOp:
                     return Effect.merge(
-                        cancellable(id: "jobA", onCancel: .effectAction("cancelled-A")) { _ in
+                        Effect.cancellable(id: "jobA", onCancel: .effectAction("cancelled-A")) { _ in
                             startedA.continuation.yield()
                             try await Task.sleep(for: .seconds(60))
                         },
-                        cancellable(id: "jobB") { send in
+                        Effect.cancellable(id: "jobB") { send in
                             startedB.continuation.yield()
                             for await _ in releaseB.stream { break }
                             try Task.checkCancellation()
@@ -103,7 +103,7 @@ struct EffectCombinatorTests {
                         }
                     )
                 case .delete:
-                    return cancel(id: "jobA")
+                    return .cancel(id: "jobA")
                 case .effectAction(let s):
                     log.value.append(s)
                     return nil
@@ -138,13 +138,13 @@ struct EffectCombinatorTests {
             reducer: { _, action in
                 switch action {
                 case .noOp:
-                    return cancellable(id: "stream", onCancel: .effectAction("cancelled-old")) { _ in
+                    return Effect.cancellable(id: "stream", onCancel: .effectAction("cancelled-old")) { _ in
                         started.continuation.yield()
                         try await Task.sleep(for: .seconds(60))
                     }
                 case .insert:
                     return Effect.merge(
-                        cancel(id: "stream"),
+                        Effect.cancel(id: "stream"),
                         Effect.send(.effectAction("restarted"))
                     )
                 case .effectAction(let s):
@@ -213,7 +213,7 @@ struct EffectCombinatorTests {
 
         let childEffect: Effect<ChildAction>? = Effect.concatenate(
             Effect.send(.step1),
-            cancellable(id: "mapped-child", onCancel: .cancelled) { send in
+            Effect.cancellable(id: "mapped-child", onCancel: .cancelled) { send in
                 started.continuation.yield()
                 try await Task.sleep(for: .seconds(60))
                 await send(.step2)
@@ -235,7 +235,7 @@ struct EffectCombinatorTests {
                 case .noOp:
                     return lifted
                 case .delete:
-                    return cancel(id: "mapped-child")
+                    return .cancel(id: "mapped-child")
                 case .effectAction(let s):
                     log.value.append(s)
                     return nil
@@ -250,5 +250,44 @@ struct EffectCombinatorTests {
         store.send(.delete(UUID()))
         try await poll(until: { log.value.contains("cancelled") })
         #expect(log.value == ["step1", "cancelled"])
+    }
+
+    @Test("Instance cancellable(id:) cancels a composite merged effect and dispatches onCancel")
+    @MainActor
+    func instanceCancellableWrapsCompositeEffect() async throws {
+        let log = SendableBox<[String]>([])
+        let started = AsyncStream.makeStream(of: Void.self)
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    let child1 = Effect<TestAction>.send(.effectAction("part1"))
+                    let child2 = Effect<TestAction> { _ in
+                        started.continuation.yield()
+                        try await Task.sleep(for: .seconds(60))
+                    }
+                    return Effect.merge(child1, child2)?.cancellable(
+                        id: "composite",
+                        cancelInFlight: true,
+                        onCancel: .effectAction("composite-cancelled")
+                    )
+                case .delete:
+                    return .cancel(id: "composite")
+                case .effectAction(let message):
+                    log.value.append(message)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.noOp)
+        for await _ in started.stream { break }
+        store.send(.delete(UUID()))
+        try await poll(until: { log.value.contains("composite-cancelled") })
+        #expect(log.value == ["part1", "composite-cancelled"])
     }
 }

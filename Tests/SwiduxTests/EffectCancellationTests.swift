@@ -58,17 +58,17 @@ struct EffectCancellationTests {
         { _, action in
             switch action {
             case .startStream(let id):
-                return cancellable(id: id) { _ in
+                return .cancellable(id: id) { _ in
                     await parkUntilCancelled(id: id, started: started, cancelled: cancelled)
                 }
             case .startDebounced(let id):
-                return cancellable(id: id, cancelInFlight: true) { _ in
+                return .cancellable(id: id, cancelInFlight: true) { _ in
                     await parkUntilCancelled(id: id, started: started, cancelled: cancelled)
                 }
             case .stop(let id):
-                return cancel(id: id)
+                return .cancel(id: id)
             case .finishQuick(let id):
-                return cancellable(id: id) { _ in finished.yield(id) }
+                return .cancellable(id: id) { _ in finished.yield(id) }
             }
         }
     }
@@ -204,7 +204,7 @@ struct EffectCancellationTests {
     @Test("cancellable outside a store simply runs the operation")
     func cancellableWithoutStoreRuns() async throws {
         let ran = Mutex(false)
-        let effect: Effect<CancelAction> = cancellable(id: "z") { _ in
+        let effect: Effect<CancelAction> = Effect.cancellable(id: "z") { _ in
             ran.withLock { $0 = true }
         }
         // No task-local context is bound, so it just runs.

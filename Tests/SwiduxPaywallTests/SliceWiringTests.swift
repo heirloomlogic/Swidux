@@ -23,7 +23,7 @@ nonisolated struct PaywallSliceRoot: Equatable, Sendable {
 @MainActor
 struct PaywallSliceWiringTests {
     /// Every field off its default, so a property the observer failed to mirror
-    /// can't coincidentally survive the round trip.
+    /// can't coincidentally survive the projection.
     private func populated() -> PaywallSliceRoot {
         PaywallSliceRoot(
             paywall: PaywallState(
@@ -40,32 +40,43 @@ struct PaywallSliceWiringTests {
         )
     }
 
-    @Test("Packing an observer round-trips every field")
-    func roundTripsThroughObserver() {
+    @Test("makeObserver projects every field")
+    func projectsEveryField() {
         let original = populated()
 
         let observer = PaywallSliceRoot.makeObserver(from: original)
 
-        #expect(PaywallSliceRoot(observer: observer) == original)
+        #expect(observer.unrelated == 7)
+        #expect(observer.paywall.isPro == true)
+        #expect(observer.paywall.hasPermanentLicense == true)
+        #expect(observer.paywall.isPresented == true)
+        #expect(observer.paywall.requestedReason == "export")
+        #expect(observer.paywall.isLoading == true)
+        #expect(observer.paywall.error == "network")
+        #expect(observer.paywall.isCustomerCenterPresented == true)
+        #expect(observer.paywall.isObservingCustomerInfo == true)
     }
 
     @Test("The slice observer survives a change to a sibling property")
     func sliceObserverIdentityIsStable() {
-        let observer = PaywallSliceRoot.makeObserver(from: populated())
+        let original = populated()
+        let observer = PaywallSliceRoot.makeObserver(from: original)
         let sliceObserver = observer.paywall
 
-        var next = PaywallSliceRoot(observer: observer)
+        var next = original
         next.unrelated += 1
         PaywallSliceRoot.apply(next, to: observer)
 
         #expect(observer.paywall === sliceObserver)
+        #expect(observer.unrelated == 8)
     }
 
     @Test("Applying a snapshot propagates into the slice observer")
     func applyReachesTheSlice() {
-        let observer = PaywallSliceRoot.makeObserver(from: populated())
+        let original = populated()
+        let observer = PaywallSliceRoot.makeObserver(from: original)
 
-        var next = PaywallSliceRoot(observer: observer)
+        var next = original
         next.paywall.isPresented = false
         next.paywall.requestedReason = nil
         PaywallSliceRoot.apply(next, to: observer)

@@ -8,9 +8,10 @@
 /// Bridges a value-type state struct to an `@Observable` class tree for
 /// per-property SwiftUI observation granularity.
 ///
-/// The struct remains the canonical representation — reducers mutate it via
-/// `inout`. The observer class tree is a projection that fires `@Observable`
-/// notifications only when individual properties change.
+/// The struct remains the canonical representation inside ``Store`` — reducers
+/// mutate it via `inout`. The observer class tree is a read-only projection
+/// updated by ``apply(_:to:)`` that fires `@Observable` notifications only when
+/// individual properties change.
 ///
 /// ## Conformance
 ///
@@ -31,20 +32,18 @@
 /// world, like a server verdict, a consent decision or an in-flight request —
 /// returns `false` from ``restoresOnUndo``, and a parent's generated
 /// `applyRestore` then keeps the current value of any property of that type.
-@MainActor
 public protocol SwiduxObservable: Equatable, Sendable {
     /// The `@Observable` class (or class tree) that provides observation.
     associatedtype Observer: AnyObject & Sendable
 
-    /// Pack: read current state from the observer class tree into a struct snapshot.
-    init(observer: Observer)
-
     /// Factory: create a fresh observer from an initial state value.
+    @MainActor
     static func makeObserver(from state: Self) -> Observer
 
     /// Unpack: diff the snapshot against the observer and assign only changed
     /// properties. Triggers `@Observable` notifications only for properties
     /// that actually changed.
+    @MainActor
     static func apply(_ snapshot: Self, to observer: Observer)
 
     /// Restore: applies `snapshot` onto `current`, honoring `restoresOnUndo` on

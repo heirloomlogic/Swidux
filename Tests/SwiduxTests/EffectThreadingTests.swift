@@ -19,7 +19,7 @@ struct EffectThreadingTests {
     @Test("Effect dispatches actions back via send")
     @MainActor
     func effectDispatchesActions() async throws {
-        let store = TestDispatcher()
+        let store = ActionRecorder()
         let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
 
         let effect: Effect<TestAction> = Effect { send in
@@ -39,7 +39,7 @@ struct EffectThreadingTests {
         await signals.next()
 
         #expect(store.dispatched.count == 1)
-        #expect(store.dispatched.first == .effectAction("from background"))
+        #expect(store.dispatched.first == TestAction.effectAction("from background"))
     }
 
     @Test("@concurrent runs the effect body off the MainActor")
@@ -53,7 +53,7 @@ struct EffectThreadingTests {
             await send(.noOp)
         }
 
-        let store = TestDispatcher()
+        let store = ActionRecorder()
         let send: Send<TestAction> = { action in
             store.send(action)
             dispatchedIn.yield()
@@ -67,5 +67,14 @@ struct EffectThreadingTests {
 
         let ranOnMain = wasOnMainThread.withLock { $0 }
         #expect(!ranOnMain, "Effect body should NOT run on the main thread")
+    }
+}
+
+@MainActor
+private final class ActionRecorder {
+    var dispatched: [TestAction] = []
+
+    func send(_ action: TestAction) {
+        dispatched.append(action)
     }
 }

@@ -2,15 +2,17 @@ import Foundation
 import Synchronization
 
 /// Dispatches an action back to the store from an effect.
-public typealias Send<Action> = @MainActor @Sendable (Action) -> Void
+public typealias Send<Action: Sendable> = @MainActor @Sendable (Action) -> Void
 
 /// Async work with cancellation metadata declared before the store starts it.
 ///
 /// Construct work with `Effect { send in ... }`, or combine effects with
-/// ``send(_:)``, `Effect.merge(_:)`, and `Effect.concatenate(_:)`. Effects may throw;
-/// the store logs errors other than `CancellationError`. Use ``map(_:)`` when
-/// lifting an effect into a root action so its cancellation metadata is preserved.
-public struct Effect<Action>: Sendable {
+/// ``send(_:)``, `Effect.merge(_:)`, `Effect.concatenate(_:)`,
+/// ``Effect/cancellable(id:cancelInFlight:onCancel:_:)``, and ``Effect/cancel(id:)``. Effects
+/// may throw; the store logs errors other than `CancellationError`. Use
+/// ``map(_:)`` when lifting an effect into a root action so its cancellation
+/// metadata is preserved.
+public struct Effect<Action: Sendable>: Sendable {
     private indirect enum Kind: Sendable {
         case single(
             operation: @Sendable (@escaping Send<Action>) async throws -> Void,
@@ -60,7 +62,7 @@ public struct Effect<Action>: Sendable {
     /// Creates an effect that immediately dispatches a single follow-up action.
     ///
     /// Respects task cancellation before dispatching.
-    public static func send(_ action: Action) -> Effect<Action> where Action: Sendable {
+    public static func send(_ action: Action) -> Effect<Action> {
         Effect { send in
             try Task.checkCancellation()
             await send(action)
@@ -241,7 +243,7 @@ public struct Effect<Action>: Sendable {
 
     /// Transforms dispatched actions while preserving cancellation metadata
     /// and combinator structure.
-    public func map<MappedAction>(
+    public func map<MappedAction: Sendable>(
         _ transform: @escaping @Sendable (Action) -> MappedAction
     ) -> Effect<MappedAction> {
         switch kind {
@@ -260,6 +262,25 @@ public struct Effect<Action>: Sendable {
             }
             return Effect<MappedAction>(
                 cancellation: cancellation, onCancel: mappedOnCancel, operation: mapped)
+        }
+    }
+    func wrappingCancellable(
+        id: AnyHashableSendable,
+        cancelInFlight: Bool,
+        onCancel: (@Sendable () -> Action)?
+    ) -> Effect<Action> {
+        if case .single(let operation, nil, nil) = kind {
+            return Effect(
+                cancellation: .scope(id, cancelInFlight: cancelInFlight),
+                onCancel: onCancel,
+                operation: operation
+            )
+        }
+        return Effect(
+            cancellation: .scope(id, cancelInFlight: cancelInFlight),
+            onCancel: onCancel
+        ) { send in
+            try await self.run(send, declaredScope: nil)
         }
     }
 }

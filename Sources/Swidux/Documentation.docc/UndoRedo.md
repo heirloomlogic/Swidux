@@ -31,20 +31,18 @@ let undoPlugin = UndoPlugin<AppState, AppAction>(
 )
 ```
 
-### 2. Register it
+### 2. Wire it into the Store
 
-Register the plugin with ``PluginHost``, first, so it snapshots before anything else touches state. ``Store`` finds it there, so registering once is enough:
+Pass the plugin to `Store`'s `undo:` parameter so ``Store`` snapshots before any reducer or plugin touches state:
 
 ```swift
-let plugins = PluginHost<AppState, AppAction>()
-plugins.register(undoPlugin)
-
 return Store(
     initialState: AppState(),
     reducer: { state, action in
         reducer.reduce(state: &state, action: action, environment: environment)
     },
-    plugins: plugins
+    undo: undoPlugin,
+    plugins: [...]
 )
 ```
 

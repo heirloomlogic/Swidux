@@ -17,7 +17,7 @@ extension View {
     ///   - gate: Key path to the observed `ParentalGateStateObserver` slice.
     ///   - toRootAction: Lifts a ``ParentalGateAction`` into `RootAction`.
     /// - Returns: A view that presents the parental-gate prompt when requested.
-    public func parentalGate<RootState: SwiduxObservable, RootAction>(
+    public func parentalGate<RootState: SwiduxObservable, RootAction: Sendable>(
         store: Store<RootState, RootAction>,
         state gate: KeyPath<RootState.Observer, ParentalGateStateObserver>,
         action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction
@@ -37,7 +37,7 @@ extension View {
     ///   - content: Builder creating the custom parental-gate sheet view.
     /// - Returns: A view that presents `content` while `gate.isPresented` is
     ///   `true`.
-    public func parentalGate<RootState: SwiduxObservable, RootAction, Content: View>(
+    public func parentalGate<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         state gate: KeyPath<RootState.Observer, ParentalGateStateObserver>,
         action toRootAction: @escaping @Sendable (ParentalGateAction) -> RootAction,
@@ -95,7 +95,7 @@ extension View {
     }
 }
 
-private struct ParentalGateStoreSheet<RootState: SwiduxObservable, RootAction>: View {
+private struct ParentalGateStoreSheet<RootState: SwiduxObservable, RootAction: Sendable>: View {
     let store: Store<RootState, RootAction>
     let gate: KeyPath<RootState.Observer, ParentalGateStateObserver>
     let toRootAction: @Sendable (ParentalGateAction) -> RootAction

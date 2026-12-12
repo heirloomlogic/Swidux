@@ -418,9 +418,7 @@ struct KillswitchPluginTests {
             appVersion: { "1.0.0" },
             openURL: { _ in }
         )
-        let plugins = PluginHost<KillswitchSliceRoot, KillswitchUndoAction>()
-        plugins.register(plugin)
-        let store = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: plugins)
+        let store = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: [plugin])
 
         let clock = ContinuousClock()
         let started = clock.now

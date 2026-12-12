@@ -52,25 +52,6 @@ enum AccessLevel: Int, Comparable {
     }
 }
 
-/// The explicit setter access level (`private(set)`, `internal(set)`, etc.) if
-/// present on `modifiers`.
-func setterAccessLevel(of modifiers: DeclModifierListSyntax) -> AccessLevel? {
-    for modifier in modifiers {
-        guard let detail = modifier.detail, detail.detail.text == "set" else {
-            continue
-        }
-        switch modifier.name.tokenKind {
-        case .keyword(.private): return .private
-        case .keyword(.fileprivate): return .fileprivate
-        case .keyword(.internal): return .internal
-        case .keyword(.package): return .package
-        case .keyword(.public), .keyword(.open): return .public
-        default: continue
-        }
-    }
-    return nil
-}
-
 /// The access prefix for a generated member mirroring a property: the struct's
 /// own prefix, narrowed to the property's level when that is narrower.
 ///
@@ -92,21 +73,15 @@ func memberAccessPrefix(structAccess: String?, member: AccessLevel?) -> String {
     }
 }
 
-/// Preserves explicit setter access restrictions (`internal(set)`, `fileprivate(set)`,
-/// `private(set)` -> `fileprivate(set)`, `package(set)`) on leaf observer
-/// properties while keeping same-file `SwiduxObservable.apply(_:to:)` writable.
-func setterAccessPrefix(
-    structAccess: String?,
-    member: AccessLevel?,
-    setter: AccessLevel?
-) -> String {
-    guard let setter else { return "" }
+/// Generates `fileprivate(set)` for any leaf observer property whose effective
+/// read visibility is wider than `fileprivate`, enforcing one-way read-only
+/// observation outside the state declaration file while keeping same-file
+/// `SwiduxObservable.apply(_:to:)` writable.
+func leafSetterPrefix(structAccess: String?, member: AccessLevel?) -> String {
     let structLevel = AccessLevel(keyword: structAccess) ?? .internal
     let effectiveMember = min(structLevel, member ?? .internal)
     let normalizedMember: AccessLevel = effectiveMember == .private ? .fileprivate : effectiveMember
-    let effectiveSetter: AccessLevel = setter == .private ? .fileprivate : setter
-    guard effectiveSetter < normalizedMember else { return "" }
-    return "\(effectiveSetter.keyword)(set) "
+    return normalizedMember > .fileprivate ? "fileprivate(set) " : ""
 }
 
 /// The narrowest effective file-scope visibility imposed by enclosing containers

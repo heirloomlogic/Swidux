@@ -31,24 +31,22 @@ struct KillswitchUndoRestoreTests {
     func undoKeepsBlock() {
         let isUndoable: @Sendable (KillswitchUndoAction) -> Bool = { if case .edit = $0 { true } else { false } }
         let undo = UndoPlugin<KillswitchUndoRoot, KillswitchUndoAction>(isUndoable: isUndoable)
-        let plugins = PluginHost<KillswitchUndoRoot, KillswitchUndoAction>()
-        plugins.register(undo)
-        plugins.register(
-            KillswitchPlugin<KillswitchUndoRoot, KillswitchUndoAction>(
-                state: \.killswitch,
-                action: KillswitchUndoAction.killswitch,
-                extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
-                service: .mock(),
-                appVersion: { "1.0.0" },
-                openURL: { _ in }
-            ))
+        let killswitchPlugin = KillswitchPlugin<KillswitchUndoRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: .mock(),
+            appVersion: { "1.0.0" },
+            openURL: { _ in }
+        )
         let store = Store(
             initialState: KillswitchUndoRoot(),
             reducer: { state, action in
                 if case .edit = action { state.document += 1 }
                 return nil
             },
-            plugins: plugins
+            undo: undo,
+            plugins: [killswitchPlugin]
         )
         defer { store.cancelEffects() }
 

@@ -14,7 +14,7 @@ import AppKit
 
 /// A Swidux plugin that manages paywall state and entitlement checking.
 @MainActor
-public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
+public struct PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.
@@ -83,7 +83,7 @@ public struct PaywallPlugin<RootState, RootAction>: SwiduxPlugin {
             let service = self.service
             let requests = self.requests
             let streamID = requests.beginStream()
-            return cancellable(id: ObserveCustomerInfoID(), onCancel: .customerInfoStreamEnded) { send in
+            return .cancellable(id: ObserveCustomerInfoID(), onCancel: .customerInfoStreamEnded) { send in
                 for await snapshot in service.customerInfoStream() {
                     if Task.isCancelled { break }
                     await MainActor.run {

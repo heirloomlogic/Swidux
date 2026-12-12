@@ -22,7 +22,7 @@ import Synchronization
 /// no cooldown. With one, hydrate the slice from the same store with
 /// ``ParentalGateState/hydrated(from:)``.
 @MainActor
-public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
+public struct ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
     public typealias State = RootState
     /// Root action type of the host app.
@@ -220,7 +220,7 @@ public struct ParentalGatePlugin<RootState, RootAction>: SwiduxPlugin {
     /// Keyed on `expiryID` with `cancelInFlight: true` so repeated `.request`
     /// calls during a cooldown replace the previous timer instead of stacking.
     private func expiry(at deadline: ContinuousClock.Instant) -> Effect<ParentalGateAction> {
-        cancellable(id: expiryID, cancelInFlight: true) { send in
+        .cancellable(id: expiryID, cancelInFlight: true) { send in
             try await Task.sleep(until: deadline, clock: .continuous)
             await send(.cooldownExpired)
         }
