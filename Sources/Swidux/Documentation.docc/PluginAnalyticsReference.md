@@ -190,7 +190,12 @@ public struct AnalyticsIdentity<State>: Sendable {
     )
 
     public init(
-        userID keyPath: KeyPath<State, String?> & Sendable,
+        userID keyPath: any KeyPath<State, String?> & Sendable,
+        userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
+    )
+
+    public init(
+        userID keyPath: any KeyPath<State, String> & Sendable,
         userProperties: @escaping @Sendable (State) -> [String: AnalyticsValue] = { _ in [:] }
     )
 }

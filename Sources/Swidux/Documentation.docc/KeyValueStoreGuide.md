@@ -16,12 +16,15 @@ effects. Reducers stay pure.
 ```swift
 public protocol KeyValueStore: Sendable {
     func value<Value>(_ key: KVKey<Value>) -> Value?
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value>
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool
     @discardableResult
     func removeValue<Value>(for key: KVKey<Value>) -> Bool
     func contains<Value>(_ key: KVKey<Value>) -> Bool
 }
+
+public protocol SecureKeyValueStore: KeyValueStore {}
 ```
 
 All values are JSON-encoded as `Data`. Reads and writes go through ``KVKey``,
@@ -52,11 +55,12 @@ The Keychain costs more per access — hydrate once at launch and observe state
 afterward, never read inside a reducer.
 
 Prefer the Keychain for anything a user could gain by forging it. A
-last-known-good entitlement cache is the clearest case: it grants pro offline,
-so a `UserDefaults` plist (editable directly or via a doctored-backup restore)
-lets a spoofed value unlock the app. `SwiduxPaywall`'s `ResilientPaywallService`
-persists that cache through an injected `KeyValueStore`, so back it with the
-Keychain.
+last-known-good entitlement cache or trial anchor is the clearest case: it grants
+pro offline, so a `UserDefaults` plist (editable directly or via a doctored-backup
+restore) lets a spoofed value unlock the app. `SwiduxPaywall`'s
+`ResilientPaywallService` and `SwiduxStoreKitPaywall`'s trial persistence
+enforce ``SecureKeyValueStore`` at compile time — pass ``KeychainKeyValueStore`` in
+production (``InMemoryKeyValueStore`` also conforms for tests).
 
 ### macOS sandbox & entitlements
 
@@ -345,6 +349,8 @@ Old keys can be cleaned up at startup with ``KeyValueStore/removeValue(for:)``
 ### Protocol
 
 - ``KeyValueStore``
+- ``SecureKeyValueStore``
+- ``KeyValueLookupResult``
 
 ### Implementations
 

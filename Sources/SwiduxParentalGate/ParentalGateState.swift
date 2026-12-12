@@ -3,8 +3,8 @@
 //  SwiduxParentalGate
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 
 /// The state for a parental gate challenge flow.
 ///

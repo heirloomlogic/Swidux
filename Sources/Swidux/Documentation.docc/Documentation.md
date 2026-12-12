@@ -99,6 +99,8 @@ Vendor-specific adapters live in their own repositories so a third-party SDK nev
 ### Preferences
 
 - ``KeyValueStore``
+- ``SecureKeyValueStore``
+- ``KeyValueLookupResult``
 - ``KVKey``
 - ``UserDefaultsKeyValueStore``
 - ``KeychainKeyValueStore``

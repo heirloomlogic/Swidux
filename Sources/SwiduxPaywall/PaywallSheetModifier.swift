@@ -5,8 +5,8 @@
 //  SwiftUI sheet presentation helpers wired to PaywallStateObserver.isPresented.
 //
 
-import Swidux
-import SwiftUI
+public import Swidux
+public import SwiftUI
 
 extension View {
     /// Presents a custom paywall sheet when `paywall.isPresented` becomes `true`,

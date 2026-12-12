@@ -3,9 +3,9 @@
 //  SwiduxDevPaywallUI
 //
 
-import Foundation
+public import Foundation
 import Swidux
-import SwiduxPaywall
+public import SwiduxPaywall
 import os
 
 /// Errors thrown by ``SimulatedPaywallService`` when a failure is simulated.

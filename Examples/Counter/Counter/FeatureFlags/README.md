@@ -21,7 +21,7 @@ automatically.
 
 ## No forever flags
 
-`FlagManifest.all` carries each flag's required owner + expiry, and `FeatureFlagGovernanceTests.noForeverFlags` (in `CounterTests`) fails — naming the flag and owner — when any flag outlives its expiry. Owner/expiry are enforced because the `FlagDescriptor` factories require them.
+`FlagManifest.all` carries each flag's required owner + expiry, and `FeatureFlagGovernanceTests.noForeverFlags` (in `CounterTests`, calling `FlagGovernance.audit(FlagManifest.all)`) fails — naming the flag and owner — when any flag is malformed, duplicated, or outlives its expiry. Owner/expiry are enforced because the `FlagDescriptor` factories require them.
 
 Build the Counter scheme and tap the flag icon in the toolbar. Use "Refresh from bundle"
 to fetch the local JSON; the three sections render the boolean, variant, and value flags.

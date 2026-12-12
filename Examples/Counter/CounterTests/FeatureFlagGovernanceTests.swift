@@ -7,12 +7,12 @@ import Testing
 @MainActor
 @Suite("Feature flag governance")
 struct FeatureFlagGovernanceTests {
-    /// Fails — naming each flag and its owner — when any feature flag has
-    /// outlived its expiry. Retire the flag (delete it and its code paths) or,
-    /// if it genuinely needs more time, bump the expiry in `FlagManifest`.
-    @Test("no feature flag has outlived its expiry")
+    /// Fails — naming each offending flag and its owner — when any feature flag
+    /// is malformed, duplicated, or outlived its expiry. Retire the flag or
+    /// bump the expiry in `FlagManifest`.
+    @Test("no feature flag fails governance audit")
     func noForeverFlags() {
-        let report = FlagGovernance.expirationReport(FlagManifest.all)
-        #expect(report == nil, "\(report ?? "")")
+        let issues = FlagGovernance.audit(FlagManifest.all)
+        #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
     }
 }

@@ -163,14 +163,7 @@ struct CounterReducerTests {
         let id = try #require(testStore.state.counters.first?.id)
 
         try testStore.send(.counter(.incrementAsync(id)))
-        try await testStore.receive(
-            matching: {
-                if case .counter(.increment(let receivedID)) = $0 {
-                    return receivedID == id
-                }
-                return false
-            }
-        ) {
+        try await testStore.receive(.counter(.increment(id))) {
             $0.counters[0].count = 1
         }
         try await testStore.finish()

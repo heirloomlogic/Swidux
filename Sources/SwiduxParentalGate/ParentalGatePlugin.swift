@@ -3,8 +3,8 @@
 //  SwiduxParentalGate
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 import Synchronization
 
 /// Controls whether passing a parental-gate challenge satisfies only that request

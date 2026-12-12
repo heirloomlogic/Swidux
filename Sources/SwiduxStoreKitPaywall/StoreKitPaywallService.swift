@@ -5,11 +5,11 @@
 
 import Foundation
 import Swidux
-import SwiduxPaywall
+public import SwiduxPaywall
 import os
 
 #if canImport(UIKit) && !os(watchOS)
-import UIKit
+public import UIKit
 #endif
 
 /// Native StoreKit 2 ``/SwiduxPaywall/PaywallService`` with zero third-party

@@ -3,8 +3,8 @@
 //  SwiduxFeatureFlags
 //
 
-import Swidux
-import SwiftUI
+public import Swidux
+public import SwiftUI
 
 extension View {
     /// Records an exposure for the given variant flag when this view appears

@@ -11,20 +11,21 @@ import SwiftUI
 // 1. State: @Swidux + nonisolated + Equatable + Sendable; mark sub-states @Slice
 @Swidux
 nonisolated struct UIState: Equatable, Sendable {
-    var selectedID: UUID? = nil      // Always give inline defaults on @Slice types
+    var selectedID: UUID? = nil
     var asyncDelay: Double = 1.0
 }
 
 @Swidux
 nonisolated struct AppState: Equatable, Sendable {
     enum Phase: Sendable, Equatable { case idle, loaded }
-    var phase: AppState.Phase = .idle  // Spell nested types with their qualified name
+    let deviceID: String
+    var phase: Phase = .idle
     var items: [String] = []
     @Slice var ui: UIState = .init()
 }
 
-// 2. Actions & Reducer
-enum AppAction: Sendable, Equatable {
+// 2. Actions & Reducer (mark `nonisolated` under @MainActor default isolation)
+nonisolated enum AppAction: Sendable, Equatable {
     case load
     case loaded([String])
     case setAsyncDelay(Double)
@@ -50,14 +51,14 @@ struct AppReducer: SwiduxReducer {
 }
 
 // 3. Store setup
-let plugins = PluginHost<AppState, AppAction>()
-plugins.register(UndoPlugin(isUndoable: { ... }))        // Register UndoPlugin FIRST
-plugins.register(LoggingPlugin(category: "dispatch"))  // Optional built-in logger
+let undo = UndoPlugin<AppState, AppAction>(isUndoable: { ... })
+let logger = LoggingPlugin<AppState, AppAction>(category: "dispatch")
 
 let store = Store(
-    initialState: AppState(),
+    initialState: AppState(deviceID: deviceID),
     reducer: { state, action in reducer.reduce(state: &state, action: action, environment: env) },
-    plugins: plugins
+    undo: undo,
+    plugins: [logger]
 )
 
 // 4. SwiftUI wiring
@@ -91,11 +92,11 @@ Prefer `TestStore` for exhaustive, deterministic feature tests:
 ```
 
 Built-in test/preview doubles across targets:
-- `InMemoryKeyValueStore` (`Swidux`)
-- `RecordingAnalyticsService` / `MockAnalyticsService` (`SwiduxAnalytics`)
+- `InMemoryKeyValueStore` (`Swidux`, also conforms to `SecureKeyValueStore` for tests)
+- `RecordingAnalyticsService` / `NoOpAnalyticsService` (`.noOp`) (`SwiduxAnalytics`)
 - `StaticFeatureFlagsService` (`SwiduxFeatureFlags`)
 - `KillswitchService.mock(...)` (`SwiduxKillswitch`)
-- `MockPaywallService` / `SimulatedPaywallService` (`SwiduxPaywall`) + `SwiduxDevPaywallUI`
+- `MockPaywallService` (`SwiduxPaywall`) / `SimulatedPaywallService` (`SwiduxDevPaywallUI`)
 - `ParentalChallengeSource.fixed(...)` (`SwiduxParentalGate`)
 
 ## Plugin Catalog
@@ -103,26 +104,25 @@ Built-in test/preview doubles across targets:
 | Product | State Slice | Plugin | SwiftUI Modifier(s) | Guide & Reference |
 |---|---|---|---|---|
 | `Swidux` (core) | — | `UndoPlugin`, `LoggingPlugin` | `.bindUndoManager(to:)` | [Undo/Redo](Sources/Swidux/Documentation.docc/UndoRedo.md) |
-| `SwiduxKillswitch` | `KillswitchState` | `KillswitchPlugin` | `.killswitchBlocker(verdict:onUpdate:)` | [HowTo](Sources/Swidux/Documentation.docc/HowToAddAVersionKillswitch.md), [Ref](Sources/Swidux/Documentation.docc/PluginKillswitchReference.md) |
+| `SwiduxKillswitch` | `KillswitchState` | `KillswitchPlugin` | `.killswitchBlocker(store:state:action:)` | [HowTo](Sources/Swidux/Documentation.docc/HowToAddAVersionKillswitch.md), [Ref](Sources/Swidux/Documentation.docc/PluginKillswitchReference.md) |
 | `SwiduxParentalGate` | `ParentalGateState` | `ParentalGatePlugin` | `.parentalGate(store:state:action:)` | [HowTo](Sources/Swidux/Documentation.docc/HowToAddAParentalGate.md), [Ref](Sources/Swidux/Documentation.docc/PluginParentalGateReference.md) |
 | `SwiduxPaywall` | `PaywallState` | `PaywallPlugin` | `.paywallSheet(store:state:action:content:)` | [HowTo](Sources/Swidux/Documentation.docc/HowToAddAPaywall.md), [Ref](Sources/Swidux/Documentation.docc/PluginPaywallReference.md) |
 | `SwiduxStoreKitPaywall` | *(uses `PaywallState`)* | *(service for `PaywallPlugin`)* | `.storeKitPaywallService(_:)` | [Ref](Sources/Swidux/Documentation.docc/PluginStoreKitPaywallReference.md) |
-| `SwiduxDevPaywallUI` | *(uses `PaywallState`)* | *(pairs with `SimulatedPaywallService`)* | `.devPaywall(state:service:onAction:)` | [Paywall Ref](Sources/Swidux/Documentation.docc/PluginPaywallReference.md) |
+| `SwiduxDevPaywallUI` | *(uses `PaywallState`)* | *(pairs with `SimulatedPaywallService`)* | `.devPaywall(store:state:service:action:)` | [Paywall Ref](Sources/Swidux/Documentation.docc/PluginPaywallReference.md) |
 | `SwiduxAnalytics` | `AnalyticsState` | `AnalyticsPlugin` | `.trackScreen(_:properties:store:action:)` | [HowTo](Sources/Swidux/Documentation.docc/HowToAddAnalytics.md), [Ref](Sources/Swidux/Documentation.docc/PluginAnalyticsReference.md) |
 | `SwiduxFeatureFlags` | `FeatureFlagsState` | `FeatureFlagsPlugin` | `.recordsExposure(of:store:state:action:)` | [HowTo](Sources/Swidux/Documentation.docc/HowToAddFeatureFlags.md), [Ref](Sources/Swidux/Documentation.docc/PluginFeatureFlagsReference.md) |
 
 ## Hard Rules & Common Traps
 
-- **Swift 6 language mode required** (`SWIFT_VERSION = 6.0`). Under Swift 5 + `MainActor` default isolation, `@Swidux nonisolated struct` fails macro reconstruction (`Troubleshooting.md`).
-- **Inline defaults on `@Slice` structs** are required even if a custom `init` exists.
-- **Qualify nested types & defaults**: write `var phase: AuthState.Phase = AuthState.Phase.idle` (not `Phase = .idle`), because the generated observer is a peer class outside your struct.
-- **Explicit types & single declarations**: `@Swidux` rejects inferred types (`var x = 1`), combined `var a, b: Int`, tuple `var (a, b): ...`, `lazy`, and stored properties inside `#if`.
-- **Undo exclusion**: return `static var restoresOnUndo: Bool { false }` on session/network/plugin slices that must not revert on Undo. Register `UndoPlugin` first.
+- **Swift 6 language mode & `@MainActor` defaults**: `SWIFT_VERSION = 6.0` required. Under `@MainActor` default isolation, mark root `@Swidux` structs `nonisolated struct` and `Equatable` action enums `nonisolated enum` (so `Equatable` isn't MainActor-isolated when using `TestStore`).
+- **`@Swidux` rules**: typed `let` constants, unqualified nested types, and custom-`init` `@Slice` structs are supported. `@Swidux` still rejects inferred types (`var x = 1`), combined `var a, b: Int`, tuple `var (a, b): ...`, `lazy`, and stored properties inside `#if`.
+- **Undo & `Store` wiring**: pass `UndoPlugin` via `Store(..., undo: undo, plugins: [...])`; return `static var restoresOnUndo: Bool { false }` on session/network/plugin slices that must not revert on Undo.
+- **Parental gate policy**: `ParentalGatePlugin` defaults to `passPolicy: .everyRequest` (Kids Category compliant); opt into `.perSession` only when appropriate and clear with `.clearPassedReasons`.
 - **Never call `store.send` inside a reducer or plugin hook**: return an `Effect` (or use `store.mutate(awaiting:merging:)` when bridging external `async` work).
 - **Never block inside `Effect` closures**: effects run on `@concurrent` cooperative threads; never call `waitUntilExit()`, `DispatchSemaphore.wait()`, or blocking I/O there.
-- **Security storage rule**: always back `ResilientPaywallService`, `StoreKitPaywallService` trial fallback/anchors, and `KeyValueStore.deviceIdentity()` with `KeychainKeyValueStore` — never `UserDefaults`.
-- **Import discipline**: `@_exported` only brings `Swidux` core; views touching plugin slices must `import SwiduxPaywall`, `import SwiduxFeatureFlags`, etc.
-- **SemVer 2.x**: changes to Swidux itself must stay source-compatible with 2.x (no removed/renamed public symbols, no new un-defaulted protocol requirements, no new switched public enum cases).
+- **Security storage rule**: `ResilientPaywallService` and `StoreKitPaywallService` trial fallback/anchors enforce `SecureKeyValueStore` at compile time (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests — never `UserDefaults`); also use `KeychainKeyValueStore` for `KeyValueStore.deviceIdentity()` in shipping apps so device identity survives reinstall.
+- **Import discipline**: `@_exported` only brings `Swidux` core (and `Observation`); views touching plugin slices must `import SwiduxPaywall`, `import SwiduxFeatureFlags`, etc.
+- **Multiplatform & SemVer 3.x**: targets macOS 15+, iOS 18+, tvOS 18+, watchOS 11+, visionOS 2+, and Mac Catalyst 18+; changes to Swidux itself must stay source-compatible with 3.x.
 
 ## Topic Links & Repository Verification
 

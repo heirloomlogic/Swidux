@@ -5,7 +5,7 @@
 //  Generic store owning canonical state, the dispatch cycle, and observation layer.
 //
 
-import Foundation
+public import Foundation
 import os
 
 /// Logs dispatch diagnostics such as deferred re-entrant sends.

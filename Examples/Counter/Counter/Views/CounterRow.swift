@@ -64,6 +64,12 @@ struct CounterRow: View {
                 .help("Increment after \(store.ui.asyncDelay, format: .number.precision(.fractionLength(1)))s delay")
             }
             .counterButtonStyle(buttonVariant)
+            .recordsExposure(
+                of: .counterButtonStyle,
+                store: store,
+                state: \.featureFlags,
+                action: AppAction.featureFlags
+            )
         }
     }
 }

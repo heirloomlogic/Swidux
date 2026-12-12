@@ -5,8 +5,8 @@
 //  Cross-platform SwiftUI sheet presentation wired to ParentalGateStateObserver.
 //
 
-import Swidux
-import SwiftUI
+public import Swidux
+public import SwiftUI
 
 extension View {
     /// Presents a built-in parental-gate sheet while `gate.isPresented` is
@@ -140,14 +140,16 @@ private struct ParentalGateSheetContent: View {
 
             HStack(spacing: 8) {
                 TextField("Answer", text: $answerText)
-                    .textFieldStyle(.roundedBorder)
-                    #if os(iOS)
-                .keyboardType(.numberPad)
+                    #if !os(tvOS) && !os(watchOS)
+                .textFieldStyle(.roundedBorder)
                     #endif
-                    .disabled(gate.isInCooldown)
-                    .onSubmit(submitAnswer)
-                    .accessibilityLabel("Answer")
-                    .accessibilityHint("Enter the number that solves the math problem.")
+                    #if os(iOS) || os(tvOS)
+                .keyboardType(.numberPad)
+                #endif
+                .disabled(gate.isInCooldown)
+                .onSubmit(submitAnswer)
+                .accessibilityLabel("Answer")
+                .accessibilityHint("Enter the number that solves the math problem.")
 
                 Button(action: regenerate) {
                     Label("New problem", systemImage: "arrow.clockwise")
@@ -164,7 +166,9 @@ private struct ParentalGateSheetContent: View {
                     Text("Cancel")
                         .frame(minWidth: 44, minHeight: 44)
                 }
+                #if !os(tvOS) && !os(watchOS)
                 .keyboardShortcut(.cancelAction)
+                #endif
                 .accessibilityLabel("Cancel")
                 .accessibilityHint("Dismisses the parental gate without continuing.")
 
@@ -176,7 +180,9 @@ private struct ParentalGateSheetContent: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(gate.isInCooldown || parsedAnswer == nil)
+                #if !os(tvOS) && !os(watchOS)
                 .keyboardShortcut(.defaultAction)
+                #endif
                 .accessibilityLabel("Submit answer")
                 .accessibilityHint("Checks your answer and continues if correct.")
             }

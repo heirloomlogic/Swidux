@@ -5,7 +5,7 @@
 //  SwiftUI environment key and view modifier for StoreKitPaywallService.
 //
 
-import SwiftUI
+public import SwiftUI
 
 extension EnvironmentValues {
     /// StoreKit paywall service injected into the SwiftUI environment for custom

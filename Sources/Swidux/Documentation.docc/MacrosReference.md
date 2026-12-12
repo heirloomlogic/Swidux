@@ -49,46 +49,13 @@ The macro classifies each stored property into one of two kinds and generates co
 | `var counters: [Counter]` | leaf | Mirrored as a `var` on the observer; assigned directly in `apply` and restored from snapshot during undo. |
 | `@Slice var ui: UIState` | nested | Stored as `let ui: UIStateObserver` on the parent observer; recursive calls to the child's `apply` / `makeObserver` / `applyRestore`. |
 
-Static properties, computed properties, and `let` constants are skipped entirely. Properties with `willSet`/`didSet` observers are stored and are not skipped.
+Static properties and computed properties are skipped. Properties with `willSet`/`didSet` observers are stored and are not skipped.
 
-### Requirements the generated code imposes
+### Supported patterns & observer rules
 
-The first two rules below are compile errors if you break them. The third is a quirk of
-how the observer mirrors access control.
-
-**Give every stored property an inline default if the struct is used as a `@Slice`.**
-The parent's generated initializer defaults a nested slice to `ChildObserver()`, so the
-child's observer must be constructible with no arguments, which means every one of its
-init parameters needs a default. Those defaults are read off the *property declaration*.
-A value supplied by a hand-written `init` doesn't count:
-
-```swift
-@Swidux
-nonisolated struct UIState: Equatable, Sendable {
-    var selectedID: UUID? = nil    // ✅ inline
-    var zoom: Double               // ❌ "missing argument for parameter 'zoom' in call"
-    init(zoom: Double = 1.0) { … } //    …even with this
-}
-```
-
-Keep the hand-written `init` if you have one — inline defaults are additive, not a
-replacement.
-
-**Spell nested types with their qualified name.** The observer is emitted as a *peer* beside your struct, not nested inside it, so a bare inner name won't resolve there:
-
-```swift
-@Swidux
-nonisolated struct AuthState: Equatable, Sendable {
-    enum Phase: Sendable, Equatable { case signedOut, signedIn }
-
-    var phase: AuthState.Phase = .signedOut  // ✅
-    var other: Phase = .signedOut            // ❌ diagnosed on the property
-}
-```
-
-The macro reports the bare spelling itself, on the property you wrote, naming the qualified form to use. Wrappers are seen through — `Phase?`, `[Phase]`, `[String: Phase]` and `Set<Phase>` are all caught, and so is a default value that names a nested type.
-
-The struct itself may be nested in another type (`enum Feature { @Swidux struct State { … } }`). The peer is declared beside it, as `Feature.StateObserver`, and the generated extension names both by their qualified names.
+- **Typed `let` constants work with or without defaults.** They are mirrored read-only (`let`) on the generated observer.
+- **`@Slice` structs work with inline defaults OR custom initializers.** Provide inline defaults or an accessible zero-argument `init()` (for example `init(zoom: Double = 1.0)`), and the parent observer constructs `@Slice` cleanly.
+- **Unqualified nested types work.** You can write `var phase: Phase = .idle` directly for an enum declared inside the state struct (`Phase?`, `[Phase]`, etc.); `@Swidux` qualifies nested types automatically in the generated peer observer.
 
 **All leaf `var` observer properties use `fileprivate(set)`** (preserving read visibility), because projection is one-way from ``Store`` to UI views. Reducers mutate the value-type ``Store/state`` inside ``Store/send(_:)``, and `@dynamicMemberLookup` on ``Store`` exposes read-only key paths, so `store.someSlice.field = …` doesn't compile.
 
@@ -213,7 +180,7 @@ If you see **"call to main actor-isolated initializer … in a synchronous nonis
 - **The struct must be `nonisolated`** in practice. The generated extension methods are `@MainActor`, but reducers run with the struct passed `inout` from non-isolated contexts inside ``Store``. Marking the struct `nonisolated` lets it cross that boundary.
 - **Properties must be `Sendable`.** The struct itself declares `Sendable`, so the compiler will reject any non-`Sendable` field.
 - **Computed properties are not observed.** If you want a derived value to participate in observation, store it (and update it inside the reducer) — or compute it inline in the view.
-- **Default values are copied into the generated code.** A leaf's default becomes the observer initializer's default argument. So a default that names one of the struct's nested types (`= Phase.idle`) or `Self` (`= Self.limit`) fails outside the struct just as a type annotation does. Both are diagnosed on the default; write `MyState.Phase.idle` or `MyState.limit`.
+- **Default values are projected into the generated code.** Nested types are qualified automatically, and static members referencing `Self` should use the struct's name when needed.
 - **You can opt out.** For exotic shapes (collections of state slices, generic state), hand-write conformance to ``SwiduxObservable`` instead of using the macro. The protocol requires four methods; the macro just removes the boilerplate.
 
 ## See Also

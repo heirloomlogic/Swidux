@@ -87,11 +87,11 @@ public init(
     action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
     extractAction: @escaping @Sendable (RootAction) -> PaywallAction?,
     service: any PaywallService,
-    openURL: @escaping @Sendable (URL) async -> Void = { /* default */ }
+    openURL: (@Sendable (URL) async -> Void)? = nil
 )
 ```
 
-The default `openURL` handler calls `UIApplication.shared.open` on UIKit and `NSWorkspace.shared.open` on AppKit. Override it for testing or for non-standard environments.
+When `openURL` is `nil` (default), it uses `UIApplication` (via dynamic lookup, safe in app extensions), `NSWorkspace`, or `WKApplication`. Override it for testing or custom routing.
 
 ### `PaywallState`
 

@@ -6,7 +6,7 @@
 //
 
 import CryptoKit
-import Foundation
+public import Foundation
 import Swidux
 import Synchronization
 import os

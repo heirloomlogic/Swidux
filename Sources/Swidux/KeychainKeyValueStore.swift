@@ -7,9 +7,9 @@
 //  item keyed by `(service, account)` where `account = key.name`.
 //
 
-import Foundation
+public import Foundation
 import Security
-import os
+public import os
 
 /// A `KeyValueStore` backed by the system Keychain.
 ///
@@ -381,7 +381,7 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
         }
     }
 
-    private func report(_ message: String, key: String, error: Error) {
+    private func report(_ message: String, key: String, error: any Error) {
         logger.error(
             "\(message, privacy: .public) for key '\(key, privacy: .public)': \(error.localizedDescription, privacy: .public)"
         )

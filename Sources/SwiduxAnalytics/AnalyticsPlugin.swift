@@ -4,7 +4,7 @@
 //
 
 import Foundation
-import Swidux
+public import Swidux
 
 /// A Swidux plugin that observes the dispatch cycle and forwards events
 /// to a provider-agnostic ``AnalyticsService``.

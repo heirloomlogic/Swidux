@@ -5,7 +5,7 @@
 //  The error log for the remote-config channels' failed fetches.
 //
 
-import Foundation
+package import Foundation
 import Synchronization
 import os
 

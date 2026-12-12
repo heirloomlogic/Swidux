@@ -3,8 +3,8 @@
 //  SwiduxPaywall
 //
 
-import Foundation
-import Swidux
+public import Foundation
+public import Swidux
 
 #if os(watchOS)
 import WatchKit
@@ -39,29 +39,31 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         action toRootAction: @escaping @Sendable (PaywallAction) -> RootAction,
         extractAction: @escaping @Sendable (RootAction) -> PaywallAction?,
         service: any PaywallService,
-        openURL: @escaping @Sendable (URL) async -> Void = { url in
-            #if os(watchOS)
-            await MainActor.run { WKExtension.shared().openSystemURL(url) }
-            #elseif canImport(UIKit)
-            await Task { @MainActor in
-                let selector = NSSelectorFromString("sharedApplication")
-                guard
-                    UIApplication.responds(to: selector),
-                    let application = UIApplication.perform(selector)?.takeUnretainedValue()
-                        as? UIApplication
-                else { return }
-                _ = await application.open(url)
-            }.value
-            #elseif canImport(AppKit)
-            await MainActor.run { _ = NSWorkspace.shared.open(url) }
-            #endif
-        }
+        openURL: (@Sendable (URL) async -> Void)? = nil
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
         self.extractAction = extractAction
         self.service = service
-        self.openURL = openURL
+        self.openURL = openURL ?? Self.defaultOpenURL
+    }
+
+    private nonisolated static func defaultOpenURL(_ url: URL) async {
+        #if os(watchOS)
+        await MainActor.run { WKApplication.shared().openSystemURL(url) }
+        #elseif canImport(UIKit)
+        await Task { @MainActor in
+            let selector = NSSelectorFromString("sharedApplication")
+            guard
+                UIApplication.responds(to: selector),
+                let application = UIApplication.perform(selector)?.takeUnretainedValue()
+                    as? UIApplication
+            else { return }
+            _ = await application.open(url)
+        }.value
+        #elseif canImport(AppKit)
+        await MainActor.run { _ = NSWorkspace.shared.open(url) }
+        #endif
     }
 
     /// Whether a live customer-info observation stream is currently running.

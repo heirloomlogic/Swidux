@@ -5,8 +5,8 @@
 //  SwiftUI view modifier for declarative screen-view analytics tracking.
 //
 
-import Swidux
-import SwiftUI
+public import Swidux
+public import SwiftUI
 
 extension View {
     /// Dispatches ``AnalyticsAction/screenView(_:properties:)`` when this view

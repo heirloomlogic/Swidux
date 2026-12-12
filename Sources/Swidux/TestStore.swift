@@ -6,7 +6,7 @@
 //  and async effect follow-ups deterministically without polling.
 //
 
-import Foundation
+public import Foundation
 
 /// Failures reported by ``TestStore`` assertions.
 public enum TestStoreError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable {

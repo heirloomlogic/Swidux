@@ -3,7 +3,7 @@
 //  SwiduxFeatureFlags
 //
 
-import Foundation
+public import Foundation
 
 /// Actions handled by ``FeatureFlagsPlugin``.
 public enum FeatureFlagsAction: Sendable, Equatable {

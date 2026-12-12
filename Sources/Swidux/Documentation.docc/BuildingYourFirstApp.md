@@ -28,7 +28,7 @@ A small macOS/iOS app with:
 
 ## Step 1: Create the project and add Swidux
 
-In Xcode, create a new SwiftUI app project. Then add Swidux as a package dependency: **File > Add Package Dependencies**, paste `https://github.com/heirloomlogic/Swidux`, choose **Up to Next Major** from `2.0.0`.
+In Xcode, create a new SwiftUI app project. Then add Swidux as a package dependency: **File > Add Package Dependencies**, paste `https://github.com/heirloomlogic/Swidux`, choose **Up to Next Major** from `3.0.0`.
 
 You'll re-export Swidux from one file so the rest of the app doesn't need to import it.
 
@@ -89,12 +89,12 @@ Every user interaction and every effect callback is expressed as a value of `App
 // App/AppAction.swift
 import Foundation
 
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case counter(CounterAction)
     case selectCounter(UUID?)
 }
 
-enum CounterAction: Sendable {
+nonisolated enum CounterAction: Sendable, Equatable {
     case add
     case remove(UUID)
     case increment(UUID)
@@ -245,21 +245,18 @@ extension Store where State == AppState, Action == AppAction {
             }
         )
 
-        let plugins = PluginHost<AppState, AppAction>()
-        plugins.register(undoPlugin)
-
         return Store(
             initialState: AppState(),
             reducer: { state, action in
                 reducer.reduce(state: &state, action: action, environment: environment)
             },
-            plugins: plugins
+            undo: undoPlugin
         )
     }
 }
 ```
 
-Registering ``UndoPlugin`` on `plugins` is all the wiring it needs — `Store` finds it there for `store.undo()`/`redo()` and the platform `UndoManager`, whose undo steps follow the plugin's own `isUndoable`.
+Passing ``UndoPlugin`` via `undo:` is all the wiring it needs — `Store` snapshots before any reducer or plugin runs, handles `store.undo()`/`redo()`, and keeps the platform `UndoManager` in sync with `isUndoable`.
 
 ## Step 8: Build the views
 

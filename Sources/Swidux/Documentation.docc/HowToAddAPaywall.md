@@ -149,7 +149,7 @@ If you're on Path A, `SwiduxRevenueCatPaywall` also ships `MockRevenueCatPaywall
 
 ## Step 4: Wire the plugin
 
-Construct and register `PaywallPlugin` inside your `Store.configured()` factory:
+Construct and pass `PaywallPlugin` to `Store(..., plugins: [paywallPlugin])`:
 
 ```swift
 import SwiduxPaywall
@@ -160,7 +160,12 @@ let paywallPlugin = PaywallPlugin<AppState, AppAction>(
     extractAction: { if case .paywall(let a) = $0 { return a }; return nil },
     service: RevenueCatPaywallService(entitlementID: "pro")
 )
-plugins.register(paywallPlugin)
+let store = Store(
+    initialState: AppState(),
+    reducer: { ... },
+    undo: undoPlugin,
+    plugins: [paywallPlugin]
+)
 ```
 
 > Tip: In production, wrap the service in `ResilientPaywallService` so a transient entitlement-read failure at cold launch never gates a paid user as free. Back its cache with `KeychainKeyValueStore` (not `UserDefaults`, whose plist a user can edit to spoof entitlements):

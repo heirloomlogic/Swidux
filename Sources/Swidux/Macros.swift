@@ -4,7 +4,7 @@
 // without it that file gets "unknown attribute 'Observable'" reported against
 // generated code. `Store` is itself built on Observation, so no client uses
 // Swidux without it.
-@_exported import Observation
+@_exported public import Observation
 
 /// Generates an `@Observable` peer observer class and ``SwiduxObservable``
 /// conformance for a value-type state struct.

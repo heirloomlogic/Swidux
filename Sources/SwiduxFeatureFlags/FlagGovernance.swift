@@ -9,7 +9,7 @@
 //  JSON wire format.
 //
 
-import Foundation
+public import Foundation
 
 /// Required governance metadata for one feature flag.
 ///
