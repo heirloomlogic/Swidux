@@ -146,6 +146,16 @@ private struct ConsumerRootView: View {
     }
 }
 
+@MainActor
+private func makeTestChallenge() -> MathChallenge {
+    MathChallenge(left: 3, right: 4, op: .plus)
+}
+
+extension ConsumerState {
+    @MainActor
+    var computedDeviceID: String { deviceID }
+}
+
 @Suite("MainActor default isolation consumer ergonomics")
 struct MainActorConsumerTests {
     @Test("All 8 modules and 3.0 macro features work cleanly under @MainActor default isolation")
@@ -506,9 +516,46 @@ struct MainActorConsumerTests {
                 box.count += 1
                 return "1.0.0"
             },
+            openURL: { _ in
+                box.count += 1
+            },
             now: {
                 box.count += 1
                 return Date()
+            }
+        )
+        let mapper = AnalyticsMapper<ConsumerState, ConsumerAction> { _, _ in
+            box.count += 1
+            return []
+        }
+        let transitionMapper = AnalyticsMapper<ConsumerState, ConsumerAction>.onTransition { _, _, _ in
+            box.count += 1
+            return []
+        }
+        let closureIdentity = AnalyticsIdentity<ConsumerState>(
+            userID: { _ in
+                box.count += 1
+                return "user-1"
+            },
+            userProperties: { _ in
+                box.count += 1
+                return [:]
+            }
+        )
+        let literalKPIdentity = AnalyticsIdentity<ConsumerState>(
+            userID: \.deviceID,
+            userProperties: { _ in
+                box.count += 1
+                return [:]
+            }
+        )
+        let storedKP: KeyPath<ConsumerState, String> = \.deviceID
+        let storedKPIdentity = AnalyticsIdentity<ConsumerState>(userID: storedKP)
+        let computedKPIdentity = AnalyticsIdentity<ConsumerState>(
+            userID: \.computedDeviceID,
+            userProperties: { _ in
+                box.count += 1
+                return [:]
             }
         )
         let analytics = AnalyticsPlugin<ConsumerState, ConsumerAction>(
@@ -518,8 +565,14 @@ struct MainActorConsumerTests {
                 if case .analytics(let a) = $0 { return a }
                 return nil
             },
-            service: NoOpAnalyticsService.noOp
+            service: NoOpAnalyticsService.noOp,
+            mapper: mapper,
+            identity: closureIdentity
         )
+        let challengeSource = ParentalChallengeSource {
+            box.count += 1
+            return makeTestChallenge()
+        }
         let parental = ParentalGatePlugin<ConsumerState, ConsumerAction>(
             state: \.parentalGate,
             action: {
@@ -531,6 +584,7 @@ struct MainActorConsumerTests {
                 if case .parentalGate(let a) = $0 { return a }
                 return nil
             },
+            challengeSource: challengeSource,
             now: {
                 box.count += 1
                 return Date()
@@ -542,10 +596,18 @@ struct MainActorConsumerTests {
         )
 
         var state = ConsumerState(deviceID: "dev")
+        _ = mapper.events(oldState: state, newState: state, action: .increment)
+        _ = transitionMapper.events(oldState: state, newState: state, action: .increment)
+        _ = literalKPIdentity.userID(state)
+        _ = literalKPIdentity.userProperties(state)
+        #expect(storedKPIdentity.userID(state) == "dev")
+        #expect(computedKPIdentity.userID(state) == "dev")
+        _ = computedKPIdentity.userProperties(state)
         _ = flags.reduce(state: &state, action: .featureFlags(.refreshCancelled))
         _ = killswitch.reduce(state: &state, action: .killswitch(.fetchCancelled))
         _ = analytics.reduce(state: &state, action: .analytics(.reset))
+        analytics.afterReduce(state: &state, action: .increment)
         _ = parental.reduce(state: &state, action: .parentalGate(.request(reason: "buy")))
-        #expect(box.count == 4)
+        #expect(box.count == 12)
     }
 }

@@ -69,7 +69,7 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
         appVersion: String =
             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     ) -> KillswitchState {
-        guard let cached = service.loadCached() else {
+        guard let cached = service.loadCached(), cached.version == 1 else {
             return KillswitchState()
         }
         return KillswitchState(

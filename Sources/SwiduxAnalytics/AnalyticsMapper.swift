@@ -23,12 +23,12 @@
 /// ```
 public struct AnalyticsMapper<State, Action>: Sendable {
     /// Closure that produces zero or more events for a given `(state, action)` pair.
-    public typealias Map = @Sendable (State, Action) -> [AnalyticsEvent]
+    public typealias Map = @MainActor (State, Action) -> [AnalyticsEvent]
 
     private enum Representation: Sendable {
         case none
         case action(Map)
-        case transition(@Sendable (State, State, Action) -> [AnalyticsEvent])
+        case transition(@MainActor (State, State, Action) -> [AnalyticsEvent])
     }
 
     private let representation: Representation
@@ -49,7 +49,7 @@ public struct AnalyticsMapper<State, Action>: Sendable {
     /// - Parameter transform: Closure invoked with `(oldState, newState, action)`.
     /// - Returns: A transition-aware ``AnalyticsMapper``.
     public static func onTransition(
-        _ transform: @escaping @Sendable (State, State, Action) -> [AnalyticsEvent]
+        _ transform: @escaping @MainActor (State, State, Action) -> [AnalyticsEvent]
     ) -> AnalyticsMapper {
         AnalyticsMapper(representation: .transition(transform))
     }
@@ -61,6 +61,7 @@ public struct AnalyticsMapper<State, Action>: Sendable {
     ///   - newState: Root state after reducers and `afterReduce` complete.
     ///   - action: Dispatched action being evaluated.
     /// - Returns: Events emitted by this mapper (empty for ``none``).
+    @MainActor
     public func events(oldState: State, newState: State, action: Action) -> [AnalyticsEvent] {
         switch representation {
         case .none:

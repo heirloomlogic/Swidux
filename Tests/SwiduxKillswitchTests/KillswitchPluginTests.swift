@@ -782,6 +782,61 @@ struct KillswitchPluginTests {
         #expect(!badActions.contains { if case .verdictReceived = $0 { true } else { false } })
         #expect(badActions.contains { if case .fetchFailed = $0 { true } else { false } })
     }
+
+    @Test("fresh-window fetch skips unsupported cached version and zero timeout honors post-fetch cancellation")
+    func freshFetchSkipsInvalidCacheVersionAndZeroTimeoutChecksCancellation() async throws {
+        let networkCalls = Mutex(0)
+        let now = Date(timeIntervalSince1970: 1_000)
+        let v2Service = KillswitchService(
+            fetch: {
+                networkCalls.withLock { $0 += 1 }
+                return KillswitchConfig(minimumSupportedVersion: "1.0.0")
+            },
+            loadCached: { KillswitchConfig(version: 2, minimumSupportedVersion: "99.0.0") },
+            saveCached: { _ in },
+            cacheLifetime: .seconds(60)
+        )
+        let plugin = KillswitchPlugin<TestState, TestAction>(
+            state: \.killswitch,
+            action: TestAction.killswitch,
+            extractAction: {
+                if case .killswitch(let a) = $0 { return a }
+                return nil
+            },
+            service: v2Service,
+            appVersion: { "2.0.0" },
+            openURL: { _ in },
+            now: { now }
+        )
+        var state = TestState(
+            killswitch: KillswitchState(verdict: .allowed, lastFetchedAt: now.addingTimeInterval(-10))
+        )
+        let fetchEffect = try #require(plugin.reduce(state: &state, action: .killswitch(.fetch)))
+        let actions = try await collectActions(from: fetchEffect)
+        #expect(networkCalls.withLock { $0 } == 1)
+        #expect(actions == [.verdictReceived(.allowed, fromNetwork: true)])
+
+        // Zero fetchTimeout still honors cancellation after fetch() returns unblocked.
+        let gate = PendingKillswitchFetch(honorsCancellation: false)
+        let cancelledService = KillswitchService(
+            fetch: { try await gate.fetch() },
+            loadCached: { nil },
+            saveCached: { _ in },
+            cacheLifetime: .seconds(60),
+            fetchTimeout: .zero
+        )
+        let cancelPlugin = makePlugin(service: cancelledService)
+        var cancelState = TestState()
+        let cancelEffect = try #require(
+            cancelPlugin.reduce(state: &cancelState, action: .killswitch(.forceFetch))
+        )
+        let fetchTask = Task { try await collectActions(from: cancelEffect) }
+        for await _ in gate.started { break }
+        fetchTask.cancel()
+        gate.release()
+        let cancelledActions = try await fetchTask.value
+        #expect(cancelledActions == [.fetchCancelled])
+    }
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.

@@ -495,23 +495,15 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         let expectedGeneration = generation
         let previous = lastConsentTask
         let grant = runningGrant
-        let task = Task { @concurrent in
+        let task = Task { @concurrent [weak self] in
             await previous?.value
             await grant?.value
-            guard !Task.isCancelled else {
-                await self.withdrawalCancelled(seq: seq, generation: expectedGeneration)
-                return
-            }
+            guard !Task.isCancelled else { return }
             await hook(true)
-            await self.consentCompleted(seq: seq, generation: expectedGeneration)
+            await self?.consentCompleted(seq: seq, generation: expectedGeneration)
         }
         consentTasks[seq] = task
         lastConsentTask = task
-    }
-
-    private func withdrawalCancelled(seq: UInt64, generation expectedGeneration: UInt64) {
-        guard expectedGeneration == generation else { return }
-        consentTasks.removeValue(forKey: seq)
     }
 
     private func consentCompleted(seq: UInt64, generation expectedGeneration: UInt64) {
