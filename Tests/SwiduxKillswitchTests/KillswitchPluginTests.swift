@@ -985,7 +985,7 @@ struct KillswitchPluginTests {
         store.send(.killswitch(.forceFetch))
         try await errorGate.waitUntilStarted()
         store.send(.killswitch(.forceFetch))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
         #expect(savedVersions.withLock { $0 } == ["1.0.0"])
 
@@ -1042,14 +1042,14 @@ struct KillswitchPluginTests {
         try await uncancelledGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledGate.release()
-        try await uncancelledStore.waitForEffects()
+        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(2)))
         #expect(uncancelledSaved.withLock { $0 }.isEmpty)
 
         uncancelledStore.send(.killswitch(.forceFetch))
         try await uncancelledFailGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledFailGate.release()
-        try await uncancelledStore.waitForEffects()
+        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(2)))
         #expect(uncancelledPlugin.failureLog.lastLogged == nil)
 
         // Verify CacheWriter prevents a superseded fetch that passed MainActor.run from
@@ -1127,14 +1127,14 @@ struct KillswitchPluginTests {
         try await Task.sleep(for: .milliseconds(25))
         #expect(savedOrder.withLock { $0 } == ["start:1.0.0"])
         allowSaveToFinish.signal()
-        try await raceStore.waitForEffects()
+        #expect(try await raceStore.waitForEffects(timeout: .seconds(5)))
         #expect(saveWaitResult.withLock { $0 } == .success)
         #expect(
             savedOrder.withLock { $0 }
                 == ["start:1.0.0", "end:1.0.0", "start:9.9.9", "end:9.9.9"]
         )
         #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
-        #expect(raceStore.killswitch.verdict != .allowed)
+        #expect(raceStore.killswitch.isBlocked)
 
         // Case 2: uncancelled .fetch blocked on fetch1Gate is superseded by .forceFetch before reaching CacheWriter.
         let fetch1Gate = PendingKillswitchFetch(honorsCancellation: false)
@@ -1171,12 +1171,12 @@ struct KillswitchPluginTests {
         store2.send(.killswitch(.fetch))
         try await fetch1Gate.waitUntilStarted()
         store2.send(.killswitch(.forceFetch))
-        try await store2.waitForEffects()
+        #expect(try await store2.waitForEffects(timeout: .seconds(2)))
         fetch1Gate.release(returning: allowedConfig)
         try await Task.sleep(for: .milliseconds(25))
         #expect(order2.withLock { $0 } == ["9.9.9"])
         #expect(disk2.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
-        #expect(store2.killswitch.verdict != .allowed)
+        #expect(store2.killswitch.isBlocked)
     }
 
     @Test("openUpdateURL invokes openURL using platform or custom opener rules")

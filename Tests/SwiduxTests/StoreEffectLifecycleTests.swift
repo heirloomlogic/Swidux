@@ -43,47 +43,53 @@ struct StoreEffectLifecycleTests {
 
     @Test("deinit cancels in-flight streaming effects")
     @MainActor
-    func deinitCancelsEffects() async {
+    func deinitCancelsEffects() async throws {
         let (startedStream, started) = AsyncStream<Void>.makeStream()
         let (cancelledStream, cancelled) = AsyncStream<Void>.makeStream()
+        defer {
+            started.finish()
+            cancelled.finish()
+        }
 
         var store: Store<TestState, TestAction>? = Store(
             initialState: TestState(),
             reducer: Self.streamingReducer(started: started, cancelled: cancelled)
         )
+        defer { store?.cancelEffects() }
         store?.send(.noOp)
 
-        var startedSignals = startedStream.makeAsyncIterator()
-        await startedSignals.next()
+        try await awaitSignal(startedStream)
 
         store = nil
 
         // Reaching the cancellation signal is the assertion: without deinit
         // cancellation the streaming effect parks forever and the test times out.
-        var cancelledSignals = cancelledStream.makeAsyncIterator()
-        await cancelledSignals.next()
+        try await awaitSignal(cancelledStream)
     }
 
     @Test("cancelEffects stops a streaming effect while the store lives")
     @MainActor
-    func cancelEffectsStopsStream() async {
+    func cancelEffectsStopsStream() async throws {
         let (startedStream, started) = AsyncStream<Void>.makeStream()
         let (cancelledStream, cancelled) = AsyncStream<Void>.makeStream()
+        defer {
+            started.finish()
+            cancelled.finish()
+        }
 
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
             reducer: Self.streamingReducer(started: started, cancelled: cancelled)
         )
+        defer { store.cancelEffects() }
         store.send(.noOp)
 
-        var startedSignals = startedStream.makeAsyncIterator()
-        await startedSignals.next()
+        try await awaitSignal(startedStream)
         #expect(store.hasInFlightEffects)
 
         store.cancelEffects()
 
-        var cancelledSignals = cancelledStream.makeAsyncIterator()
-        await cancelledSignals.next()
+        try await awaitSignal(cancelledStream)
         #expect(!store.hasInFlightEffects)
 
         // The store remains fully usable afterwards.
@@ -97,6 +103,7 @@ struct StoreEffectLifecycleTests {
     func cancelledEffectCanStillSend() async throws {
         let marker = TestEntity(name: "cleanup")
         let (startedStream, started) = AsyncStream<Void>.makeStream()
+        defer { started.finish() }
 
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
@@ -122,9 +129,9 @@ struct StoreEffectLifecycleTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        var startedSignals = startedStream.makeAsyncIterator()
-        await startedSignals.next()
+        try await awaitSignal(startedStream)
 
         store.cancelEffects()
 
@@ -141,6 +148,7 @@ struct StoreEffectLifecycleTests {
     @MainActor
     func completedEffectsSelfRemove() async throws {
         let (finishedStream, finished) = AsyncStream<Void>.makeStream()
+        defer { finished.finish() }
 
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
@@ -149,10 +157,10 @@ struct StoreEffectLifecycleTests {
                 return Effect { _ in finished.yield() }
             }
         )
+        defer { store.cancelEffects() }
         store.send(.noOp)
 
-        var finishedSignals = finishedStream.makeAsyncIterator()
-        await finishedSignals.next()
+        try await awaitSignal(finishedStream)
 
         // The registry entry is removed on a MainActor hop right after the
         // effect body returns; await idle deterministically with a timeout.
@@ -165,6 +173,7 @@ struct StoreEffectLifecycleTests {
     func throwingEffectContained() async throws {
         struct EffectError: Error {}
         let (ranStream, ran) = AsyncStream<Void>.makeStream()
+        defer { ran.finish() }
 
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
@@ -183,10 +192,10 @@ struct StoreEffectLifecycleTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
         store.send(.noOp)
 
-        var ranSignals = ranStream.makeAsyncIterator()
-        await ranSignals.next()
+        try await awaitSignal(ranStream)
         #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
         // The error is logged, not propagated — dispatch keeps working.
@@ -199,25 +208,6 @@ struct StoreEffectLifecycleTests {
     @Test("cancelEffects keeps waitForEffects and TestStore.finish suspended until async catch cleanup finishes")
     @MainActor
     func cancelEffectsWaitsForCatchCleanup() async throws {
-        struct SignalTimeoutError: Error {}
-
-        func awaitSignal(_ stream: AsyncStream<Void>, timeout: Duration = .seconds(5)) async throws {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    var iterator = stream.makeAsyncIterator()
-                    guard await iterator.next() != nil else {
-                        throw SignalTimeoutError()
-                    }
-                }
-                group.addTask {
-                    try await Task.sleep(for: timeout)
-                    throw SignalTimeoutError()
-                }
-                defer { group.cancelAll() }
-                _ = try await group.next()
-            }
-        }
-
         actor CleanupGate {
             private var released = false
             private var waiters: [CheckedContinuation<Void, Never>] = []

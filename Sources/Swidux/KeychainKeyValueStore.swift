@@ -83,11 +83,13 @@ public import os
 ///    group (`<TeamPrefix>.<bundle-id>`). No other app — even one you sign
 ///    under the same team — can ever be entitled to it. Mirrors the iOS
 ///    default exactly; zero sharing surface.
-/// 2. **Practically equivalent:** a `keychain-access-groups` array whose
-///    *only* entry is the team-prefixed bundle id (the snippet above). Use
-///    this when a profile-signed build isn't available (unsigned local / CI
-///    dev, where −34018 bites). The one delta from (1): another app you sign
-///    under the same team could also declare that string and read the items.
+/// 2. **Practically equivalent:** a profile-signed build with an explicit
+///    `keychain-access-groups` array whose *only* entry is the team-prefixed
+///    bundle id (the snippet above). Use when you want an explicit access
+///    group (not for unsigned local / CI builds, where no entitlements are
+///    embedded and −34018 persists). The one delta from (1): another app you
+///    sign under the same team could also declare that string and read the
+///    items.
 /// 3. **Intentional sharing only:** a deliberately shared group string. The
 ///    *first* element of `keychain-access-groups` becomes the default group
 ///    for new items, so never put a shared group first for private data.

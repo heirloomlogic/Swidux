@@ -1454,12 +1454,17 @@ struct StoreKitPaywallServiceTests {
             trial: .active(startedAt: pastStart, expiresAt: pastEnd),
             source: .live
         )
+        let nowCalls = Mutex(0)
         let sleepCalls = Mutex(0)
         let behavior = StoreKitMockBehavior(products: [], snapshot: snapshot)
         let service = StoreKitPaywallService(
             configuration: .lifetime(productID: "com.example.life"),
             backend: FakeStoreKitBackend(),
             mockBehavior: behavior,
+            now: {
+                nowCalls.withLock { $0 += 1 }
+                return Date()
+            },
             sleep: { _ in
                 sleepCalls.withLock { $0 += 1 }
             }
@@ -1468,11 +1473,40 @@ struct StoreKitPaywallServiceTests {
         var iterator = service.customerInfoStream().makeAsyncIterator()
         let first = try #require(await iterator.next())
         #expect(first == snapshot)
-
-        // Yield briefly and ensure the mock service did not schedule an expiry spin.
-        try await Task.sleep(for: .milliseconds(30))
+        #expect(await service.hasScheduledTrialExpiryTask == false)
+        #expect(nowCalls.withLock { $0 } == 0)
         #expect(sleepCalls.withLock { $0 } == 0)
         withExtendedLifetime(iterator) {}
+
+        let futureStart = Date(timeIntervalSinceNow: -60)
+        let futureEnd = Date(timeIntervalSinceNow: 3_600)
+        let futureSnapshot = EntitlementSnapshot(
+            isPro: false,
+            hasPermanentLicense: false,
+            trial: .active(startedAt: futureStart, expiresAt: futureEnd),
+            source: .live
+        )
+        let futureNowCalls = Mutex(0)
+        let futureSleepCalls = Mutex(0)
+        let futureService = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: FakeStoreKitBackend(),
+            mockBehavior: StoreKitMockBehavior(products: [], snapshot: futureSnapshot),
+            now: {
+                futureNowCalls.withLock { $0 += 1 }
+                return Date()
+            },
+            sleep: { _ in
+                futureSleepCalls.withLock { $0 += 1 }
+            }
+        )
+        var futureIter = futureService.customerInfoStream().makeAsyncIterator()
+        let futureFirst = try #require(await futureIter.next())
+        #expect(futureFirst == futureSnapshot)
+        #expect(await futureService.hasScheduledTrialExpiryTask == false)
+        #expect(futureNowCalls.withLock { $0 } == 0)
+        #expect(futureSleepCalls.withLock { $0 } == 0)
+        withExtendedLifetime(futureIter) {}
 
         let publicMock = StoreKitPaywallService.mock(
             trial: .active(startedAt: pastStart, expiresAt: pastEnd)
@@ -1480,6 +1514,7 @@ struct StoreKitPaywallServiceTests {
         var publicIter = publicMock.customerInfoStream().makeAsyncIterator()
         let publicFirst = try #require(await publicIter.next())
         #expect(publicFirst == snapshot)
+        #expect(await publicMock.hasScheduledTrialExpiryTask == false)
     }
 
     @Test("multicast customerInfoStream notifies existing subscribers on later registration and avoids duplicates")
@@ -1677,6 +1712,22 @@ struct StoreKitPaywallServiceTests {
         #expect(initial.isPro == true)
         #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
 
+        // Populate storeKit.lastBroadcast via an online subscriber so offline stream attachment
+        // exercises a genuinely non-nil lastBroadcast.
+        let (seededSignal, seededSignalCont) = AsyncStream<Void>.makeStream()
+        defer { seededSignalCont.finish() }
+        let seedTask = Task {
+            for await snapshot in storeKit.customerInfoStream() where snapshot.isPro {
+                seededSignalCont.yield(())
+                break
+            }
+        }
+        defer { seedTask.cancel() }
+        try await awaitSignal(seededSignal)
+        await seedTask.value
+        try await waitForCondition { await storeKit.activeContinuationCount == 0 }
+        #expect(await storeKit.hasLastBroadcast == true)
+
         // Subscription expires and cache exceeds maxCacheAge while device goes offline.
         clock.withLock { $0 = start.addingTimeInterval(4_000) }
         await backend.setGracePeriodError(URLError(.notConnectedToInternet))
@@ -1708,7 +1759,7 @@ struct StoreKitPaywallServiceTests {
 
         #expect(received.withLock { $0 }.map(\.isPro) == [false])
 
-        // Verify .paywall(.reset) invokes clearCache(), clearing cachedAppTransaction and lastBroadcast.
+        // Verify .paywall(.reset) invokes clearCache(), clearing lastBroadcast and latestCommittedSnapshot.
         let resetBackend = FakeStoreKitBackend(
             entitlements: [
                 StoreKitTransactionRecord(
@@ -1736,8 +1787,21 @@ struct StoreKitPaywallServiceTests {
             now: { clock.withLock { $0 } }
         )
         clock.withLock { $0 = start.addingTimeInterval(10) }
-        let userA = try await resetService.customerInfo()
+        let (userASeeded, userASeededCont) = AsyncStream<Void>.makeStream()
+        defer { userASeededCont.finish() }
+        let userASeedTask = Task<EntitlementSnapshot?, Never> {
+            for await snapshot in resetService.customerInfoStream() {
+                userASeededCont.yield(())
+                return snapshot
+            }
+            return nil
+        }
+        defer { userASeedTask.cancel() }
+        try await awaitSignal(userASeeded)
+        let userA = try #require(await userASeedTask.value)
         #expect(userA.hasPermanentLicense == true)
+        try await waitForCondition { await resetService.activeContinuationCount == 0 }
+        #expect(await resetService.hasLastBroadcast == true)
 
         // Switch underlying receipt to a non-grandfathered account with an expired subscription.
         await resetBackend.setAppTransaction(
@@ -1783,9 +1847,10 @@ struct StoreKitPaywallServiceTests {
         }
         defer { postResetTask.cancel() }
         try await waitForCondition { await resetService.activeContinuationCount > 0 }
+        #expect(await resetService.hasLastBroadcast == false)
 
-        // Online after reset: cachedAppTransaction was wiped, so User B ("5.0") is evaluated fresh
-        // and delivered as the first snapshot without any stale User A replay ahead of it.
+        // Online after reset: lastBroadcast and latestCommittedSnapshot were wiped, so User B ("5.0")
+        // is evaluated fresh and delivered as the first snapshot without any stale User A replay ahead of it.
         await resetBackend.setGracePeriodError(nil)
         let userB = try await resetService.customerInfo()
         #expect(userB.hasPermanentLicense == false)

@@ -78,6 +78,167 @@ func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async th
     }
 }
 
+struct TestTimeoutError: Error {}
+
+func awaitSignal(
+    _ stream: AsyncStream<Void>,
+    timeout: Duration = .seconds(5)
+) async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            guard await iterator.next() != nil else {
+                throw TestTimeoutError()
+            }
+        }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw TestTimeoutError()
+        }
+        defer { group.cancelAll() }
+        _ = try await group.next()
+    }
+}
+
+func awaitTask<T: Sendable>(
+    _ task: Task<T, Never>,
+    timeout: Duration = .seconds(5)
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask {
+            await task.value
+        }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw TestTimeoutError()
+        }
+        defer { group.cancelAll() }
+        guard let value = try await group.next() else {
+            throw TestTimeoutError()
+        }
+        return value
+    }
+}
+
+final class TestSignalChannel<Element: Sendable>: Sendable {
+    private struct State {
+        var buffered: [Element] = []
+        var finished = false
+        var waiters: [UUID: CheckedContinuation<Element, any Error>] = [:]
+        var waiterOrder: [UUID] = []
+    }
+
+    private let state = Mutex(State())
+
+    func yield(_ value: Element) {
+        let waiter = state.withLock { state -> CheckedContinuation<Element, any Error>? in
+            guard !state.finished else { return nil }
+            while !state.waiterOrder.isEmpty {
+                let id = state.waiterOrder.removeFirst()
+                if let continuation = state.waiters.removeValue(forKey: id) {
+                    return continuation
+                }
+            }
+            state.buffered.append(value)
+            return nil
+        }
+        waiter?.resume(returning: value)
+    }
+
+    func finish() {
+        let waitersToResume = state.withLock { state -> [CheckedContinuation<Element, any Error>] in
+            state.finished = true
+            let pending = state.waiterOrder.compactMap { state.waiters.removeValue(forKey: $0) }
+            let extras = Array(state.waiters.values)
+            state.waiters.removeAll()
+            state.waiterOrder.removeAll()
+            return pending + extras
+        }
+        for continuation in waitersToResume {
+            continuation.resume(throwing: TestTimeoutError())
+        }
+    }
+
+    func next(timeout: Duration = .seconds(5)) async throws -> Element {
+        let waiterID = UUID()
+        return try await withThrowingTaskGroup(of: Element.self) { group in
+            group.addTask {
+                try await self.awaitNext(id: waiterID)
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw TestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            guard let element = try await group.next() else {
+                throw TestTimeoutError()
+            }
+            return element
+        }
+    }
+
+    func drain(_ count: Int, timeout: Duration = .seconds(5)) async throws -> [Element] {
+        var values: [Element] = []
+        values.reserveCapacity(count)
+        for _ in 0..<count {
+            values.append(try await next(timeout: timeout))
+        }
+        return values
+    }
+
+    private func awaitNext(id waiterID: UUID) async throws -> Element {
+        let immediate = state.withLock { state -> Result<Element, any Error>? in
+            if !state.buffered.isEmpty {
+                return .success(state.buffered.removeFirst())
+            }
+            if state.finished {
+                return .failure(TestTimeoutError())
+            }
+            return nil
+        }
+        if let immediate {
+            return try immediate.get()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Element, any Error>) in
+                let outcome = state.withLock { state -> Result<Element, any Error>? in
+                    if Task.isCancelled {
+                        return .failure(CancellationError())
+                    }
+                    if !state.buffered.isEmpty {
+                        return .success(state.buffered.removeFirst())
+                    }
+                    if state.finished {
+                        return .failure(TestTimeoutError())
+                    }
+                    state.waiters[waiterID] = continuation
+                    state.waiterOrder.append(waiterID)
+                    return nil
+                }
+                if let outcome {
+                    continuation.resume(with: outcome)
+                }
+            }
+        } onCancel: {
+            cancelWaiter(id: waiterID)
+        }
+    }
+
+    private func cancelWaiter(id waiterID: UUID) {
+        let waiter = state.withLock { state -> CheckedContinuation<Element, any Error>? in
+            state.waiterOrder.removeAll { $0 == waiterID }
+            return state.waiters.removeValue(forKey: waiterID)
+        }
+        waiter?.resume(throwing: CancellationError())
+    }
+}
+
+extension TestSignalChannel where Element == Void {
+    func yield() {
+        yield(())
+    }
+}
+
 // MARK: - Test Environment
 
 /// Minimal environment for reducer tests.
