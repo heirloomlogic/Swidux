@@ -48,7 +48,7 @@ private struct TrackScreenModifier<RootState: SwiduxObservable, RootAction: Send
     @SwiftUI.State private var activeStoreExit: (@MainActor () -> Void)?
 
     func body(content: Content) -> some View {
-        let storeID = ObjectIdentifier(store)
+        let storeID = store.instanceID
         let trigger = ScreenTrigger(
             storeID: storeID,
             name: name,
@@ -111,7 +111,7 @@ struct ScreenVisibilityGate: Equatable {
     }
 
     mutating func onAppear(
-        storeID: ObjectIdentifier,
+        storeID: UInt64,
         name: String,
         properties: [String: AnalyticsValue]
     ) -> AnalyticsAction? {
@@ -145,7 +145,7 @@ struct ScreenVisibilityGate: Equatable {
 }
 
 struct ScreenTrigger: Equatable {
-    let storeID: ObjectIdentifier
+    let storeID: UInt64
     let name: String
     let properties: [String: AnalyticsValue]
 }

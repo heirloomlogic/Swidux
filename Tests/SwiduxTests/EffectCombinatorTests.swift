@@ -499,7 +499,7 @@ struct EffectCombinatorTests {
                         for await _ in gate.stream { break }
                         await send(.effectAction("finished-\(current)"))
                     }
-                    return Effect.merge(inner)?.cancellable(id: "outer-\(current)")
+                    return Effect.merge(inner, Effect { _ in })?.cancellable(id: "outer-\(current)")
                 case .effectAction(let msg):
                     log.value.append(msg)
                     return nil

@@ -435,7 +435,7 @@ struct AnalyticsHardeningTests {
 
         // Change before initial appear or after disappear does not fire phantom screenEntered.
         let triggerBeforeAppear = ScreenTrigger(
-            storeID: ObjectIdentifier(storeA),
+            storeID: storeA.instanceID,
             name: "List",
             properties: ["count": .int(1)]
         )
@@ -445,7 +445,7 @@ struct AnalyticsHardeningTests {
         #expect(duplicateDisappear == nil)
 
         let appearAction = gate.onAppear(
-            storeID: ObjectIdentifier(storeA),
+            storeID: storeA.instanceID,
             name: "List",
             properties: ["count": .int(0)]
         )
@@ -453,7 +453,7 @@ struct AnalyticsHardeningTests {
 
         // Duplicate identical onAppear while already visible is ignored without emitting duplicate screen_view.
         let duplicateAppearAction = gate.onAppear(
-            storeID: ObjectIdentifier(storeA),
+            storeID: storeA.instanceID,
             name: "List",
             properties: ["count": .int(0)]
         )
@@ -461,7 +461,7 @@ struct AnalyticsHardeningTests {
 
         // Duplicate identical trigger after appear is deduplicated.
         let duplicateTrigger = ScreenTrigger(
-            storeID: ObjectIdentifier(storeA),
+            storeID: storeA.instanceID,
             name: "List",
             properties: ["count": .int(0)]
         )
@@ -474,7 +474,7 @@ struct AnalyticsHardeningTests {
         let disappearAction = gate.onDisappear()
         #expect(disappearAction == .screenExited(id: id))
         let offscreenChange = ScreenTrigger(
-            storeID: ObjectIdentifier(storeA),
+            storeID: storeA.instanceID,
             name: "List",
             properties: ["count": .int(2)]
         )
@@ -483,7 +483,7 @@ struct AnalyticsHardeningTests {
 
         // Re-appearing mints a fresh screenID, and swapping Store mints a fresh screenID cleanly.
         let reappearAction = gate.onAppear(
-            storeID: ObjectIdentifier(storeA),
+            storeID: storeA.instanceID,
             name: "List",
             properties: ["count": .int(2)]
         )
@@ -492,7 +492,7 @@ struct AnalyticsHardeningTests {
         #expect(reappearAction == .screenEntered(id: id2, "List", properties: ["count": .int(2)]))
 
         let swappedStoreTrigger = ScreenTrigger(
-            storeID: ObjectIdentifier(storeB),
+            storeID: storeB.instanceID,
             name: "List",
             properties: ["count": .int(2)]
         )
@@ -501,6 +501,18 @@ struct AnalyticsHardeningTests {
         let id3 = gate.screenID
         #expect(id3 != id2)
         #expect(swappedAction == .screenEntered(id: id3, "List", properties: ["count": .int(2)]))
+
+        // Sequential release-then-allocate stores still produce distinct ScreenTriggers.
+        @MainActor
+        func makeReleasedScreenTrigger() -> ScreenTrigger {
+            let released = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
+            return ScreenTrigger(storeID: released.instanceID, name: "List", properties: [:])
+        }
+        var sequentialTriggers: [ScreenTrigger] = []
+        for _ in 0..<8 {
+            sequentialTriggers.append(makeReleasedScreenTrigger())
+        }
+        #expect(Set(sequentialTriggers.map(\.storeID)).count == 8)
     }
 
     @Test("Modal screen stack restores underlying currentScreen on exit and ignores occluded updates")

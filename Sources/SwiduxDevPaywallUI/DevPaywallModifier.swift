@@ -250,7 +250,7 @@ public struct DevPaywallView: View {
                 }
             }
         }
-        .task(id: ObjectIdentifier(service)) {
+        .task(id: service.instanceID) {
             editedRestoreFail = false
             editedRefreshFail = false
             editedDelay = false

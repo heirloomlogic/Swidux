@@ -41,7 +41,8 @@ struct SimulatedPaywallServiceTests {
 
     @Test("grantTrial yields an active trial that satisfies the gate and survives refresh")
     func grantTrialSurvivesRefresh() async throws {
-        let service = SimulatedPaywallService()
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let service = SimulatedPaywallService(now: { fixedDate })
         await service.grantTrial(duration: .seconds(7 * 86_400))
         let refreshed = try await service.customerInfo()
         #expect(refreshed.isPro == false)
@@ -49,7 +50,7 @@ struct SimulatedPaywallServiceTests {
         #expect(refreshed.isPaid == false)
         #expect(refreshed.trial.isActive == true)
         #expect(refreshed.isGateSatisfied == true)
-        #expect(refreshed.trial.daysRemaining(from: Date()) == 7)
+        #expect(refreshed.trial.daysRemaining(from: fixedDate) == 7)
     }
 
     @Test("expireTrial transitions to expired trial and drops gate satisfaction")
@@ -489,6 +490,82 @@ struct SimulatedPaywallServiceIntegrationTests {
         let expired = try await reader.next()
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
+    }
+
+    @Test(
+        "live trialExpiryTask expires immediately when lastWallClock reaches expiry after forward jump and rewind"
+    )
+    func liveTrialExpiryTaskExpiresOnForwardJumpThenSubToleranceRewind() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(7 * 86_400)
+        let clock = Mutex(start)
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let sleepCount = Mutex(0)
+        let gate1 = TestSleepGate()
+        let gate2 = TestSleepGate()
+        defer {
+            Task {
+                await gate1.release()
+                await gate2.release()
+            }
+        }
+        let service = SimulatedPaywallService(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                let index = sleepCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if index == 1 {
+                    try await gate1.wait()
+                } else {
+                    try await gate2.wait()
+                }
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        let reader = TestSnapshotStream()
+        defer { Task { await reader.stop() } }
+        await reader.start(service.customerInfoStream())
+        _ = try await reader.next()
+
+        let grantTask = Task { await service.grantTrial(duration: .seconds(7 * 86_400)) }
+        defer { grantTask.cancel() }
+        try await gate1.waitUntilSleeping()
+        await grantTask.value
+        _ = try await reader.next()
+
+        // Jump wall clock forward 6 days before waking chunk 1, so chunk 2 sleeps 1 day to reach expiry.
+        clock.withLock { $0 = start.addingTimeInterval(6 * 86_400) }
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(86_400)) }
+        await gate1.release()
+        try await gate2.waitUntilSleeping()
+
+        // Rewind wall clock 30s (< 60s rollback threshold) just as chunk 2 finishes 1 day later:
+        // remainingBudget is 5 days and no rollback occurred, yet lastWallClock == expiry -> must expire without a 3rd sleep.
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(2 * 86_400)) }
+        clock.withLock { $0 = expiry.addingTimeInterval(-30) }
+        await gate2.release()
+
+        let expired = try await reader.next()
+        #expect(expired?.trial == .expired(endedAt: expiry))
+        #expect(expired?.isPro == false)
+        #expect(sleepCount.withLock { $0 } == 2)
+    }
+
+    @Test("sequentially allocated SimulatedPaywallService instances receive distinct instanceIDs")
+    func sequentialServiceDeallocationsProduceDistinctInstanceIDs() {
+        func allocateReleasedID() -> UUID {
+            let service = SimulatedPaywallService()
+            return service.instanceID
+        }
+        var ids: Set<UUID> = []
+        for _ in 0..<16 {
+            ids.insert(allocateReleasedID())
+        }
+        #expect(ids.count == 16)
     }
 }
 

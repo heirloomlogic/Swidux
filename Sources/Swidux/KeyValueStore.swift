@@ -16,11 +16,11 @@ public import os
 /// no magic strings, no per-call type parameters:
 ///
 /// ```swift
-/// extension KVKey where Value == Theme {
+/// nonisolated extension KVKey where Value == Theme {
 ///     static let theme = KVKey<Theme>("theme")
 /// }
 ///
-/// extension KVKey where Value == String {
+/// nonisolated extension KVKey where Value == String {
 ///     static let lastSeenVersion = KVKey<String>("lastSeenVersion")
 /// }
 /// ```
