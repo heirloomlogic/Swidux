@@ -47,21 +47,33 @@ struct CounterRow: View {
                 Button {
                     store.send(.counter(.decrement(counterID)))
                 } label: {
-                    Image(systemName: "minus.circle")
+                    Label("Decrement", systemImage: "minus.circle")
+                        .labelStyle(.iconOnly)
                 }
+                .disabled(counter.count == 0)
 
                 Button {
                     store.send(.counter(.increment(counterID)))
                 } label: {
-                    Image(systemName: "plus.circle")
+                    Label("Increment", systemImage: "plus.circle")
+                        .labelStyle(.iconOnly)
                 }
 
                 Button {
                     store.send(.counter(.incrementAsync(counterID)))
                 } label: {
-                    Image(systemName: "clock.arrow.circlepath")
+                    Label("Increment after delay", systemImage: "clock.arrow.circlepath")
+                        .labelStyle(.iconOnly)
                 }
                 .help("Increment after \(store.ui.asyncDelay, format: .number.precision(.fractionLength(1)))s delay")
+
+                Button(role: .destructive) {
+                    store.send(.counter(.remove(counterID)))
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Remove counter")
             }
             .counterButtonStyle(buttonVariant)
             .recordsExposure(

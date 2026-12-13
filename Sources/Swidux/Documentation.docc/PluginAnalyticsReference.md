@@ -58,7 +58,7 @@ public init(
 
 `onConsentChange` fires on every `.setOptedOut` dispatch with the new opted-out value. Use it to drive a vendor SDK's own consent API — see *Consent* below.
 
-The plugin is a `final class` (not a struct) because it queues service calls off the dispatch path and tracks them so that `flush()` can deterministically await them — same reason `UndoPlugin` is a class. During `Store` dispatch cycles `willReduce` extracts any local `AnalyticsAction` once so `reduce`, `afterReduce`, and `didReduce` avoid redundant extractor evaluations, and `didReduce` exits early when `mapper == .none`.
+The plugin is a `final class` (not a struct) because it queues service calls off the dispatch path and tracks them so that `flush()` can deterministically await them — same reason `UndoPlugin` is a class. During `Store` dispatch cycles `willReduce` extracts any local `AnalyticsAction` once so `reduce`, `afterReduce`, and `didReduce` avoid redundant extractor evaluations, and `didReduce` exits early when `mapper` is `.none`.
 
 ### `AnalyticsState`
 
@@ -308,7 +308,7 @@ Queues `service.track(event)`, with `currentScreen` auto-attached as the `screen
 
 ### `screenView(String, properties:)` & `screenEntered` / `screenExited`
 
-Sets `currentScreen` to the given name **regardless of opt-out** (the screen state still progresses for when the user opts back in) and queues `service.track` with a `"screen_view"` event whose properties include `"screen"` set to `name` plus any extras. Skipped when opted out. In SwiftUI views, `.trackScreen(_:properties:store:action:)` dispatches `.screenEntered(id:_:properties:)` on appear / visible trigger change and `.screenExited(id:)` on disappear, maintaining an internal presentation stack so dismissing a modal sheet restores the underlying `currentScreen`.
+Sets `currentScreen` to the given name **regardless of opt-out** (the screen state still progresses for when the user opts back in) and queues `service.track` with a `"screen_view"` event whose properties include `"screen"` set to `name` plus any extras. Skipped when opted out. In SwiftUI views, `.trackScreen(_:properties:store:action:)` dispatches `.screenEntered(id:_:properties:)` on appear / visible trigger change and `.screenExited(id:)` on disappear, maintaining an internal presentation stack (capped at 64 entries while preserving `.screenView` recency) so dismissing a modal sheet restores the underlying `currentScreen`.
 
 ### `identify(userID:, properties:)`
 

@@ -27,12 +27,12 @@ public actor StoreKitPaywallService: PaywallService {
 
     public init(
         configuration: StoreKitPaywallConfiguration,
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "StoreKitPaywall"
     )
 
     public init(
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "StoreKitPaywall",
         isolation: isolated (any Actor)? = #isolation,
         @StoreKitPaywallConfigurationBuilder configuration: () -> [any StoreKitPaywallRule]
@@ -110,7 +110,7 @@ In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier
 
 ### Clock-rollback protection
 
-`StoreKitPaywallService` persists internal trial start and high-water timestamps in the configured ``SecureKeyValueStore``. Rewinding the device clock further than `clockSkewTolerance` (default 60 seconds) past either the trial start date or the high-water mark expires the trial immediately instead of extending free access.
+`StoreKitPaywallService` persists internal trial start and high-water (`highestObservedClock`) timestamps in the configured ``SecureKeyValueStore`` and propagates observed wall-clock progress across both evaluation and scheduled trial-expiry refreshes. Rewinding the device clock further than `clockSkewTolerance` (default 60 seconds) past either the trial start date or the high-water mark expires the trial immediately instead of extending free access.
 
 ### `StoreKitProduct`, `StoreKitPurchaseResult`, `StoreKitPaywallError`
 

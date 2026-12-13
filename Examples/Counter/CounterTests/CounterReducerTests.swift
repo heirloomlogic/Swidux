@@ -120,6 +120,7 @@ struct CounterReducerTests {
     @Test("incrementAsync effect dispatches .counter(.increment) after delay")
     func incrementAsyncDispatchesIncrement() async throws {
         var state = AppState()
+        state.ui.asyncDelay = 0.01
         let counter = Counter()
         state.counters.append(counter)
 

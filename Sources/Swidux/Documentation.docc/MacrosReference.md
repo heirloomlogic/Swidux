@@ -43,7 +43,7 @@ For a struct named `MyState`, the macro emits:
 
 - **Must be a struct.** Applying `@Swidux` to a class or enum emits a diagnostic.
 - **Should declare `Equatable` and `Sendable`.** The protocol requires both. The example projects also mark the struct `nonisolated` so it can cross the `@MainActor` boundary inside ``Store``.
-- **Stored properties (`var` and typed `let`).** Computed properties (a getter, explicit or shorthand) and `static` properties are ignored. Typed `let` constants (with or without defaults) emit `fileprivate(set) var` on the observer — remaining read-only from outside the file while allowing `apply(_:to:)` and undo restoration of undefaulted `let` constants to keep the observer synchronized. An untyped binding (`let x = 1` or `var x = 1`) is diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro projects or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
+- **Stored properties (`var` and typed `let`).** Computed properties (a getter, explicit or shorthand) and `static` properties are ignored. Typed `let` constants — undefaulted or with compile-time constant literal defaults — emit `fileprivate(set) var` on the observer, remaining read-only from outside the file while allowing `apply(_:to:)` and undo restoration of undefaulted `let` constants to keep the observer synchronized. A `let` with a non-literal default (such as `let id: UUID = UUID()`) is diagnosed because undo rebuilds from initializers; make it `var`, drop the default, or pass it in `init`. An untyped binding (`let x = 1` or `var x = 1`) is also diagnosed. A property with only `willSet`/`didSet` observers is stored, so it is mirrored like any other; the observers run in your reducers but not when the macro projects or restores the value, so undo reproduces the snapshot exactly instead of replaying an observer's side effects.
 - **Not generic, and not `private` when nested.** The generated peer can't name a generic struct's parameters, and a nested `private` type is narrower than anything the peer can be declared with. Both are diagnosed. For generic state, hand-write the ``SwiduxObservable`` conformance. Nested `fileprivate` structs are supported, and a `private` or `fileprivate` struct at file scope works too, which is the usual shape in a test or preview file where both mean "this file" and the observer and conformance are emitted `fileprivate`.
 - **Every stored property must be visible to the macro.** Each of these is a compile error rather than a property whose value silently resets on every dispatch: a stored property inside `#if` (declare it unconditionally and move the `#if` into its type or value), a tuple-pattern declaration (`var (a, b): (Int, Int)`), a combined declaration (`var a: Int, b: Int`), a missing type annotation, and a `lazy` property.
 
@@ -55,13 +55,14 @@ The macro classifies each stored property into one of two kinds and generates co
 |---|---|---|
 | `var name: String` | leaf | Mirrored as `var name: String` on the observer; assigned directly in `apply`. |
 | `var counters: [Counter]` | leaf | Mirrored as a `var` on the observer; assigned directly in `apply` and restored from snapshot during undo. |
-| `@Slice var ui: UIState` | nested | Stored as `let ui: UIStateObserver` on the parent observer; recursive calls to the child's `apply` / `makeObserver` / `applyRestore`. |
+| `@Slice var ui: UIState` | nested | Stored as `let ui: UIState.Observer` on the parent observer; recursive calls to the child's `apply` / `makeObserver` / `applyRestore`. |
 
 Static properties and computed properties are skipped. Properties with `willSet`/`didSet` observers are stored and are not skipped.
 
 ### Supported patterns & observer rules
 
-- **Typed `let` constants work with or without defaults.** They emit `fileprivate(set) var` on the generated observer (read-only externally) so `apply(_:to:)` and undo restoration keep them synchronized.
+- **Typed `let` constants work when undefaulted or using compile-time constant literal defaults.** They emit `fileprivate(set) var` on the generated observer (read-only externally) so `apply(_:to:)` and undo restoration keep them synchronized; non-literal defaults are rejected at compile time.
+- **Backtick-escaped leaf names and implicitly unwrapped optionals (`T!`) work.** Leaf identifiers escaped with backticks (such as escaped Swift keywords like `switch` or `default`) and `T!` stored properties are bridged cleanly on the observer.
 - **`@Slice` structs work with inline defaults OR custom initializers.** A `@Slice` child struct does not need a zero-argument `init()` — `makeObserver(from:)` initializes child observers by calling `Child.makeObserver(from: state.child)` and passing the result to the parent observer's `fileprivate init`.
 - **Unqualified nested types work.** You can write `var phase: Phase = .idle` directly for an enum declared inside the state struct (`Phase?`, `[Phase]`, etc.); `@Swidux` qualifies nested types automatically in the generated peer observer.
 
@@ -88,9 +89,9 @@ The macro generates:
 @MainActor
 final class AppStateObserver: Sendable {
     fileprivate(set) var counters: [Counter]
-    let ui: UIStateObserver
+    let ui: UIState.Observer
 
-    fileprivate init(_ _swiduxValue0: @autoclosure () -> [Counter], _ _swiduxValue1: UIStateObserver) {
+    fileprivate init(_ _swiduxValue0: @autoclosure () -> [Counter], _ _swiduxValue1: UIState.Observer) {
         self.counters = _swiduxValue0()
         self.ui = _swiduxValue1
     }
@@ -100,25 +101,25 @@ extension AppState: SwiduxObservable {
     typealias Observer = AppStateObserver
 
     @MainActor
-    static func makeObserver(from state: AppState) -> AppStateObserver {
-        AppStateObserver(
+    static func makeObserver(from state: AppState) -> Self.Observer {
+        Self.Observer(
             state.counters,
             Swift.type(of: state.ui).makeObserver(from: state.ui)
         )
     }
 
     @MainActor
-    static func apply(_ snapshot: AppState, to observer: AppStateObserver) {
+    static func apply(_ snapshot: AppState, to observer: Self.Observer) {
         observer.counters = snapshot.counters
         Swift.type(of: snapshot.ui).apply(snapshot.ui, to: observer.ui)
     }
 
-    static func applyRestore(from snapshot: AppState, to current: inout AppState) {
+    static func applyRestore(from snapshot: AppState, to current: inout Self) {
         guard Self.restoresOnUndo else { return }
-        current = AppState(swiduxRestoring: current, from: snapshot)
+        current = Self(swiduxRestoring: current, from: snapshot)
     }
 
-    private init(swiduxRestoring current: AppState, from snapshot: AppState) {
+    private init(swiduxRestoring current: Self, from snapshot: Self) {
         self.counters = _SwiduxRestore.restored(current.counters, from: snapshot.counters)
         self.ui = _SwiduxRestore.restored(current.ui, from: snapshot.ui)
     }
@@ -131,7 +132,7 @@ Two things worth noticing. First, the nested `ui` property is `let` on the obser
 
 `UndoPlugin`'s `isUndoable` decides *when* a snapshot is taken. ``SwiduxObservable/restoresOnUndo`` decides *what* is restored from it. A snapshot is the whole state, so without an opt-out, undo reverts every change since the snapshot, including state an undoable action never touched.
 
-A `@Swidux` type that returns `false` from `static var restoresOnUndo` is left at its current value by its parent's `applyRestore`, whether or not the property is marked `@Slice`, and also when held as an optional (`T?`), an array (`[T]`), a set (`Set<T>`), or dictionary values (`[Key: T]`, including recursively preserving opted-out nested fields inside dictionary values present in both current and snapshot states). Every plugin-owned slice Swidux ships opts out (`KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState`), so plugin slices are never restored. See <doc:UndoRedo>.
+A `@Swidux` type that returns `false` from `static var restoresOnUndo` is left at its current value by its parent's `applyRestore`, whether or not the property is marked `@Slice`, and also when held as an optional (`T?`), an array (`[T]` / `[T]?`), a set (`Set<T>` / `Set<T>?`), or dictionary values (`[Key: T]` / `[Key: T]?`). When a collection element or value type opts into undo (`restoresOnUndo == true`), `applyRestore` also recursively preserves any opted-out nested fields inside `[T]` / `[T]?` elements (`T: Identifiable`, matched by `id`) and `[Key: T]` / `[Key: T]?` values present in both current and snapshot states. Every plugin-owned slice Swidux ships opts out (`KillswitchState`, `AnalyticsState`, `ParentalGateState`, `FeatureFlagsState`, `PaywallState`), so plugin slices are never restored. See <doc:UndoRedo>.
 
 ## `@Slice`
 
@@ -176,7 +177,7 @@ nonisolated struct UIState: Equatable, Sendable {
 
 If you see **"@Swidux can only be applied to structs"**, you've put the macro on a class or enum. The generated extension assumes value-type semantics (snapshot, mutate, copy back); classes break that. Convert the type to a struct.
 
-If you see **"cannot find 'ChildStateObserver' in scope"** in the generated code for a parent struct, the property's type isn't annotated `@Swidux`, but you marked it `@Slice`. Either annotate the child type or remove the marker.
+If you see **`'Observer' is not a member type of struct 'ChildState'`** in the generated code for a parent struct, the property's type isn't annotated `@Swidux`, but you marked it `@Slice`. Either annotate the child type or remove the marker.
 
 If you see **"Type 'X' does not conform to protocol 'Sendable'"** or **"… 'Equatable'"** in the generated extension, the protocol requires both. Add the conformances on the struct.
 

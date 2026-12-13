@@ -53,10 +53,13 @@ jobs:
             set -- "$@" -object "$bundle/Contents/MacOS/$(basename "$bundle" .xctest)"
           done
           shift
-          xcrun llvm-cov report "$@" \
-            -instr-profile "$BIN/codecov/default.profdata" \
-            -ignore-filename-regex='(Tests|\.build)/' \
-            >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '```text'
+            xcrun llvm-cov report "$@" \
+              -instr-profile "$BIN/codecov/default.profdata" \
+              -ignore-filename-regex='(Tests|\.build)/'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Release run guards against optimization-only regressions (e.g. generic
       # specialization or optimizer differences) that the Debug suite passes

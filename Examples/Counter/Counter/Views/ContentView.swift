@@ -8,17 +8,25 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List(store.counters) { counter in
-                CounterRow(counterID: counter.id)
-                    .listRowBackground(
-                        store.ui.selectedCounterID == counter.id
-                            ? Color.accentColor.opacity(0.15)
-                            : Color.clear
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        store.send(.selectCounter(counter.id))
+            List {
+                ForEach(store.counters) { counter in
+                    CounterRow(counterID: counter.id)
+                        .listRowBackground(
+                            store.ui.selectedCounterID == counter.id
+                                ? Color.accentColor.opacity(0.15)
+                                : Color.clear
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.send(.selectCounter(counter.id))
+                        }
+                }
+                .onDelete { offsets in
+                    let ids = offsets.map { store.counters[$0].id }
+                    for id in ids {
+                        store.send(.counter(.remove(id)))
                     }
+                }
             }
             .navigationTitle("Counters")
             .toolbar {

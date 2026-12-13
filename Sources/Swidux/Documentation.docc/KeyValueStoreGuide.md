@@ -258,19 +258,16 @@ Inject ``InMemoryKeyValueStore`` and assert against the same instance:
 func themeChangePersists() async throws {
     let prefs = InMemoryKeyValueStore()
     let env = AppEnvironment(keyValue: prefs)
-    let store = AppStore.configured(state: AppState(), environment: env)
+    let testStore = TestStore(
+        initialState: AppState(),
+        reducer: AppReducer(),
+        environment: env
+    )
 
-    try await confirmation(expectedCount: 1) { confirm in
-        store.send(.themeChanged(.dark))
-
-        for _ in 0..<50 {
-            if prefs.value(.theme) == .dark {
-                confirm()
-                break
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+    try testStore.send(.themeChanged(.dark)) {
+        $0.theme = .dark
     }
+    try await testStore.finish()
 
     // Simulate a relaunch.
     let rehydrated = AppState.hydrated(from: prefs)

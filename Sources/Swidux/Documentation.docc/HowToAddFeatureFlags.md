@@ -37,6 +37,7 @@ import SwiduxFeatureFlags
 
 @Swidux
 nonisolated struct AppState: Equatable, Sendable {
+    let deviceID: String
     @Slice var featureFlags: FeatureFlagsState = .init()
     // ... your other slices
 }
@@ -53,11 +54,13 @@ nonisolated enum AppAction: Sendable, Equatable {
 }
 ```
 
+And handle `case .featureFlags: return nil` in `AppReducer` (`FeatureFlagsPlugin` reduces all `.featureFlags` actions before `afterReduce`).
+
 > Tip: `import SwiduxFeatureFlags` is needed in *every* file that touches `store.featureFlags.*` or `FeatureFlagsAction` — including views that read flags for display. `@_exported import Swidux` re-exports core Swidux only, not plugin modules. See <doc:PluginArchitecture>.
 
 ## Step 3: Hydrate state and register the plugin
 
-At app launch, mint a stable per-install **device ID** (Keychain-backed so it survives reinstall — this is the bucketing identity), hydrate state from your `KeyValueStore` (so the last-known-good config survives cold launches), then register the plugin. Add `var deviceID: String = ""` to `AppState` and point `deviceIDKeyPath` at it:
+At app launch, mint a stable per-install **device ID** (Keychain-backed so it survives reinstall — this is the bucketing identity), hydrate state from your `KeyValueStore` (so the last-known-good config survives cold launches), then register the plugin pointing `deviceIDKeyPath` at `AppState.deviceID`:
 
 ```swift
 let kv = UserDefaultsKeyValueStore()                       // flags config cache
@@ -104,7 +107,7 @@ extension BoolFlag {
     static let newOnboarding = BoolFlag("new_onboarding")
 }
 
-enum CheckoutVariant: String { case control, treatment }
+nonisolated enum CheckoutVariant: String, Sendable { case control, treatment }
 
 extension VariantFlag where Variant == CheckoutVariant {
     static let checkoutLayout = VariantFlag("checkout_layout", default: .control)
@@ -152,8 +155,8 @@ enum FlagManifest {
     ]
 }
 
-@Test func noForeverFlags() async throws {
-    let bundled = try await BundledFeatureFlagsService().fetch()
+@Test func noForeverFlags() throws {
+    let bundled = try JSONDecoder().decode(FeatureFlagsConfig.self, from: bundledJSONData)
     let issues = FlagGovernance.audit(FlagManifest.all, knownConfig: bundled)
     #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
 }

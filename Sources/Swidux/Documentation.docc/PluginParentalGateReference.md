@@ -165,14 +165,14 @@ public struct ParentalChallengeSource: Sendable {
 }
 ```
 
-- `ParentalChallengeSource.standard` — random two-digit and multiplication challenges suited for adults: addition adds two-digit operands (`15...49`) whose ones digits carry; subtraction borrows across two digits (`30...87` minus `11...<tens−1>9`, always yielding positive multi-digit differences); multiplication pairs `6...12 × 7...12`.
+- `ParentalChallengeSource.standard` — random two-digit and multiplication challenges suited for adults: addition adds two-digit operands (`15...49`) whose ones digits carry; subtraction borrows across two digits (`30...87` minus `11...<tens−1>9`, always yielding positive differences); multiplication pairs `6...12 × 7...12`.
 - `ParentalChallengeSource.fixed(_:)` — always returns the supplied challenge. Use this in tests.
 
 ## Action semantics
 
 Each `ParentalGateAction` case mutates the state slice as follows:
 
-- **`.request(reason:)`** — When `passPolicy == .perSession` and `passedReasons` already contains `reason`, the plugin returns an effect that immediately dispatches `.answerAccepted(reason:)` (followed by `onAccepted?(reason)` if configured) and leaves `pendingReason` unchanged. Under the default `.everyRequest` policy, or when `reason` has not yet been passed, it sets `pendingReason`, generates a fresh `challenge` (or keeps the existing active challenge if a duplicate `.request` arrives for the same `pendingReason`), and preserves the attempt count. During a cooldown it also re-arms the timer that dispatches `.cooldownExpired`.
+- **`.request(reason:)`** — When `passPolicy == .perSession` and `passedReasons` already contains `reason`, the plugin returns an effect that immediately dispatches `.answerAccepted(reason:)` (followed by `onAccepted?(reason)` if configured) and leaves `pendingReason` unchanged. Under the default `.everyRequest` policy, or when `reason` has not yet been passed, it sets `pendingReason`, retains any existing unattempted challenge (across `.dismiss`, repeated `.request`, or switching `pendingReason`) or generates a fresh one, and preserves the attempt count and `regenerations`. During a cooldown it also re-arms the timer that dispatches `.cooldownExpired`.
 - **`.dismiss`** — Clears `pendingReason` and `challenge`. Preserves attempts, `regenerations`, cooldown, and `passedReasons`.
 - **`.regenerateChallenge`** — Increments `regenerations` and replaces `challenge` with a freshly generated distinct one (retrying up to 8 times) while a prompt is active, not in cooldown, and `canRegenerate` (`regenerations < maxRegenerations`) is `true`; ignored once the regeneration cap is hit or during cooldown.
 - **`.submitAnswer(Int)`** — Validates against `challenge.expected` synchronously. A correct answer clears the prompt, `attempts`, and `regenerations` (and adds `pendingReason` to `passedReasons` when `passPolicy == .perSession`), then dispatches `.answerAccepted(reason:)` and optional `onAccepted?(reason)`. A wrong answer increments attempts, generates a new challenge, and (when `cooldown > .zero`) starts a cooldown at the limit (when `cooldown == .zero`, `attempts` resets without setting `cooldownUntil`). The returned effect dispatches `.answerRejected` (and merges the cooldown timer if one started). No-op during cooldown or when no challenge is pending.
@@ -208,7 +208,7 @@ RootContent()
 
 The attempt limit is enforced in the reducer, synchronously, so rapid submissions cannot race it, and reopening the gate cannot reset it. Two things sit outside the reducer, and each needs its own answer: the process, and the clock.
 
-**Relaunching.** State is in memory. Pass a `SecureKeyValueStore` (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests) to the plugin and hydrate the slice from the same store, and the attempt count and cooldown survive a force-quit (and even app reinstall on iOS/macOS data-protection keychain):
+**Relaunching.** State is in memory. Pass a `SecureKeyValueStore` (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests) to the plugin and hydrate the slice from the same store, and `attempts`, `regenerations`, any unattempted `activeChallenge`, and cooldown survive a force-quit (and even app reinstall on iOS/macOS data-protection keychain):
 
 ```swift
 let kv = KeychainKeyValueStore(service: "com.example.app")
@@ -222,9 +222,9 @@ var initialState = AppState()
 initialState.parentalGate = .hydrated(from: kv)
 ```
 
-The write happens in an effect as soon as either value changes (with failed writes re-staged until the next write succeeds, and idle zeroed state removed cleanly). Without a store the limit is per process.
+The write happens in an effect whenever lockout state changes (with failed writes re-staged until the next write succeeds, and idle zeroed state removed cleanly). If `hydrated(from:)` encountered `.unreadable` (for example a locked keychain on background launch), `ParentalGatePlugin` lazily re-hydrates when the store becomes readable without clobbering any stored lockout. Without a store the limit is per process.
 
-**The device clock.** `cooldownUntil` is a wall-clock `Date`, because it has to survive a relaunch and drive a countdown. The plugin records both monotonic `systemUptime` and wall-clock timestamps in the `SecureKeyValueStore` and pins every deadline to `CooldownClock` in process. Moving the device clock neither skips nor extends an active cooldown within a process or across same-boot relaunches, and a persisted deadline is clamped to at most one `cooldown` duration from `now`. Across a reboot only the clamped wall-clock deadline remains.
+**The device clock.** `cooldownUntil` is a wall-clock `Date`, because it has to survive a relaunch and drive a countdown. The plugin records both monotonic `CLOCK_MONOTONIC_RAW` uptime and wall-clock timestamps in the `SecureKeyValueStore` and pins every deadline to `CooldownClock` in process. Moving the device clock neither skips nor extends an active cooldown within a process or across same-boot relaunches, and a persisted deadline is clamped to at most one `cooldown` duration from `now`. Across a reboot only the clamped wall-clock deadline remains.
 
 ### Pass policies (`everyRequest` vs `perSession`)
 

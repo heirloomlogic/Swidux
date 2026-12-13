@@ -9,8 +9,8 @@ import SwiftUI
 
 // MARK: - Bundled service
 
-/// Test-only service that loads the wire format from a JSON file in the bundle.
-struct BundledFeatureFlagsService: FeatureFlagsService {
+/// Bundled service that loads the wire format from a JSON file in the app bundle.
+nonisolated struct BundledFeatureFlagsService: FeatureFlagsService {
     let bundle: Bundle
     let resourceName: String
 

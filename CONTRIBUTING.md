@@ -17,8 +17,11 @@ touch .dev-tooling
 
 With the sentinel present, `swift build` resolves Persnicket and runs
 `swift-format` lint as a pre-build step across every target — identically on the
-command line, in Xcode, and in CI. Without it, your build mirrors a consumer's:
-no Persnicket, no linting, no DocC plugin.
+command line and in Xcode (CI omits `.dev-tooling` in `test.yml`, runs standalone
+`xcrun swift-format lint --strict` in `.github/workflows/lint.yml`, and creates
+`.dev-tooling` in `.github/workflows/documentation.yml` to run the DocC plugin).
+Without it, your build mirrors a consumer's: no Persnicket, no linting, no DocC
+plugin.
 
 ## If you built *before* creating the sentinel
 
