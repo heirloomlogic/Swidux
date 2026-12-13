@@ -263,6 +263,8 @@ public struct ResilientPaywallService: PaywallService {
     private let retryBaseDelay: Duration
     /// Clock read used for `cachedAt` stamping and staleness checks.
     private let now: @Sendable () -> Date
+    /// Sleeps between retry attempts; injectable for deterministic backoff tests.
+    private let sleep: @Sendable (Duration) async throws -> Void
     // Copies of the decorator share ordering, just as they share their cache.
     private let ordering = EntitlementCacheOrdering()
 
@@ -288,6 +290,28 @@ public struct ResilientPaywallService: PaywallService {
         retryBaseDelay: Duration = .milliseconds(300),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.init(
+            base: base,
+            store: store,
+            maxAttempts: maxAttempts,
+            seedsFromCache: seedsFromCache,
+            maxCacheAge: maxCacheAge,
+            retryBaseDelay: retryBaseDelay,
+            now: now,
+            sleep: { try await Task.sleep(for: $0) }
+        )
+    }
+
+    init(
+        base: any PaywallService,
+        store: any SecureKeyValueStore,
+        maxAttempts: Int = 2,
+        seedsFromCache: Bool = true,
+        maxCacheAge: Duration = .seconds(72 * 3600),
+        retryBaseDelay: Duration = .milliseconds(300),
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async throws -> Void
+    ) {
         self.base = base
         self.store = store
         self.maxAttempts = maxAttempts
@@ -295,6 +319,7 @@ public struct ResilientPaywallService: PaywallService {
         self.maxCacheAgeInterval = max(0, maxCacheAge.timeInterval)
         self.retryBaseDelay = retryBaseDelay
         self.now = now
+        self.sleep = sleep
     }
 
     /// Fetches the current entitlement status, retrying up to `maxAttempts`
@@ -315,7 +340,7 @@ public struct ResilientPaywallService: PaywallService {
             }
             if attempt > 1 {
                 do {
-                    try await Task.sleep(for: backoffDelay(beforeAttempt: attempt))
+                    try await sleep(backoffDelay(beforeAttempt: attempt))
                 } catch {
                     break  // Cancelled during backoff — fall through to cache.
                 }
@@ -353,7 +378,7 @@ public struct ResilientPaywallService: PaywallService {
             return usable
         }
         if Task.isCancelled { throw CancellationError() }
-        if superseded { throw EntitlementReadError.superseded }
+        if superseded || !isCurrent(generation) { throw EntitlementReadError.superseded }
         throw lastError ?? EntitlementReadError.superseded
     }
 

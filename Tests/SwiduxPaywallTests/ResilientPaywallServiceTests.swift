@@ -814,31 +814,53 @@ struct ResilientPaywallServiceTests {
 
     @Test("customerInfo superseded during retry backoff throws EntitlementReadError.superseded")
     func customerInfoSupersededDuringBackoffThrowsSuperseded() async throws {
-        final class BarrierFailureService: PaywallService {
-            let attemptStarted = AsyncStream<Void>.makeStream()
-            func customerInfo() async throws -> EntitlementSnapshot {
-                attemptStarted.continuation.yield()
-                throw TestError.boom
+        actor BackoffGate {
+            private var waiter: CheckedContinuation<Void, any Error>?
+            private var sleeping = false
+            private var sleepWaiter: CheckedContinuation<Void, Never>?
+
+            func wait() async throws {
+                try await withCheckedThrowingContinuation { continuation in
+                    waiter = continuation
+                    sleeping = true
+                    sleepWaiter?.resume()
+                    sleepWaiter = nil
+                }
             }
+
+            func waitUntilSleeping() async {
+                guard !sleeping else { return }
+                await withCheckedContinuation { sleepWaiter = $0 }
+            }
+
+            func release() {
+                sleeping = false
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+
+        final class FailingService: PaywallService {
+            func customerInfo() async throws -> EntitlementSnapshot { throw TestError.boom }
             func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
             func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
         }
 
         let store = InMemoryKeyValueStore()
-        let base = BarrierFailureService()
+        let base = FailingService()
+        let gate = BackoffGate()
         let service = ResilientPaywallService(
             base: base,
             store: store,
             maxAttempts: 2,
-            retryBaseDelay: .milliseconds(80)
+            retryBaseDelay: .milliseconds(80),
+            sleep: { _ in try await gate.wait() }
         )
 
-        var startedIter = base.attemptStarted.stream.makeAsyncIterator()
         let olderRead = Task { try await service.customerInfo() }
-        _ = await startedIter.next()
-        // Wait briefly for Task.sleep backoff entry, or yield so supersession happens during backoff.
-        await Task.yield()
+        await gate.waitUntilSleeping()
         _ = service.clearCache()
+        await gate.release()
 
         do {
             _ = try await olderRead.value
