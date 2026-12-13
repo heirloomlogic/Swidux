@@ -104,20 +104,36 @@ func awaitTask<T: Sendable>(
     _ task: Task<T, Never>,
     timeout: Duration = .seconds(5)
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask {
-            await task.value
-        }
-        group.addTask {
-            try await Task.sleep(for: timeout)
-            throw TestTimeoutError()
-        }
-        defer { group.cancelAll() }
-        guard let value = try await group.next() else {
-            throw TestTimeoutError()
-        }
-        return value
+    let (stream, continuation) = AsyncStream<Result<T, TestTimeoutError>>.makeStream()
+    let watcher = Task {
+        continuation.yield(.success(await task.value))
+        continuation.finish()
     }
+    let timer = Task {
+        try await Task.sleep(for: timeout)
+        task.cancel()
+        continuation.yield(.failure(TestTimeoutError()))
+        continuation.finish()
+    }
+    defer {
+        watcher.cancel()
+        timer.cancel()
+        continuation.finish()
+    }
+    let outcome = await withTaskCancellationHandler {
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
+    } onCancel: {
+        task.cancel()
+        watcher.cancel()
+        timer.cancel()
+        continuation.finish()
+    }
+    try Task.checkCancellation()
+    guard let outcome else {
+        throw TestTimeoutError()
+    }
+    return try outcome.get()
 }
 
 final class TestSignalChannel<Element: Sendable>: Sendable {

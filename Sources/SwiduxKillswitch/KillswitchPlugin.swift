@@ -353,6 +353,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         let (outcomes, outcome) = AsyncStream<Result<KillswitchConfig, any Error>>.makeStream()
         let work = Task {
             do {
+                try Task.checkCancellation()
                 outcome.yield(.success(try await service.fetch()))
             } catch {
                 outcome.yield(.failure(error))

@@ -76,6 +76,7 @@ Inside `Store.configured()`, build a `KillswitchService` and `KillswitchPlugin`,
 
 ```swift
 // App/AppStore.swift
+import Foundation
 import SwiduxKillswitch
 
 extension Store where State == AppState, Action == AppAction {

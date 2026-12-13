@@ -68,16 +68,17 @@ production (``InMemoryKeyValueStore`` also conforms for tests).
 process-scoped session UUID on unentitled hosts (`errSecMissingEntitlement` /
 `OSStatus` −34018) or locked keychains without overwriting stored items.
 
-### macOS sandbox & entitlements
+### macOS entitlements
 
 `KeychainKeyValueStore` uses the data-protection keychain, so it never raises
 a user prompt — no "Always Allow / Deny" dialog, no locked-keychain prompt, no
 Touch ID / Face ID challenge.
 
-> Tip: A *sandboxed* macOS app still needs a keychain entitlement, even when
-> not sharing items across an access group. Xcode supplies an
-> `application-identifier` automatically for provisioning-profile–signed
-> builds; otherwise add an explicit `keychain-access-groups` entry:
+> Tip: Any macOS app (sandboxed or unsandboxed) using the data-protection
+> keychain needs a keychain entitlement, even when not sharing items across an
+> access group. Xcode supplies `com.apple.application-identifier` automatically
+> for provisioning-profile–signed builds; otherwise add an explicit
+> `keychain-access-groups` entry:
 >
 > ```xml
 > <key>keychain-access-groups</key>
@@ -120,7 +121,7 @@ identical whichever entitlement you use — the access group only controls
 For a private device ID, in order of strictness:
 
 1. **Most private:** profile-signed build + `accessGroup: nil`, relying on the
-   implicit `application-identifier` group. No other app — even same-team —
+   implicit `com.apple.application-identifier` group. No other app — even same-team —
    can be entitled to it. Mirrors the iOS default; zero sharing surface.
 2. **Practically equivalent:** a profile-signed build with an explicit
    `keychain-access-groups` array whose only entry is the team-prefixed bundle

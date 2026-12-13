@@ -70,11 +70,13 @@ struct CounterReducerTests {
     @Test("decrement subtracts 1 but floors at zero")
     func decrement() {
         var state = AppState()
-        let counter = Counter(name: "Test", count: 0)
+        let counter = Counter(name: "Test", count: 1)
         state.counters.append(counter)
 
         _ = reducer.reduce(state: &state, action: .decrement(counter.id), environment: env)
+        #expect(state.counters.first { $0.id == counter.id }?.count == 0)
 
+        _ = reducer.reduce(state: &state, action: .decrement(counter.id), environment: env)
         #expect(state.counters.first { $0.id == counter.id }?.count == 0)
     }
 

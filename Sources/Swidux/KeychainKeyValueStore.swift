@@ -46,7 +46,7 @@ public import os
 /// the protocol's `Codable` surface is fine for short opaque tokens but not
 /// designed for secrets that require Face ID / Touch ID gating.
 ///
-/// ## Sandboxing & entitlements (macOS)
+/// ## Entitlements (macOS)
 ///
 /// This store uses the data-protection keychain
 /// (`kSecUseDataProtectionKeychain`), so it **never** triggers a user-facing
@@ -54,8 +54,9 @@ public import os
 /// keychain, and — because no `kSecAttrAccessControl` is requested — no
 /// Touch ID / Face ID / password challenge.
 ///
-/// A *sandboxed* macOS app must still be entitled to use that keychain. It
-/// needs either an `application-identifier` entitlement (Xcode adds this
+/// Any macOS app (sandboxed or unsandboxed) using the data-protection keychain
+/// must still carry a provisioning-profile–authorized entitlement. It needs
+/// either a `com.apple.application-identifier` entitlement (Xcode adds this
 /// automatically for provisioning-profile–signed builds) or an explicit
 /// `keychain-access-groups` entry. Without one, ``setValue(_:for:)`` returns
 /// `false` and logs `errSecMissingEntitlement` (`OSStatus` −34018). This is a
@@ -68,7 +69,7 @@ public import os
 /// </array>
 /// ```
 ///
-/// iOS / iPadOS / tvOS / watchOS only have the data-protection keychain and
+/// iOS / iPadOS / tvOS / watchOS / visionOS only have the data-protection keychain and
 /// supply the access group implicitly — no extra entitlement is required.
 ///
 /// ### Which entitlement, for privacy
@@ -79,7 +80,7 @@ public import os
 /// parties or the cloud. For app-private identifiers, in order of strictness:
 ///
 /// 1. **Most private:** a provisioning-profile–signed build with
-///    `accessGroup: nil`, relying on the implicit `application-identifier`
+///    `accessGroup: nil`, relying on the implicit `com.apple.application-identifier`
 ///    group (`<TeamPrefix>.<bundle-id>`). No other app — even one you sign
 ///    under the same team — can ever be entitled to it. Mirrors the iOS
 ///    default exactly; zero sharing surface.
@@ -172,9 +173,9 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
     ///     reverse-DNS string.
     ///   - accessGroup: Optional `kSecAttrAccessGroup`. Set to share items
     ///     across apps or extensions in the same Keychain access group.
-    ///     `nil` (default) uses the app's private keychain. Either way, a
-    ///     sandboxed macOS app needs a keychain entitlement — see
-    ///     *Sandboxing & entitlements (macOS)* in the type overview.
+    ///     `nil` (default) uses the app's private keychain. Either way, any
+    ///     macOS app (sandboxed or unsandboxed) needs a keychain entitlement —
+    ///     see *Entitlements (macOS)* in the type overview.
     ///   - accessibility: When items become readable. See ``Accessibility``.
     ///   - encoder: JSON encoder used to serialize values.
     ///   - decoder: JSON decoder used to deserialize values.
@@ -372,9 +373,9 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
     /// is never silently swallowed. Add to the list only with a concrete case.
     static func failureKind(for status: OSStatus) -> FailureKind {
         switch status {
-        // -34018: no keychain entitlement. A sandboxed macOS app without a
-        // provisioning profile, and every `CODE_SIGNING_ALLOWED=NO` build —
-        // where no entitlement can be embedded, so there is nothing to fix.
+        // -34018: no keychain entitlement. A macOS app (sandboxed or unsandboxed)
+        // without a provisioning profile, and every `CODE_SIGNING_ALLOWED=NO`
+        // build — where no entitlement can be embedded, so there is nothing to fix.
         case errSecMissingEntitlement,
             // -25308: keychain locked and non-interactive.
             errSecInteractionNotAllowed,
@@ -410,7 +411,7 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
     //
     // `kSecUseDataProtectionKeychain`: opts macOS into the modern iOS-style
     // keychain, which keys items by `(service, account)` with no auth prompts.
-    // On iOS / iPadOS / tvOS / watchOS it's the only keychain.
+    // On iOS / iPadOS / tvOS / watchOS / visionOS it's the only keychain.
     private func baseQuery(account: String) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

@@ -385,6 +385,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         let (outcomes, outcome) = AsyncStream<Result<FeatureFlagsConfig, any Error>>.makeStream()
         let fetch = Task {
             do {
+                try Task.checkCancellation()
                 outcome.yield(.success(try await service.fetch()))
             } catch {
                 outcome.yield(.failure(error))

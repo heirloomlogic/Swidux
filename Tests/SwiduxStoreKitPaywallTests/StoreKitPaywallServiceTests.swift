@@ -1039,10 +1039,12 @@ struct StoreKitPaywallServiceTests {
         _ = await iterator.next()
         try await gate.waitUntilSleeping()
         #expect(sleepStarts.withLock { $0 } == 1)
+        let taskIDBefore = try #require(await service.currentTrialExpiryTaskID)
 
         // Calling customerInfo() while the deadline is unchanged should not
         // cancel and restart the expiry sleep task.
         _ = try await service.customerInfo()
+        #expect(await service.currentTrialExpiryTaskID == taskIDBefore)
         #expect(sleepStarts.withLock { $0 } == 1)
 
         let expectedExpiry = start.addingTimeInterval(14 * 86_400)
@@ -1050,6 +1052,7 @@ struct StoreKitPaywallServiceTests {
         await gate.release()
         let expired = try #require(await iterator.next())
         #expect(expired.trial == .expired(endedAt: expectedExpiry))
+        #expect(sleepStarts.withLock { $0 } == 1)
     }
 
     @Test(".storeKitPaywallService environment modifier compiles")
@@ -1473,6 +1476,7 @@ struct StoreKitPaywallServiceTests {
         var iterator = service.customerInfoStream().makeAsyncIterator()
         let first = try #require(await iterator.next())
         #expect(first == snapshot)
+        #expect(await service.activeContinuationCount == 1)
         #expect(await service.hasScheduledTrialExpiryTask == false)
         #expect(nowCalls.withLock { $0 } == 0)
         #expect(sleepCalls.withLock { $0 } == 0)
@@ -1503,6 +1507,7 @@ struct StoreKitPaywallServiceTests {
         var futureIter = futureService.customerInfoStream().makeAsyncIterator()
         let futureFirst = try #require(await futureIter.next())
         #expect(futureFirst == futureSnapshot)
+        #expect(await futureService.activeContinuationCount == 1)
         #expect(await futureService.hasScheduledTrialExpiryTask == false)
         #expect(futureNowCalls.withLock { $0 } == 0)
         #expect(futureSleepCalls.withLock { $0 } == 0)
@@ -1514,7 +1519,9 @@ struct StoreKitPaywallServiceTests {
         var publicIter = publicMock.customerInfoStream().makeAsyncIterator()
         let publicFirst = try #require(await publicIter.next())
         #expect(publicFirst == snapshot)
+        #expect(await publicMock.activeContinuationCount == 1)
         #expect(await publicMock.hasScheduledTrialExpiryTask == false)
+        withExtendedLifetime(publicIter) {}
     }
 
     @Test("multicast customerInfoStream notifies existing subscribers on later registration and avoids duplicates")
