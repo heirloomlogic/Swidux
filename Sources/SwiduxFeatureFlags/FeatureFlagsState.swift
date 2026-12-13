@@ -76,7 +76,7 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
     }
 
     /// Compares public feature-flags state properties, excluding internal
-    /// ``exposureEpoch`` tracking.
+    /// `exposureEpoch` tracking.
     public static func == (lhs: FeatureFlagsState, rhs: FeatureFlagsState) -> Bool {
         lhs.config == rhs.config
             && lhs.lastFetchedAt == rhs.lastFetchedAt
