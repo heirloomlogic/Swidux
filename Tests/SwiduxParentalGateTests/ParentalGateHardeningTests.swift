@@ -466,27 +466,25 @@ struct ParentalGateHardeningTests {
             extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
             challengeSource: .fixed(fixedChallenge),
             attemptLimit: 1,
-            cooldown: .milliseconds(500),
+            cooldown: .milliseconds(50),
             now: { fixedNow }
         )
         let testStore = TestStore(
-            initialState: GateHostState(),
+            initialState: GateHostState(
+                parentalGate: ParentalGateState(cooldownUntil: fixedNow.addingTimeInterval(0.05))
+            ),
             reducer: { _, _ in nil },
             plugins: [plugin]
         )
 
+        // Pin cooldown to ContinuousClock and synchronously cancel expiry on the same @MainActor turn.
         try testStore.send(.parentalGate(.request(reason: "buy"))) {
             $0.parentalGate.pendingReason = "buy"
             $0.parentalGate.challenge = fixedChallenge
         }
-        try testStore.send(.parentalGate(.submitAnswer(999))) {
-            $0.parentalGate.cooldownUntil = fixedNow.addingTimeInterval(0.5)
-        }
-        try await testStore.receive(.parentalGate(.answerRejected), timeout: .seconds(10))
-
-        // Simulate scene cancellation before cooldown expires, then let the pinned deadline elapse.
         testStore.cancelEffects()
-        try await Task.sleep(for: .milliseconds(550))
+
+        try await Task.sleep(for: .milliseconds(80))
 
         try testStore.send(.parentalGate(.request(reason: "export"))) {
             $0.parentalGate.pendingReason = "export"

@@ -1648,6 +1648,26 @@ struct FeatureFlagsPluginTests {
             bucketingID: nil
         )
         #expect(triggerA != triggerB)
+
+        // Sequential release-then-allocate reuse of heap memory must still produce distinct instance triggers.
+        @MainActor
+        func makeReleasedTrigger() -> ExposureTrigger {
+            let temp = Store<ExposureModifierRoot, ExposureModifierAction>(
+                initialState: ExposureModifierRoot(),
+                reducer: { _, _ in nil }
+            )
+            return ExposureModifier.trigger(
+                for: temp,
+                sliceKeyPath: \.featureFlags,
+                flagKey: "flag",
+                bucketingID: nil
+            )
+        }
+        var seenTriggers: [ExposureTrigger] = []
+        for _ in 0..<8 {
+            seenTriggers.append(makeReleasedTrigger())
+        }
+        #expect(Set(seenTriggers.map(\.storeID)).count == 8)
     }
 
     @Test("forceRefresh supersedes an in-flight refresh and ignores stale completions")
@@ -1872,6 +1892,38 @@ struct FeatureFlagsPluginTests {
                     bucketingID: nil
                 ).slice
         )
+    }
+
+    @Test("partial clock rollback past monotonic debounce interval allows automatic refresh")
+    func partialClockRollbackDoesNotStarveAutomaticRefreshDebounce() async throws {
+        let startWall = Date(timeIntervalSince1970: 1_700_000_000)
+        let wallClock = Mutex(startWall)
+        let monoBase = ContinuousClock.now
+        let monotonicClock = Mutex(monoBase)
+        let service = MockFeatureFlagsService(outcome: .success(.empty))
+        let plugin = makePlugin(
+            service: service,
+            refreshPolicy: .automatic(minInterval: .seconds(300)),
+            now: { wallClock.withLock { $0 } }
+        )
+        plugin.monotonicNow = { monotonicClock.withLock { $0 } }
+
+        var state = TestState()
+        let firstEffect = try #require(plugin.reduce(state: &state, action: .featureFlags(.refresh)))
+        try await firstEffect { action in
+            _ = plugin.reduce(state: &state, action: action)
+        }
+        #expect(service.fetchCount == 1)
+
+        // Monotonic time advances +301s (> 300s minInterval) while wall clock rewinds back to +100s (< 300s).
+        wallClock.withLock { $0 = startWall.addingTimeInterval(100) }
+        monotonicClock.withLock { $0 = monoBase.advanced(by: .seconds(301)) }
+
+        let secondEffect = plugin.reduce(state: &state, action: .featureFlags(.refresh))
+        try await secondEffect? { action in
+            _ = plugin.reduce(state: &state, action: action)
+        }
+        #expect(service.fetchCount == 2)
     }
 }
 

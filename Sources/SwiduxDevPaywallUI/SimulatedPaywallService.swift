@@ -45,6 +45,7 @@ public enum SimulatedPaywallError: LocalizedError, Sendable, Equatable, Hashable
 /// > as a submission tripwire: replace it with a real `PaywallService` before
 /// > shipping to the App Store.
 public actor SimulatedPaywallService: PaywallService {
+    nonisolated let instanceID = UUID()
     private var current: EntitlementSnapshot
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
     private var trialExpiryTask: Task<Void, Never>?

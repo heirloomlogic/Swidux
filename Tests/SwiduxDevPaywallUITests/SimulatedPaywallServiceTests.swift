@@ -553,6 +553,19 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(expired?.isPro == false)
         #expect(sleepCount.withLock { $0 } == 2)
     }
+
+    @Test("sequentially allocated SimulatedPaywallService instances receive distinct instanceIDs")
+    func sequentialServiceDeallocationsProduceDistinctInstanceIDs() {
+        func allocateReleasedID() -> UUID {
+            let service = SimulatedPaywallService()
+            return service.instanceID
+        }
+        var ids: Set<UUID> = []
+        for _ in 0..<16 {
+            ids.insert(allocateReleasedID())
+        }
+        #expect(ids.count == 16)
+    }
 }
 
 private struct SimulatedPaywallTimeoutError: Error {}

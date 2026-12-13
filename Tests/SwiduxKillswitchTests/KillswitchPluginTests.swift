@@ -1343,6 +1343,56 @@ struct KillswitchPluginTests {
         try await task.value
         #expect(opened.withLock { $0 }.isEmpty)
     }
+
+    @Test("partial clock rollback past monotonic cacheLifetime triggers network fetch instead of pinning cache")
+    func partialClockRollbackDoesNotPinCachePastMonotonicLifetime() async throws {
+        let startWall = Date(timeIntervalSince1970: 1_700_000_000)
+        let wallClock = Mutex(startWall)
+        let monoBase = ContinuousClock.now
+        let monotonicClock = Mutex(monoBase)
+        let networkCalls = Mutex(0)
+        let config = KillswitchConfig()
+        let service = KillswitchService.mock(
+            result: {
+                networkCalls.withLock { $0 += 1 }
+                return config
+            },
+            cached: config,
+            cacheLifetime: .seconds(3_600)
+        )
+        let plugin = KillswitchPlugin<TestState, TestAction>(
+            state: \.killswitch,
+            action: TestAction.killswitch,
+            extractAction: {
+                guard case .killswitch(let a) = $0 else { return nil }
+                return a
+            },
+            service: service,
+            appVersion: { "1.0.0" },
+            openURL: { _ in },
+            now: { wallClock.withLock { $0 } }
+        )
+        plugin.monotonicNow = { monotonicClock.withLock { $0 } }
+
+        var state = TestState()
+        let initialEffect = try #require(plugin.reduce(state: &state, action: .killswitch(.fetch)))
+        let initialActions = try await collectActions(from: initialEffect)
+        for action in initialActions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(networkCalls.withLock { $0 } == 1)
+
+        // Monotonic time exceeds cacheLifetime (+3601s), while wall clock only sits +1800s ahead of lastFetchedAt.
+        wallClock.withLock { $0 = startWall.addingTimeInterval(1_800) }
+        monotonicClock.withLock { $0 = monoBase.advanced(by: .seconds(3_601)) }
+
+        let nextEffect = plugin.reduce(state: &state, action: .killswitch(.fetch))
+        let nextActions = try await collectActions(from: nextEffect)
+        for action in nextActions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(networkCalls.withLock { $0 } == 2)
+    }
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.

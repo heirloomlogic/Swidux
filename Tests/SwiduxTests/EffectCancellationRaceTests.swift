@@ -977,13 +977,19 @@ extension EffectCancellationRaceTests {
         let otherStarted = AsyncStream<Void>.makeStream()
         let otherRelease = AsyncStream<Void>.makeStream()
         let outerStarted = AsyncStream<Void>.makeStream()
-        let outerRelease = AsyncStream<Void>.makeStream()
+        let outerCancelledEntered = AsyncStream<Void>.makeStream()
+        let outerCleanupRelease = AsyncStream<Void>.makeStream()
+        let outerDidExit = AsyncStream<Void>.makeStream()
+        let hostRelease = AsyncStream<Void>.makeStream()
         let outerContext = SendableBox<EffectContext?>(nil)
         defer {
             otherStarted.continuation.finish()
             otherRelease.continuation.finish()
             outerStarted.continuation.finish()
-            outerRelease.continuation.finish()
+            outerCancelledEntered.continuation.finish()
+            outerCleanupRelease.continuation.finish()
+            outerDidExit.continuation.finish()
+            hostRelease.continuation.finish()
         }
 
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
@@ -1020,19 +1026,25 @@ extension EffectCancellationRaceTests {
                     }
                 }
             case .effectAction("startOuter"):
-                return Effect.merge(
-                    Effect.cancellable(
+                return Effect { send in
+                    let outer = Effect<TestAction>.cancellable(
                         id: "outer",
                         onCancel: .effectAction("outer cancelled")
                     ) { _ in
                         outerContext.value = EffectContext.current
                         outerStarted.continuation.yield()
-                        for await _ in outerRelease.stream { break }
-                    },
-                    Effect { _ in
-                        for await _ in outerRelease.stream { break }
+                        do {
+                            try await Task.sleep(for: .seconds(60))
+                        } catch {
+                            outerCancelledEntered.continuation.yield()
+                            for await _ in outerCleanupRelease.stream { break }
+                            throw error
+                        }
                     }
-                )
+                    try? await outer(send)
+                    outerDidExit.continuation.yield()
+                    for await _ in hostRelease.stream { break }
+                }
             case .effectAction(let entry):
                 log.value.append(entry)
                 return nil
@@ -1047,27 +1059,53 @@ extension EffectCancellationRaceTests {
 
         // Cancelled task executing dynamic Effect.cancel(id:).
         store.send(.effectAction("host"))
-        // Start outer scope inside a live host task, cancel outer, then test dynamic cancel under it.
+        // Start nested outer scope inside a live host task, cancel outer, and hold it in cleanup while probing.
         store.send(.effectAction("startOuter"))
         try await awaitSignal(outerStarted.stream)
         store.cancel(id: "outer")
+        try await awaitSignal(outerCancelledEntered.stream)
         let capturedOuter = try #require(outerContext.value)
 
-        let uncancelledProbe = Task {
+        let uncancelledProbeWhileRegistered = Task {
             let cancelEffect = Effect<TestAction>.cancel(id: "liveOther")
             try await EffectContext.$current.withValue(capturedOuter) {
                 try await cancelEffect { _ in }
             }
         }
         await #expect(throws: CancellationError.self) {
-            try await uncancelledProbe.value
+            try await uncancelledProbeWhileRegistered.value
         }
 
+        // Release outer cleanup so outerToken unregisters while the host task remains alive, then probe again.
+        outerCleanupRelease.continuation.yield()
+        try await awaitSignal(outerDidExit.stream)
+        let uncancelledProbeAfterExit = Task {
+            let cancelEffect = Effect<TestAction>.cancel(id: "liveOther")
+            try await EffectContext.$current.withValue(capturedOuter) {
+                try await cancelEffect { _ in }
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await uncancelledProbeAfterExit.value
+        }
+
+        // Simulate cancelled task arriving directly at @MainActor Store.cancelCancellable(id:in:enclosing:).
+        let cancelledMainActorTask = Task { @MainActor in
+            store.cancelCancellable(
+                id: AnyHashableSendable("liveOther"),
+                in: capturedOuter.taskID,
+                enclosing: []
+            )
+        }
+        cancelledMainActorTask.cancel()
+        #expect(await cancelledMainActorTask.value == false)
+
         #expect(!log.value.contains("liveOther cancelled"))
+        hostRelease.continuation.yield()
         otherRelease.continuation.yield()
-        outerRelease.continuation.yield()
         #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(log.value.contains("task-cancelled threw"))
+        #expect(log.value.contains("outer cancelled"))
         #expect(log.value.contains("liveOther finished"))
         #expect(!log.value.contains("liveOther cancelled"))
     }

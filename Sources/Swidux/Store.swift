@@ -14,6 +14,17 @@ private let dispatchLogger = Logger(subsystem: "swidux", category: "dispatch")
 /// Logs unhandled errors thrown by effects.
 private let effectLogger = Logger(subsystem: "swidux", category: "effects")
 
+/// Monotonic per-instance store identifiers immune to heap pointer reuse.
+@MainActor
+private enum StoreInstanceID {
+    private static var counter: UInt64 = 0
+
+    static func next() -> UInt64 {
+        counter &+= 1
+        return counter
+    }
+}
+
 /// Generic store that owns canonical state, the dispatch cycle, plugin lifecycle,
 /// and the read-only observation projection.
 ///
@@ -43,6 +54,10 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// The `@Observable` class tree providing per-property SwiftUI observation.
     @ObservationIgnored
     public let observer: State.Observer
+
+    /// Monotonic identifier unique across all stores allocated in this process.
+    @ObservationIgnored
+    package let instanceID: UInt64 = StoreInstanceID.next()
 
     // MARK: - Dispatch Infrastructure
 
