@@ -100,7 +100,7 @@ func generateObserverClass(
     return DeclSyntax(stringLiteral: source)
 }
 
-private func isBacktickedIdentifier(_ name: String) -> Bool {
+func isBacktickedIdentifier(_ name: String) -> Bool {
     name.hasPrefix("`") && name.hasSuffix("`") && name.count >= 2
 }
 

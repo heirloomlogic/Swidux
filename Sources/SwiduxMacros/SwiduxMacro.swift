@@ -68,7 +68,12 @@ extension SwiduxMacro: PeerMacro {
 
         for property in properties {
             let propIdentifier = unquotedIdentifier(property.name)
-            if property.kind == .leaf, seenPropNames.contains("_\(propIdentifier)") {
+            // Backticked leaves are emitted as computed properties backed by `_swiduxBacking<N>`,
+            // not `@ObservationTracked` stored properties, so `_<name>` does not collide with them.
+            if property.kind == .leaf,
+                !isBacktickedIdentifier(property.name),
+                seenPropNames.contains("_\(propIdentifier)")
+            {
                 context.diagnose(
                     Diagnostic(
                         node: property.binding,

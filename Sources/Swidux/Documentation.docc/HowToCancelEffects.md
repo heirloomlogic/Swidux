@@ -12,11 +12,11 @@ Reach for this when an effect outlives the action that started it: cancelling te
 
 ## Choosing an id
 
-A cancel id is any `Hashable & Sendable` value. Distinct ids are independent; effects sharing an id are cancelled together. A dedicated empty type reads well and can't collide with another feature's id:
+A cancel id is any `Hashable & Sendable` value. Distinct ids are independent; effects sharing an id are cancelled together. A dedicated empty type reads well and can't collide with another feature's id (mark it `nonisolated` under Xcode's `@MainActor` default isolation so its `Hashable` conformance is nonisolated):
 
 ```swift
-private struct SearchID: Hashable, Sendable {}
-private struct SpeechID: Hashable, Sendable {}
+private nonisolated struct SearchID: Hashable, Sendable {}
+private nonisolated struct SpeechID: Hashable, Sendable {}
 ```
 
 Strings and enums work too — pick whatever is unambiguous in your domain.

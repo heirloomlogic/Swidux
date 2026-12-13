@@ -12,15 +12,18 @@ struct PaywallOrderingTests {
     func independentReadDoesNotStrandRefresh(newerSucceeds: Bool) async throws {
         let store = InMemoryKeyValueStore()
         let base = ConcurrentPaywallService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
         let plugin = makePlugin(service: service)
         var state = TestState()
         let refresh = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: refresh) }
-        await base.waitForReads(1)
+        defer { read.cancel() }
+        try await base.waitForReads(1)
 
         let independent = Task { try? await service.customerInfo() }
-        await base.waitForReads(2)
+        defer { independent.cancel() }
+        try await base.waitForReads(2)
         await base.finishRead(2, fails: !newerSucceeds, snapshot: .init())
         _ = await independent.value
         await base.finishRead(1, snapshot: .init(isPro: true))
@@ -37,11 +40,13 @@ struct PaywallOrderingTests {
     @MainActor
     func providerCancellationCompletesRefresh() async throws {
         let base = ConcurrentPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let effect = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: effect) }
-        await base.waitForReads(1)
+        defer { read.cancel() }
+        try await base.waitForReads(1)
         await base.finishRead(1, cancelled: true, snapshot: .init())
         for action in try await read.value {
             _ = plugin.reduce(state: &state, action: .paywall(action))
@@ -54,14 +59,17 @@ struct PaywallOrderingTests {
     @MainActor
     func cancelledOlderRefreshPreservesNewerLoading() async throws {
         let base = ConcurrentPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let first = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let firstRead = Task { try await collectActions(from: first) }
-        await base.waitForReads(1)
+        defer { firstRead.cancel() }
+        try await base.waitForReads(1)
         let second = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let secondRead = Task { try await collectActions(from: second) }
-        await base.waitForReads(2)
+        defer { secondRead.cancel() }
+        try await base.waitForReads(2)
         firstRead.cancel()
         await base.finishRead(1, snapshot: .init())
         for action in try await firstRead.value {
@@ -80,17 +88,20 @@ struct PaywallOrderingTests {
     @MainActor
     func cancellationDoesNotWaitForProvider() async throws {
         let base = ConcurrentPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let effect = try #require(plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo)))
         let (finished, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
         let read = Task {
             try await effect { action in
                 _ = plugin.reduce(state: &state, action: action)
                 if !state.paywall.isLoading { continuation.yield(()) }
             }
         }
-        await base.waitForReads(1)
+        defer { read.cancel() }
+        try await base.waitForReads(1)
         read.cancel()
         let completedBeforeProvider = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -120,13 +131,15 @@ struct PaywallOrderingTests {
         store.setValue(
             CachedEntitlement(isPro: !liveIsPro, hasPermanentLicense: false), for: .lastKnownEntitlement)
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         base.updates.finish()
         let service = ResilientPaywallService(base: base, store: store)
         let plugin = makePlugin(service: service)
         var state = TestState()
         let refresh = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: refresh) }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
 
         let observation = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
         for action in try await collectActions(from: observation) {
@@ -149,12 +162,14 @@ struct PaywallOrderingTests {
         let store = InMemoryKeyValueStore()
         store.setValue(CachedEntitlement(isPro: false, hasPermanentLicense: false), for: .lastKnownEntitlement)
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         base.updates.finish()
         let plugin = makePlugin(service: ResilientPaywallService(base: base, store: store))
         var state = TestState()
         let refresh = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: refresh) }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         let observation = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
         let seededActions = try await collectActions(from: observation)
 
@@ -174,13 +189,15 @@ struct PaywallOrderingTests {
         let store = InMemoryKeyValueStore()
         store.setValue(CachedEntitlement(isPro: true, hasPermanentLicense: false), for: .lastKnownEntitlement)
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         base.updates.finish()
         let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
         let plugin = makePlugin(service: service)
         var state = TestState()
         let refresh = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: refresh) }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         let observation = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
         for action in try await collectActions(from: observation) {
             _ = plugin.reduce(state: &state, action: .paywall(action))
@@ -200,11 +217,13 @@ struct PaywallOrderingTests {
     @MainActor
     func refreshCannotOverwriteNewerUpdate(fails: Bool) async throws {
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let effect = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: effect) }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
 
         _ = plugin.reduce(state: &state, action: .paywall(.customerInfoUpdated(.init(isPro: true))))
         await base.finishRead(fails: fails)
@@ -221,11 +240,13 @@ struct PaywallOrderingTests {
     @MainActor
     func refreshCannotOverwriteRestore() async throws {
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let effect = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: effect) }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
 
         let restore = plugin.reduce(state: &state, action: .paywall(.restorePurchases))
         for action in try await collectActions(from: restore) {
@@ -246,18 +267,21 @@ struct PaywallOrderingTests {
     func laterRefreshCannotSupersedeRestore(resilient: Bool, restoreFails: Bool) async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let service: any PaywallService =
             resilient ? ResilientPaywallService(base: base, store: store, maxAttempts: 1) : base
         let plugin = makePlugin(service: service)
         var state = TestState()
         let restore = plugin.reduce(state: &state, action: .paywall(.restorePurchases))
         let restoreRun = Task { try await collectActions(from: restore) }
-        await base.waitForRestore()
+        defer { restoreRun.cancel() }
+        try await base.waitForRestore()
 
         // The user closes the sheet while the restore is still in flight.
         let refresh = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let refreshRun = Task { try await collectActions(from: refresh) }
-        await base.waitForRead()
+        defer { refreshRun.cancel() }
+        try await base.waitForRead()
         await base.finishRead(snapshot: .init(isPro: false))
         for action in try await refreshRun.value {
             _ = plugin.reduce(state: &state, action: .paywall(action))
@@ -280,11 +304,13 @@ struct PaywallOrderingTests {
     @MainActor
     func restoreHoldsLoadingUntilItFinishes() async throws {
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let restore = plugin.reduce(state: &state, action: .paywall(.restorePurchases))
         let restoreRun = Task { try await collectActions(from: restore) }
-        await base.waitForRestore()
+        defer { restoreRun.cancel() }
+        try await base.waitForRestore()
         #expect(state.paywall.isLoading)
 
         await base.finishRestore(snapshot: .init(isPro: true))
@@ -299,16 +325,19 @@ struct PaywallOrderingTests {
     @MainActor
     func hungRestoreDoesNotPinLoading() async throws {
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let restore = plugin.reduce(state: &state, action: .paywall(.restorePurchases))
         let restoreRun = Task { try await collectActions(from: restore) }
-        await base.waitForRestore()
+        defer { restoreRun.cancel() }
+        try await base.waitForRestore()
 
         // The user gives up on the restore and pulls to refresh.
         let refresh = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let refreshRun = Task { try await collectActions(from: refresh) }
-        await base.waitForRead()
+        defer { refreshRun.cancel() }
+        try await base.waitForRead()
         await base.finishRead(snapshot: .init(isPro: true))
         for action in try await refreshRun.value {
             _ = plugin.reduce(state: &state, action: .paywall(action))
@@ -325,11 +354,13 @@ struct PaywallOrderingTests {
     @MainActor
     func streamUpdateOutranksRestoreSnapshot(restoreFails: Bool) async throws {
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let restore = plugin.reduce(state: &state, action: .paywall(.restorePurchases))
         let restoreRun = Task { try await collectActions(from: restore) }
-        await base.waitForRestore()
+        defer { restoreRun.cancel() }
+        try await base.waitForRestore()
 
         // A refund lands through the provider's live feed while the restore runs.
         let observation = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
@@ -352,11 +383,13 @@ struct PaywallOrderingTests {
     @MainActor
     func cancelledRefreshDoesNotPublishSnapshot() async throws {
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = makePlugin(service: base)
         var state = TestState()
         let effect = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
         let read = Task { try await collectActions(from: effect) }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         read.cancel()
         await base.finishRead(snapshot: .init(isPro: true))
         for action in try await read.value {
@@ -371,9 +404,11 @@ struct PaywallOrderingTests {
     func refreshCannotOverwriteStreamCache() async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, seedsFromCache: false)
         let read = Task { try await service.customerInfo() }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         var iterator = service.customerInfoStream().makeAsyncIterator()
         base.updates.yield(.init(isPro: true))
         #expect(await iterator.next()?.isPro == true)
@@ -388,9 +423,11 @@ struct PaywallOrderingTests {
     func refreshCannotOverwriteRestoreCache() async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store)
         let read = Task { try await service.customerInfo() }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         _ = try await service.restorePurchases()
         await base.finishRead()
         #expect(try await read.value.isPro)
@@ -401,11 +438,14 @@ struct PaywallOrderingTests {
     func laterReadCannotSupersedeRestoreCache() async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
         let restore = Task { try await service.restorePurchases() }
-        await base.waitForRestore()
+        defer { restore.cancel() }
+        try await base.waitForRestore()
         let read = Task { await service.currentSnapshot() }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         await base.finishRead(snapshot: .init(isPro: false))
         #expect(await !read.value.isPro)
 
@@ -418,11 +458,14 @@ struct PaywallOrderingTests {
     func clearCacheSupersedesInFlightRequests() async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
         let read = Task { try await service.customerInfo() }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         let restore = Task { try await service.restorePurchases() }
-        await base.waitForRestore()
+        defer { restore.cancel() }
+        try await base.waitForRestore()
 
         service.clearCache()
         await base.finishRead(snapshot: .init(isPro: true))
@@ -436,10 +479,12 @@ struct PaywallOrderingTests {
     func streamEventOutranksRestoreCache() async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, seedsFromCache: false)
         var iterator = service.customerInfoStream().makeAsyncIterator()
         let restore = Task { try await service.restorePurchases() }
-        await base.waitForRestore()
+        defer { restore.cancel() }
+        try await base.waitForRestore()
         base.updates.yield(.init(isPro: false))
         _ = await iterator.next()
 
@@ -457,9 +502,11 @@ struct PaywallOrderingTests {
     func clearCacheFencesStreamUntilANewRead() async throws {
         let store = InMemoryKeyValueStore()
         let base = StreamFenceBaseService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, seedsFromCache: false)
         var preClearIterator = service.customerInfoStream().makeAsyncIterator()
-        let preClearStream = await base.nextStream()
+        let preClearStream = try await base.nextStream()
+        defer { preClearStream.finish() }
 
         // Account A's lifetime license, produced before the sign-out, reaches
         // the decorator only after the clear. Nothing marks it as A's.
@@ -481,7 +528,8 @@ struct PaywallOrderingTests {
 
         // Fresh post-clear stream persists consecutive events after unfencing.
         var postIterator = service.customerInfoStream().makeAsyncIterator()
-        let postStream = await base.nextStream()
+        let postStream = try await base.nextStream()
+        defer { postStream.finish() }
         postStream.yield(.init(isPro: true))
         _ = await postIterator.next()
         #expect(store.value(.lastKnownEntitlement)?.isPro == true)
@@ -493,11 +541,13 @@ struct PaywallOrderingTests {
     func postClearStreamPersistsMultipleEventsAfterUnfencing() async throws {
         let kvStore = InMemoryKeyValueStore()
         let base = StreamFenceBaseService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: kvStore, seedsFromCache: false)
 
         #expect(service.clearCache() == true)
         var iterator = service.customerInfoStream().makeAsyncIterator()
-        let stream = await base.nextStream()
+        let stream = try await base.nextStream()
+        defer { stream.finish() }
 
         // Fenced before a post-clear read.
         stream.yield(EntitlementSnapshot(isPro: true))
@@ -525,6 +575,7 @@ struct PaywallOrderingTests {
     @MainActor
     func restoreFailurePreservesConcurrentRefreshRead() async throws {
         let base = SuspendedPaywallService(suspendsRestore: true)
+        defer { Task { await base.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -541,10 +592,10 @@ struct PaywallOrderingTests {
         try testStore.send(.paywall(.refreshCustomerInfo)) {
             $0.paywall.isLoading = true
         }
-        await base.waitForRead()
+        try await base.waitForRead()
 
         try testStore.send(.paywall(.restorePurchases))
-        await base.waitForRestore()
+        try await base.waitForRestore()
 
         // Restore fails first: must NOT clear currentRead or drop the in-flight refresh.
         await base.finishRestore(fails: true)
@@ -583,9 +634,11 @@ struct PaywallOrderingTests {
         let store = InMemoryKeyValueStore()
         store.setValue(CachedEntitlement(isPro: true, hasPermanentLicense: false), for: .lastKnownEntitlement)
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store)
         let read = Task { try await service.customerInfo() }
-        await base.waitForRead()
+        defer { read.cancel() }
+        try await base.waitForRead()
         read.cancel()
         await base.finishRead()
         #expect(try await read.value.isPro)
@@ -596,6 +649,7 @@ struct PaywallOrderingTests {
     @MainActor
     func cancelEffectsAndImmediateReobserveIsolatesOldStream() async throws {
         let service = MultiStreamPaywallService()
+        defer { Task { await service.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -612,7 +666,7 @@ struct PaywallOrderingTests {
 
         store.send(.paywall(.observeCustomerInfo))
         #expect(plugin.isObservingCustomerInfo)
-        let stream1 = await service.nextStream()
+        let stream1 = try await service.nextStream()
         stream1.yield(EntitlementSnapshot(isPro: true))
         try await pollUntil { store.paywall.isPro }
 
@@ -622,16 +676,16 @@ struct PaywallOrderingTests {
 
         store.send(.paywall(.observeCustomerInfo))
         #expect(plugin.isObservingCustomerInfo)
-        let stream2 = await service.nextStream()
+        let stream2 = try await service.nextStream()
 
         // Start a restore while stream 2 is active so we can verify stream 1 cannot outrank it.
         store.send(.paywall(.restorePurchases))
-        await service.waitForRestore()
+        try await service.waitForRestore()
 
         // Old stream emits a conflicting live snapshot and then exits.
         stream1.yield(EntitlementSnapshot(isPro: false))
         stream1.finish()
-        try await Task.sleep(for: .milliseconds(30))
+        try await service.waitForTermination(ofStreamAt: 0)
 
         #expect(plugin.isObservingCustomerInfo, "old stream exit must not clear new observation guard")
         #expect(store.paywall.isPro, "old stream update must not overwrite state")
@@ -654,6 +708,7 @@ struct PaywallOrderingTests {
     @MainActor
     func immediateCancelEffectsPreventsStuckObservation() async throws {
         let service = MultiStreamPaywallService()
+        defer { Task { await service.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -674,7 +729,7 @@ struct PaywallOrderingTests {
 
         store.send(.paywall(.observeCustomerInfo))
         #expect(plugin.isObservingCustomerInfo)
-        let stream = await service.nextStream()
+        let stream = try await service.nextStream()
         stream.yield(EntitlementSnapshot(isPro: true))
         try await pollUntil { store.paywall.isPro }
         #expect(plugin.isObservingCustomerInfo)
@@ -687,6 +742,7 @@ struct PaywallOrderingTests {
     func cancelEffectsClearsRefreshLoadingAndPreservesHasResolved() async throws {
         let store = InMemoryKeyValueStore()
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store, maxAttempts: 1)
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
@@ -704,14 +760,14 @@ struct PaywallOrderingTests {
 
         // Resolve once as Pro so the cache and `hasResolved` are populated.
         appStore.send(.paywall(.refreshCustomerInfo))
-        await base.waitForRead()
+        try await base.waitForRead()
         await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
         try await pollUntil { appStore.paywall.isPro && !appStore.paywall.isLoading }
 
         // Start a second refresh, then cancel all effects mid-flight.
         appStore.send(.paywall(.refreshCustomerInfo))
         #expect(appStore.paywall.isLoading == true)
-        await base.waitForRead()
+        try await base.waitForRead()
         appStore.cancelEffects()
         #expect(appStore.paywall.isLoading == false)
 
@@ -734,6 +790,7 @@ struct PaywallOrderingTests {
     @MainActor
     func storeResetCancelsInFlightWork() async throws {
         let base = SuspendedPaywallService()
+        defer { Task { await base.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -750,7 +807,7 @@ struct PaywallOrderingTests {
 
         appStore.send(.paywall(.observeCustomerInfo))
         appStore.send(.paywall(.refreshCustomerInfo))
-        await base.waitForRead()
+        try await base.waitForRead()
         #expect(appStore.paywall.isLoading == true)
         #expect(plugin.isObservingCustomerInfo == true)
 
@@ -770,6 +827,7 @@ struct PaywallOrderingTests {
     @MainActor
     func backToBackRefreshThenResetCompletesCleanly() async throws {
         let service = CancellableSleepingReadPaywallService()
+        defer { Task { await service.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -786,11 +844,11 @@ struct PaywallOrderingTests {
         try testStore.send(.paywall(.refreshCustomerInfo)) {
             $0.paywall.isLoading = true
         }
-        await service.waitForStarts(1)
+        try await service.waitForStarts(1)
 
         // Second refresh cancels the first via PaywallRefreshEffectID(cancelInFlight: true).
         try testStore.send(.paywall(.refreshCustomerInfo))
-        await service.waitForStarts(2)
+        try await service.waitForStarts(2)
 
         try testStore.send(.paywall(.reset)) {
             $0.paywall = PaywallState()
@@ -806,6 +864,7 @@ struct PaywallOrderingTests {
     @MainActor
     func doubleCancelEffectsPreservesCancelledAwaitingReport() async throws {
         let service = SuspendedPaywallService()
+        defer { Task { await service.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -822,7 +881,7 @@ struct PaywallOrderingTests {
         reentrant.store = appStore
 
         appStore.send(.paywall(.refreshCustomerInfo))
-        await service.waitForRead()
+        try await service.waitForRead()
         #expect(appStore.paywall.isLoading == true)
 
         appStore.cancelEffects()
@@ -835,6 +894,7 @@ struct PaywallOrderingTests {
     @MainActor
     func resetWithSynchronousReobserveInDidReduceKeepsNewStreamAlive() async throws {
         let service = MultiStreamPaywallService()
+        defer { Task { await service.releaseAll() } }
         let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
             state: \.paywall,
             action: StreamLifecycleAction.paywall,
@@ -853,13 +913,13 @@ struct PaywallOrderingTests {
 
         appStore.send(.paywall(.observeCustomerInfo))
         #expect(plugin.isObservingCustomerInfo == true)
-        let stream1 = await service.nextStream()
+        let stream1 = try await service.nextStream()
         stream1.yield(EntitlementSnapshot(isPro: true))
         try await pollUntil { appStore.paywall.isPro }
 
         appStore.send(.paywall(.reset))
         #expect(plugin.isObservingCustomerInfo == true)
-        let stream2 = await service.nextStream()
+        let stream2 = try await service.nextStream()
 
         stream2.yield(EntitlementSnapshot(isPro: false, hasPermanentLicense: true))
         try await pollUntil { appStore.paywall.hasPermanentLicense }
@@ -868,7 +928,7 @@ struct PaywallOrderingTests {
         // Old stream must stay isolated even after .customerInfoStreamEnded drained.
         stream1.yield(EntitlementSnapshot(isPro: true))
         stream1.finish()
-        await service.waitForTermination(ofStreamAt: 0)
+        try await service.waitForTermination(ofStreamAt: 0)
         #expect(appStore.paywall.isPro == false)
         #expect(plugin.isObservingCustomerInfo == true)
 
@@ -880,11 +940,13 @@ struct PaywallOrderingTests {
     func preClearStreamNeverWritesCacheAfterUnfencing() async throws {
         let kvStore = InMemoryKeyValueStore()
         let base = StreamFenceBaseService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: kvStore, seedsFromCache: false)
 
         // Open pre-clear stream 1 (openedEpoch == 0) and consume one initial item so it is running.
         var iter1 = service.customerInfoStream().makeAsyncIterator()
-        let stream1 = await base.nextStream()
+        let stream1 = try await base.nextStream()
+        defer { stream1.finish() }
         stream1.yield(EntitlementSnapshot(isPro: false))
         _ = await iter1.next()
 
@@ -903,7 +965,8 @@ struct PaywallOrderingTests {
 
         // A fresh post-clear stream opened after clearCache() persists normally after unfencing.
         var iter2 = service.customerInfoStream().makeAsyncIterator()
-        let stream2 = await base.nextStream()
+        let stream2 = try await base.nextStream()
+        defer { stream2.finish() }
         stream2.yield(EntitlementSnapshot(isPro: true, hasPermanentLicense: true))
         _ = await iter2.next()
         #expect(kvStore.value(.lastKnownEntitlement)?.hasPermanentLicense == true)
@@ -1242,20 +1305,67 @@ private final class LockableTestKeyValueStore: SecureKeyValueStore, @unchecked S
     }
 }
 
+private struct PaywallTestTimeoutError: Error {}
+
 private actor CancellableSleepingReadPaywallService: PaywallService {
     private var startedCount = 0
-    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var waiters: [Int: [UUID: CheckedContinuation<Void, any Error>]] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot {
         startedCount += 1
-        waiters.removeValue(forKey: startedCount)?.resume()
+        if let pendingWaiters = waiters.removeValue(forKey: startedCount) {
+            for waiter in pendingWaiters.values {
+                waiter.resume()
+            }
+        }
         try await Task.sleep(for: .seconds(60))
         return EntitlementSnapshot(isPro: true)
     }
 
-    func waitForStarts(_ count: Int) async {
-        guard startedCount < count else { return }
-        await withCheckedContinuation { waiters[count] = $0 }
+    func waitForStarts(_ count: Int, timeout: Duration = .seconds(5)) async throws {
+        if startedCount >= count { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitStarts(count, id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitStarts(_ count: Int, id waiterID: UUID) async throws {
+        if startedCount >= count { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if startedCount >= count {
+                    continuation.resume()
+                    return
+                }
+                waiters[count, default: [:]][waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelStartWaiter(count: count, id: waiterID) }
+        }
+    }
+
+    private func cancelStartWaiter(count: Int, id waiterID: UUID) {
+        waiters[count]?.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
+    }
+
+    func releaseAll() {
+        for countWaiters in waiters.values {
+            for waiter in countWaiters.values {
+                waiter.resume(throwing: CancellationError())
+            }
+        }
+        waiters.removeAll()
     }
 
     nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
@@ -1303,12 +1413,15 @@ private enum StreamLifecycleAction: Sendable {
 
 private actor MultiStreamPaywallService: PaywallService {
     private let createdContinuations = Mutex<[AsyncStream<EntitlementSnapshot>.Continuation]>([])
-    private var streamWaiters: [CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, Never>] = []
+    private var issuedContinuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
+    private var streamWaiters: [UUID: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>] =
+        [:]
+    private var streamWaiterOrder: [UUID] = []
     private var nextStreamIndex = 0
     private var terminatedIndices: Set<Int> = []
-    private var terminationWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var terminationWaiters: [Int: [UUID: CheckedContinuation<Void, any Error>]] = [:]
     private var pendingRestore: CheckedContinuation<EntitlementSnapshot, Never>?
-    private var restoreStarted: CheckedContinuation<Void, Never>?
+    private var restoreWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
 
@@ -1321,61 +1434,204 @@ private actor MultiStreamPaywallService: PaywallService {
     private func recordStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
         let index = nextStreamIndex
         nextStreamIndex += 1
+        issuedContinuations.append(continuation)
         continuation.onTermination = { [weak self] _ in
             Task { await self?.markTerminated(index) }
         }
-        if !streamWaiters.isEmpty {
-            let waiter = streamWaiters.removeFirst()
-            waiter.resume(returning: continuation)
-        } else {
-            createdContinuations.withLock { $0.append(continuation) }
+        while !streamWaiterOrder.isEmpty {
+            let id = streamWaiterOrder.removeFirst()
+            if let waiter = streamWaiters.removeValue(forKey: id) {
+                waiter.resume(returning: continuation)
+                return
+            }
         }
+        createdContinuations.withLock { $0.append(continuation) }
     }
 
     private func markTerminated(_ index: Int) {
         terminatedIndices.insert(index)
-        for waiter in terminationWaiters.removeValue(forKey: index) ?? [] {
-            waiter.resume()
+        if let waiters = terminationWaiters.removeValue(forKey: index) {
+            for waiter in waiters.values {
+                waiter.resume()
+            }
         }
     }
 
-    func waitForTermination(ofStreamAt index: Int) async {
-        guard !terminatedIndices.contains(index) else { return }
-        await withCheckedContinuation { terminationWaiters[index, default: []].append($0) }
+    func waitForTermination(ofStreamAt index: Int, timeout: Duration = .seconds(5)) async throws {
+        if terminatedIndices.contains(index) { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitTermination(ofStreamAt: index, id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
     }
 
-    func nextStream() async -> AsyncStream<EntitlementSnapshot>.Continuation {
+    private func awaitTermination(ofStreamAt index: Int, id waiterID: UUID) async throws {
+        if terminatedIndices.contains(index) { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if terminatedIndices.contains(index) {
+                    continuation.resume()
+                    return
+                }
+                terminationWaiters[index, default: [:]][waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelTerminationWaiter(ofStreamAt: index, id: waiterID) }
+        }
+    }
+
+    private func cancelTerminationWaiter(ofStreamAt index: Int, id waiterID: UUID) {
+        terminationWaiters[index]?.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
+    }
+
+    func nextStream(timeout: Duration = .seconds(5)) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
         if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
             return existing
         }
-        return await withCheckedContinuation { streamWaiters.append($0) }
+        let waiterID = UUID()
+        return try await withThrowingTaskGroup(of: AsyncStream<EntitlementSnapshot>.Continuation.self) { group in
+            group.addTask { try await self.awaitNextStream(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            guard let continuation = try await group.next() else {
+                throw PaywallTestTimeoutError()
+            }
+            return continuation
+        }
+    }
+
+    private func awaitNextStream(id waiterID: UUID) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
+        if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+            return existing
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+                    continuation.resume(returning: existing)
+                    return
+                }
+                streamWaiters[waiterID] = continuation
+                streamWaiterOrder.append(waiterID)
+            }
+        } onCancel: {
+            Task { await self.cancelStreamWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelStreamWaiter(id waiterID: UUID) {
+        streamWaiterOrder.removeAll { $0 == waiterID }
+        streamWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func restorePurchases() async throws -> EntitlementSnapshot {
         await withCheckedContinuation { continuation in
             pendingRestore = continuation
-            restoreStarted?.resume()
-            restoreStarted = nil
+            for waiter in restoreWaiters.values {
+                waiter.resume()
+            }
+            restoreWaiters.removeAll()
         }
     }
 
-    func waitForRestore() async {
-        guard pendingRestore == nil else { return }
-        await withCheckedContinuation { restoreStarted = $0 }
+    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+        if pendingRestore != nil { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitRestore(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitRestore(id waiterID: UUID) async throws {
+        if pendingRestore != nil { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if pendingRestore != nil {
+                    continuation.resume()
+                    return
+                }
+                restoreWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelRestoreWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelRestoreWaiter(id waiterID: UUID) {
+        restoreWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func finishRestore(snapshot: EntitlementSnapshot) {
         pendingRestore?.resume(returning: snapshot)
         pendingRestore = nil
     }
+
+    func releaseAll() {
+        let unissued = createdContinuations.withLock { list -> [AsyncStream<EntitlementSnapshot>.Continuation] in
+            let copy = list
+            list.removeAll()
+            return copy
+        }
+        for continuation in unissued {
+            continuation.finish()
+        }
+        for continuation in issuedContinuations {
+            continuation.finish()
+        }
+        issuedContinuations.removeAll()
+        for waiter in streamWaiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        streamWaiters.removeAll()
+        streamWaiterOrder.removeAll()
+        for indexWaiters in terminationWaiters.values {
+            for waiter in indexWaiters.values {
+                waiter.resume(throwing: CancellationError())
+            }
+        }
+        terminationWaiters.removeAll()
+        pendingRestore?.resume(returning: EntitlementSnapshot())
+        pendingRestore = nil
+        for waiter in restoreWaiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        restoreWaiters.removeAll()
+    }
 }
 
 @MainActor
 private func pollUntil(_ condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
-    var waited = Duration.zero
-    while !condition(), waited < timeout {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        guard ContinuousClock.now < deadline else { break }
         try await Task.sleep(for: .milliseconds(5))
-        waited += .milliseconds(5)
     }
     #expect(condition())
 }
@@ -1383,20 +1639,56 @@ private func pollUntil(_ condition: () -> Bool, timeout: Duration = .seconds(2))
 private actor ConcurrentPaywallService: PaywallService {
     private var callCount = 0
     private var pending: [Int: CheckedContinuation<EntitlementSnapshot, any Error>] = [:]
-    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var waiters: [Int: [UUID: CheckedContinuation<Void, any Error>]] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot {
         callCount += 1
         let index = callCount
         return try await withCheckedThrowingContinuation { continuation in
             pending[index] = continuation
-            waiters.removeValue(forKey: index)?.resume()
+            if let indexWaiters = waiters.removeValue(forKey: index) {
+                for waiter in indexWaiters.values {
+                    waiter.resume()
+                }
+            }
         }
     }
 
-    func waitForReads(_ count: Int) async {
-        guard callCount < count else { return }
-        await withCheckedContinuation { waiters[count] = $0 }
+    func waitForReads(_ count: Int, timeout: Duration = .seconds(5)) async throws {
+        if callCount >= count { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitReads(count, id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitReads(_ count: Int, id waiterID: UUID) async throws {
+        if callCount >= count { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if callCount >= count {
+                    continuation.resume()
+                    return
+                }
+                waiters[count, default: [:]][waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelReadWaiter(count: count, id: waiterID) }
+        }
+    }
+
+    private func cancelReadWaiter(count: Int, id waiterID: UUID) {
+        waiters[count]?.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func finishRead(_ index: Int, fails: Bool = false, cancelled: Bool = false, snapshot: EntitlementSnapshot) {
@@ -1407,6 +1699,19 @@ private actor ConcurrentPaywallService: PaywallService {
         } else {
             pending.removeValue(forKey: index)?.resume(returning: snapshot)
         }
+    }
+
+    func releaseAll() {
+        for continuation in pending.values {
+            continuation.resume(throwing: CancellationError())
+        }
+        pending.removeAll()
+        for countWaiters in waiters.values {
+            for waiter in countWaiters.values {
+                waiter.resume(throwing: CancellationError())
+            }
+        }
+        waiters.removeAll()
     }
 
     nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
@@ -1422,9 +1727,9 @@ private actor SuspendedPaywallService: PaywallService {
     private nonisolated let stream: AsyncStream<EntitlementSnapshot>
     private let suspendsRestore: Bool
     private var pendingRead: CheckedContinuation<EntitlementSnapshot, any Error>?
-    private var readStarted: CheckedContinuation<Void, Never>?
+    private var readWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var pendingRestore: CheckedContinuation<EntitlementSnapshot, any Error>?
-    private var restoreStarted: CheckedContinuation<Void, Never>?
+    private var restoreWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     /// `suspendsRestore` holds `restorePurchases()` until ``finishRestore(fails:snapshot:)``;
     /// otherwise a restore returns pro immediately.
@@ -1436,14 +1741,48 @@ private actor SuspendedPaywallService: PaywallService {
     func customerInfo() async throws -> EntitlementSnapshot {
         try await withCheckedThrowingContinuation { continuation in
             pendingRead = continuation
-            readStarted?.resume()
-            readStarted = nil
+            for waiter in readWaiters.values {
+                waiter.resume()
+            }
+            readWaiters.removeAll()
         }
     }
 
-    func waitForRead() async {
-        guard pendingRead == nil else { return }
-        await withCheckedContinuation { readStarted = $0 }
+    func waitForRead(timeout: Duration = .seconds(5)) async throws {
+        if pendingRead != nil { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitRead(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitRead(id waiterID: UUID) async throws {
+        if pendingRead != nil { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if pendingRead != nil {
+                    continuation.resume()
+                    return
+                }
+                readWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelReadWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelReadWaiter(id waiterID: UUID) {
+        readWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func finishRead(fails: Bool = false, snapshot: EntitlementSnapshot = .init()) {
@@ -1461,14 +1800,48 @@ private actor SuspendedPaywallService: PaywallService {
         guard suspendsRestore else { return .init(isPro: true) }
         return try await withCheckedThrowingContinuation { continuation in
             pendingRestore = continuation
-            restoreStarted?.resume()
-            restoreStarted = nil
+            for waiter in restoreWaiters.values {
+                waiter.resume()
+            }
+            restoreWaiters.removeAll()
         }
     }
 
-    func waitForRestore() async {
-        guard pendingRestore == nil else { return }
-        await withCheckedContinuation { restoreStarted = $0 }
+    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+        if pendingRestore != nil { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitRestore(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitRestore(id waiterID: UUID) async throws {
+        if pendingRestore != nil { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if pendingRestore != nil {
+                    continuation.resume()
+                    return
+                }
+                restoreWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelRestoreWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelRestoreWaiter(id waiterID: UUID) {
+        restoreWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func finishRestore(fails: Bool = false, snapshot: EntitlementSnapshot = .init(isPro: true)) {
@@ -1480,26 +1853,34 @@ private actor SuspendedPaywallService: PaywallService {
         pendingRestore = nil
     }
 
+    func releaseAll() {
+        updates.finish()
+        pendingRead?.resume(throwing: CancellationError())
+        pendingRead = nil
+        for waiter in readWaiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        readWaiters.removeAll()
+        pendingRestore?.resume(throwing: CancellationError())
+        pendingRestore = nil
+        for waiter in restoreWaiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        restoreWaiters.removeAll()
+    }
+
     enum ReadError: LocalizedError {
         case failed
         var errorDescription: String? { "Simulated paywall read failure." }
     }
 }
 
-@MainActor
-private func pollUntilMain(_ condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
-    var waited = Duration.zero
-    while !condition(), waited < timeout {
-        try await Task.sleep(for: .milliseconds(5))
-        waited += .milliseconds(5)
-    }
-    #expect(condition())
-}
-
 private actor StreamFenceBaseService: PaywallService {
     private var nextReadSnapshot = EntitlementSnapshot()
     private var continuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
-    private var waiters: [CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, Never>] = []
+    private var issuedContinuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
+    private var waiters: [UUID: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>] = [:]
+    private var waiterOrder: [UUID] = []
 
     func setNextRead(_ snapshot: EntitlementSnapshot) {
         nextReadSnapshot = snapshot
@@ -1516,18 +1897,78 @@ private actor StreamFenceBaseService: PaywallService {
     }
 
     private func enqueueStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
-        if !waiters.isEmpty {
-            waiters.removeFirst().resume(returning: continuation)
-        } else {
-            continuations.append(continuation)
+        issuedContinuations.append(continuation)
+        while !waiterOrder.isEmpty {
+            let id = waiterOrder.removeFirst()
+            if let waiter = waiters.removeValue(forKey: id) {
+                waiter.resume(returning: continuation)
+                return
+            }
         }
+        continuations.append(continuation)
     }
 
-    func nextStream() async -> AsyncStream<EntitlementSnapshot>.Continuation {
+    func nextStream(timeout: Duration = .seconds(5)) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
         if !continuations.isEmpty {
             return continuations.removeFirst()
         }
-        return await withCheckedContinuation { waiters.append($0) }
+        let waiterID = UUID()
+        return try await withThrowingTaskGroup(of: AsyncStream<EntitlementSnapshot>.Continuation.self) { group in
+            group.addTask { try await self.awaitNextStream(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw PaywallTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            guard let continuation = try await group.next() else {
+                throw PaywallTestTimeoutError()
+            }
+            return continuation
+        }
+    }
+
+    private func awaitNextStream(id waiterID: UUID) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
+        if !continuations.isEmpty {
+            return continuations.removeFirst()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if !continuations.isEmpty {
+                    continuation.resume(returning: continuations.removeFirst())
+                    return
+                }
+                waiters[waiterID] = continuation
+                waiterOrder.append(waiterID)
+            }
+        } onCancel: {
+            Task { await self.cancelStreamWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelStreamWaiter(id waiterID: UUID) {
+        waiterOrder.removeAll { $0 == waiterID }
+        waiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
+    }
+
+    func releaseAll() {
+        for continuation in continuations {
+            continuation.finish()
+        }
+        continuations.removeAll()
+        for continuation in issuedContinuations {
+            continuation.finish()
+        }
+        issuedContinuations.removeAll()
+        for waiter in waiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        waiters.removeAll()
+        waiterOrder.removeAll()
     }
 
     func restorePurchases() async throws -> EntitlementSnapshot {

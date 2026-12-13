@@ -9,7 +9,7 @@ extension ParentalGatePluginTests {
     @Test("Rapid wrong answers consume the limit before their notifications run")
     func rapidSubmissionsAreCountedSynchronously() {
         let now = Date()
-        let plugin = makePlugin(attemptLimit: 2, now: { now })
+        let plugin = makePlugin(attemptLimit: 2, passPolicy: .perSession, now: { now })
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .parental(.request(reason: "settings")))
         _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(99)))
@@ -18,6 +18,7 @@ extension ParentalGatePluginTests {
         _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(99)))
         #expect(state.parental.cooldownUntil == now.addingTimeInterval(30))
         #expect(plugin.reduce(state: &state, action: .parental(.submitAnswer(5))) == nil)
+        #expect(state.parental.pendingReason == "settings")
         #expect(state.parental.passedReasons.isEmpty)
     }
 

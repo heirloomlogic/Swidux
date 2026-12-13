@@ -610,4 +610,102 @@ struct MainActorConsumerTests {
         _ = parental.reduce(state: &state, action: .parentalGate(.request(reason: "buy")))
         #expect(box.count == 12)
     }
+
+    @Test("Nested protocol, external sibling path, and backticked underscore sibling compile and run")
+    func macroEdgeCaseShapesCompileAndRun() {
+        let protocolStore = Store<EdgeNestedProtocolState, EdgeProtocolAction>(
+            initialState: EdgeNestedProtocolState(),
+            reducer: { state, action in
+                if case .setLabel(let label) = action {
+                    state.tag = EdgeNestedProtocolState.ConcreteTag(label: label)
+                }
+                return nil
+            }
+        )
+        defer { protocolStore.cancelEffects() }
+        protocolStore.send(.setLabel("v1"))
+        #expect(protocolStore.tag?.label == "v1")
+
+        let externalStore = Store<EdgeTarget, EdgeTargetAction>(
+            initialState: EdgeTarget(),
+            reducer: { state, action in
+                if case .setActive = action {
+                    state.sibling = .active
+                }
+                return nil
+            }
+        )
+        defer { externalStore.cancelEffects() }
+        externalStore.send(.setActive)
+        #expect(externalStore.sibling == .active)
+
+        let backtickStore = Store<EdgeBacktickSiblingState, EdgeBacktickAction>(
+            initialState: EdgeBacktickSiblingState(),
+            reducer: { state, action in
+                if case .bump = action {
+                    state.`default` += 1
+                    state._default += 2
+                }
+                return nil
+            }
+        )
+        defer { backtickStore.cancelEffects() }
+        backtickStore.send(.bump)
+        #expect(backtickStore.`default` == 1)
+        #expect(backtickStore._default == 3)
+    }
+}
+
+@Swidux
+private nonisolated struct EdgeNestedProtocolState: Equatable, Sendable {
+    protocol Tag: Sendable {
+        var label: String { get }
+    }
+
+    struct ConcreteTag: Tag {
+        var label: String
+    }
+
+    var tag: (any Tag)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tag?.label == rhs.tag?.label
+    }
+}
+
+private nonisolated enum EdgeProtocolAction: Sendable {
+    case setLabel(String)
+}
+
+private enum ExternalSiblingNamespace {
+    enum EdgeTarget {
+        nonisolated enum State: Equatable, Sendable {
+            case idle
+            case active
+        }
+    }
+}
+
+@Swidux
+private nonisolated struct EdgeTarget: Equatable, Sendable {
+    private enum State: Equatable, Sendable {
+        case unused
+    }
+
+    var sibling: ExternalSiblingNamespace.EdgeTarget.State = .idle
+}
+
+private nonisolated enum EdgeTargetAction: Sendable {
+    case setActive
+}
+
+@Swidux
+private nonisolated struct EdgeBacktickSiblingState: Equatable, Sendable {
+    var `default`: Int = 0
+    // swift-format-ignore: NoLeadingUnderscores
+    var _default: Int = 1
+}
+
+private nonisolated enum EdgeBacktickAction: Sendable {
+    case bump
 }

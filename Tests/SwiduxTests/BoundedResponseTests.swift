@@ -6,6 +6,7 @@
 //  and one that never starts, both end on time.
 //
 
+import Dispatch
 import Foundation
 import Synchronization
 import Testing
@@ -150,48 +151,81 @@ struct BoundedResponseTests {
 /// Serves one of four transfers by path: `ok` answers at once, `missing`
 /// answers 404, `trickle` answers 200 and then sends a byte every 20 ms until
 /// stopped, and `silent` never answers at all.
+private final class WeakStagedStubRef: @unchecked Sendable {
+    weak var value: StagedTransferProtocol?
+    init(_ value: StagedTransferProtocol) { self.value = value }
+}
+
 private final class StagedTransferProtocol: URLProtocol {
     static let body = Data(#"{"minimumSupportedVersion":"2.0.0"}"#.utf8)
+    private static let queueKey = DispatchSpecificKey<UUID>()
+    private let queueID = UUID()
+    private let queue: DispatchQueue
+    private var stopped = false
+    private var timer: DispatchSourceTimer?
 
-    private let stopped = Mutex(false)
+    override init(
+        request: URLRequest,
+        cachedResponse: CachedURLResponse?,
+        client: (any URLProtocolClient)?
+    ) {
+        let queue = DispatchQueue(label: "SwiduxTests.StagedTransferProtocol")
+        queue.setSpecific(key: Self.queueKey, value: queueID)
+        self.queue = queue
+        super.init(request: request, cachedResponse: cachedResponse, client: client)
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url,
-            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
-        else { return }
-        switch url.lastPathComponent {
-        case "silent":
-            return
-        case "missing":
-            let notFound = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)
-            client?.urlProtocol(self, didReceive: notFound ?? response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data("Not Found".utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        case "trickle":
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            trickle()
-        default:
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Self.body)
-            client?.urlProtocolDidFinishLoading(self)
+        queue.sync {
+            guard !stopped,
+                let url = request.url,
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
+            else { return }
+
+            switch url.lastPathComponent {
+            case "silent":
+                return
+            case "missing":
+                let notFound = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)
+                client?.urlProtocol(self, didReceive: notFound ?? response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data("Not Found".utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            case "trickle":
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                let weakRef = WeakStagedStubRef(self)
+                let source = DispatchSource.makeTimerSource(queue: queue)
+                source.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20))
+                source.setEventHandler {
+                    weakRef.value?.deliverChunk()
+                }
+                timer = source
+                source.resume()
+            default:
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Self.body)
+                client?.urlProtocolDidFinishLoading(self)
+            }
         }
     }
 
     override func stopLoading() {
-        stopped.withLock { $0 = true }
+        let tearDown = {
+            self.stopped = true
+            self.timer?.cancel()
+            self.timer = nil
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) == queueID {
+            tearDown()
+        } else {
+            queue.sync(execute: tearDown)
+        }
     }
 
-    private func trickle() {
-        // URLProtocol opts out of Sendable; `stopped` is the only state the
-        // timer touches, and it is behind a lock.
-        nonisolated(unsafe) let stub = self
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(20)) {
-            guard !stub.stopped.withLock({ $0 }) else { return }
-            stub.client?.urlProtocol(stub, didLoad: Data(" ".utf8))
-            stub.trickle()
-        }
+    private func deliverChunk() {
+        guard !stopped else { return }
+        client?.urlProtocol(self, didLoad: Data(" ".utf8))
     }
 }

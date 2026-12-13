@@ -80,8 +80,9 @@ struct PaywallUndoRestoreTests {
     }
 
     @Test("Undo and redo do not latch in-flight loading or re-present dismissed paywall")
-    func undoDoesNotLatchLoadingOrPresentation() async {
+    func undoDoesNotLatchLoadingOrPresentation() async throws {
         let service = SuspendedUndoPaywallService()
+        defer { Task { await service.releaseAll() } }
         let store = makeStore(service: service)
         defer { store.cancelEffects() }
 
@@ -93,9 +94,9 @@ struct PaywallUndoRestoreTests {
         // Snapshot taken while loading and presented.
         store.send(.edit)
 
-        await service.waitForRead()
+        try await service.waitForRead()
         await service.finishRead(snapshot: EntitlementSnapshot(isPro: true))
-        try? await poll(until: { !store.paywall.isLoading })
+        try #require(await poll(until: { !store.paywall.isLoading }))
         store.send(.paywall(.dismiss))
         #expect(!store.paywall.isLoading)
         #expect(!store.paywall.isPresented)
@@ -114,26 +115,71 @@ struct PaywallUndoRestoreTests {
     }
 }
 
+private struct UndoRestoreTimeoutError: Error {}
+
 private actor SuspendedUndoPaywallService: PaywallService {
     private var pendingRead: CheckedContinuation<EntitlementSnapshot, Never>?
-    private var readStarted: CheckedContinuation<Void, Never>?
+    private var readWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot {
         await withCheckedContinuation { continuation in
             pendingRead = continuation
-            readStarted?.resume()
-            readStarted = nil
+            for waiter in readWaiters.values {
+                waiter.resume()
+            }
+            readWaiters.removeAll()
         }
     }
 
-    func waitForRead() async {
-        guard pendingRead == nil else { return }
-        await withCheckedContinuation { readStarted = $0 }
+    func waitForRead(timeout: Duration = .seconds(5)) async throws {
+        if pendingRead != nil { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitRead(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw UndoRestoreTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitRead(id waiterID: UUID) async throws {
+        if pendingRead != nil { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if pendingRead != nil {
+                    continuation.resume()
+                    return
+                }
+                readWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelReadWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelReadWaiter(id waiterID: UUID) {
+        readWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func finishRead(snapshot: EntitlementSnapshot) {
         pendingRead?.resume(returning: snapshot)
         pendingRead = nil
+    }
+
+    func releaseAll() {
+        pendingRead?.resume(returning: EntitlementSnapshot())
+        pendingRead = nil
+        for waiter in readWaiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        readWaiters.removeAll()
     }
 
     nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
@@ -146,10 +192,12 @@ private actor SuspendedUndoPaywallService: PaywallService {
 }
 
 @MainActor
-private func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
-    var waited = Duration.zero
-    while !condition(), waited < timeout {
+@discardableResult
+private func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        guard ContinuousClock.now < deadline else { return false }
         try await Task.sleep(for: .milliseconds(5))
-        waited += .milliseconds(5)
     }
+    return true
 }

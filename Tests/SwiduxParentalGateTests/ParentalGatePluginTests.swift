@@ -231,7 +231,7 @@ struct ParentalGatePluginTests {
     }
 
     @Test("an elapsed cooldown clears on submit and the answer is evaluated")
-    func elapsedCooldownClearsOnSubmit() {
+    func elapsedCooldownClearsOnSubmit() async throws {
         let fixedNow = Date(timeIntervalSince1970: 1_000_000)
         let plugin = makePlugin(now: { fixedNow })
         var state = TestState()
@@ -239,10 +239,18 @@ struct ParentalGatePluginTests {
         state.parental.challenge = fixedChallenge
         state.parental.cooldownUntil = fixedNow.addingTimeInterval(-1)
 
-        let effect = plugin.reduce(state: &state, action: .parental(.submitAnswer(5)))
+        let effect = try #require(
+            plugin.reduce(state: &state, action: .parental(.submitAnswer(5))),
+            "the correct answer should dispatch answerAccepted"
+        )
 
         #expect(state.parental.cooldownUntil == nil)
-        #expect(effect != nil, "the correct answer should dispatch answerAccepted")
+        #expect(state.parental.pendingReason == nil)
+        #expect(state.parental.challenge == nil)
+
+        var emitted: [TestAction] = []
+        try await effect { emitted.append($0) }
+        #expect(emitted == [.parental(.answerAccepted(reason: "settings"))])
     }
 
     @Test("dismiss and re-request do not reset the cooldown")

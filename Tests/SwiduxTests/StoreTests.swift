@@ -1291,6 +1291,7 @@ struct StoreUndoManagerTests {
         }
 
         // 10. Direct store.undo()/redo() while another UndoManager isUndoing/isRedoing clears previous owner.
+        #expect(!undoB.canUndo && !undoB.canRedo)
         do {
             let store = Self.makeStore(a)
             store.undoManager = undoA
@@ -2074,7 +2075,7 @@ extension StoreTests {
 /// Lets a plugin closure reference the store that owns it (set after init).
 @MainActor
 private final class StoreHolder {
-    var store: Store<TestState, TestAction>?
+    weak var store: Store<TestState, TestAction>?
 }
 
 // MARK: - Spy Plugin

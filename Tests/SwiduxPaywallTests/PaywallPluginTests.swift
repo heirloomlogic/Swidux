@@ -460,9 +460,13 @@ struct PaywallPluginTests {
             }
             return actions
         }
+        defer {
+            firstReceivedCont.finish()
+            observeTask.cancel()
+        }
 
         continuation.yield(EntitlementSnapshot(isPro: true))
-        for await _ in firstReceived { break }
+        try await awaitStreamSignal(firstReceived)
         observeTask.cancel()
 
         let actions = try await observeTask.value
@@ -818,5 +822,27 @@ private final class UndecodableLastKnownStore: SecureKeyValueStore, @unchecked S
 
     func contains<Value>(_ key: KVKey<Value>) -> Bool {
         false
+    }
+}
+
+private struct PaywallPluginTimeoutError: Error {}
+
+private func awaitStreamSignal(
+    _ stream: AsyncStream<Void>,
+    timeout: Duration = .seconds(5)
+) async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            guard await iterator.next() != nil else {
+                throw PaywallPluginTimeoutError()
+            }
+        }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw PaywallPluginTimeoutError()
+        }
+        defer { group.cancelAll() }
+        _ = try await group.next()
     }
 }

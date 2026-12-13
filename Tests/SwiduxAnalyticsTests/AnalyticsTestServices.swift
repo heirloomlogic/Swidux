@@ -130,17 +130,39 @@ func awaitWithTimeout<T: Sendable>(
     _ timeout: Duration = .seconds(2),
     task: Task<T, Never>
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { await task.value }
-        group.addTask {
+    let (stream, continuation) = AsyncStream<Result<T, AnalyticsTestTimeoutError>>.makeStream()
+    let watcher = Task {
+        let value = await task.value
+        continuation.yield(.success(value))
+    }
+    let timer = Task {
+        do {
             try await Task.sleep(for: timeout)
-            throw AnalyticsTestTimeoutError()
+            continuation.yield(.failure(AnalyticsTestTimeoutError()))
+        } catch {
+            // Cancelled before deadline.
         }
-        defer { group.cancelAll() }
-        guard let value = try await group.next() else {
-            throw AnalyticsTestTimeoutError()
+    }
+    var settled = false
+    defer {
+        timer.cancel()
+        watcher.cancel()
+        continuation.finish()
+        if !settled {
+            task.cancel()
         }
+    }
+    var iterator = stream.makeAsyncIterator()
+    guard let outcome = await iterator.next() else {
+        try Task.checkCancellation()
+        throw AnalyticsTestTimeoutError()
+    }
+    switch outcome {
+    case .success(let value):
+        settled = true
         return value
+    case .failure(let error):
+        throw error
     }
 }
 

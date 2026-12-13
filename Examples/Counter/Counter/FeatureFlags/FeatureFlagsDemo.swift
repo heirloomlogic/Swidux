@@ -3,6 +3,7 @@
 //  Counter
 //
 
+import Dispatch
 import Foundation
 import SwiduxFeatureFlags
 import SwiftUI
@@ -23,7 +24,16 @@ nonisolated struct BundledFeatureFlagsService: FeatureFlagsService {
         guard let url = bundle.url(forResource: resourceName, withExtension: "json") else {
             throw URLError(.fileDoesNotExist)
         }
-        let data = try Data(contentsOf: url)
+        try Task.checkCancellation()
+        let data = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try Data(contentsOf: url))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
         return try JSONDecoder().decode(FeatureFlagsConfig.self, from: data)
     }
 }
