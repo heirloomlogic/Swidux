@@ -53,10 +53,7 @@ extension View {
         service: SimulatedPaywallService,
         onAction: @escaping @MainActor (PaywallAction) -> Void
     ) -> some View {
-        let isPresented = Binding(
-            get: { state.isPresented },
-            set: { if !$0 { onAction(.dismiss) } }
-        )
+        let isPresented = PaywallSheetBinding.make(for: state) { onAction(.dismiss) }
         return sheet(isPresented: isPresented) {
             DevPaywallView(state: state, service: service, onAction: onAction)
                 #if os(macOS)

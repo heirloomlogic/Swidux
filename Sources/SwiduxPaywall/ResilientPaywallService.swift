@@ -169,6 +169,23 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
         guard hasPermanentLicense else { return nil }
         return EntitlementSnapshot(isPro: false, hasPermanentLicense: true, source: source)
     }
+
+    /// Returns a copy with `lastSeenAt` bumped to `currentTime` when the read
+    /// throttle interval has elapsed, defending against offline clock rollback.
+    package func advancedForReadIfNeeded(
+        maxCacheAgeInterval: TimeInterval,
+        currentTime: Date
+    ) -> CachedEntitlement? {
+        let persistedHighWater = max(cachedAt, lastSeenAt ?? cachedAt)
+        let skewTolerance = min(60, maxCacheAgeInterval)
+        let writeThrottle = min(30, max(1, skewTolerance / 2))
+        guard currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle else {
+            return nil
+        }
+        var updated = self
+        updated.lastSeenAt = currentTime
+        return updated
+    }
 }
 
 extension KVKey where Value == CachedEntitlement {
@@ -289,8 +306,13 @@ public struct ResilientPaywallService: PaywallService {
     public func customerInfo() async throws -> EntitlementSnapshot {
         let generation = beginRequest()
         var lastError: (any Error)?
+        var superseded = false
         attempts: for attempt in 1...max(1, maxAttempts) {
-            if Task.isCancelled || !isCurrent(generation) { break }
+            if Task.isCancelled { break }
+            if !isCurrent(generation) {
+                superseded = true
+                break
+            }
             if attempt > 1 {
                 do {
                     try await Task.sleep(for: backoffDelay(beforeAttempt: attempt))
@@ -298,12 +320,19 @@ public struct ResilientPaywallService: PaywallService {
                     break  // Cancelled during backoff — fall through to cache.
                 }
             }
-            if Task.isCancelled || !isCurrent(generation) { break }
+            if Task.isCancelled { break }
+            if !isCurrent(generation) {
+                superseded = true
+                break
+            }
             do {
                 let snapshot = try await base.customerInfo()
                 // A newer successful read or stream event owns the cache now. Serve
                 // its value below instead of publishing this older response.
-                guard persist(snapshot, by: .read(generation)) else { break attempts }
+                guard persist(snapshot, by: .read(generation)) else {
+                    superseded = true
+                    break attempts
+                }
                 return snapshot
             } catch let error as CancellationError {
                 lastError = error
@@ -324,6 +353,7 @@ public struct ResilientPaywallService: PaywallService {
             return usable
         }
         if Task.isCancelled { throw CancellationError() }
+        if superseded { throw EntitlementReadError.superseded }
         throw lastError ?? EntitlementReadError.superseded
     }
 
@@ -350,23 +380,9 @@ public struct ResilientPaywallService: PaywallService {
                 continuation.yield(usable)
             }
             let task = Task {
-                var verifiedEpoch = openedEpoch
-                var iterator = base.customerInfoStream().makeAsyncIterator()
-                while !Task.isCancelled {
-                    let (awaitedInEpoch, awaitedSequence) = service.ordering.state.withLock {
-                        ($0.epoch, $0.accepted)
-                    }
-                    guard let snapshot = await iterator.next() else { break }
-                    let outcome = service.persistStream(
-                        snapshot,
-                        openedEpoch: verifiedEpoch,
-                        awaitedInEpoch: awaitedInEpoch,
-                        awaitedSequence: awaitedSequence
-                    )
-                    guard outcome.keepObserving else { break }
-                    if outcome.verifiedPostClearAwait {
-                        verifiedEpoch = max(verifiedEpoch, awaitedInEpoch)
-                    }
+                for await snapshot in base.customerInfoStream() {
+                    if Task.isCancelled { break }
+                    guard service.persistStream(snapshot, openedEpoch: openedEpoch) else { break }
                     continuation.yield(snapshot)
                 }
                 continuation.finish()
@@ -426,12 +442,13 @@ public struct ResilientPaywallService: PaywallService {
     /// previous user's entitlement (for up to `maxCacheAge`, or indefinitely
     /// for a permanent license). Reads and restores still in flight are
     /// superseded, so one begun for the previous account cannot write its
-    /// result back. Base-stream events carry no account, and one produced
-    /// before the sign-out can arrive after it, so the stream keeps
-    /// forwarding but stops writing the cache until a read or restore begun
-    /// after the clear succeeds. ``PaywallState`` is not touched: dispatch
-    /// `.refreshCustomerInfo` afterwards to re-read the new account (which
-    /// also reopens the cache to the stream).
+    /// result back. Base-stream events carry no account, and streams opened
+    /// before ``clearCache()`` can deliver pre-sign-out events afterwards, so
+    /// pre-clear streams keep forwarding while permanently stopped from writing
+    /// the cache. Streams opened after ``clearCache()`` resume writing once a
+    /// post-clear `customerInfo()` or `restorePurchases()` succeeds.
+    /// ``PaywallState`` is not touched: dispatch `.refreshCustomerInfo`
+    /// afterwards to re-read the new account (or reopen cache persistence).
     ///
     /// - Returns: `true` if the cache is now empty. A Keychain-backed store
     ///   returns `false` when the keychain is unreachable.
@@ -475,33 +492,23 @@ public struct ResilientPaywallService: PaywallService {
 
     private func persistStream(
         _ snapshot: EntitlementSnapshot,
-        openedEpoch: UInt64,
-        awaitedInEpoch: UInt64,
-        awaitedSequence: UInt64
-    ) -> (keepObserving: Bool, verifiedPostClearAwait: Bool) {
+        openedEpoch: UInt64
+    ) -> Bool {
         ordering.state.withLock { state in
-            guard !Task.isCancelled else { return (false, false) }
-            guard !state.streamFenced, awaitedInEpoch == state.epoch else {
-                return (true, false)
+            guard !Task.isCancelled else { return false }
+            guard !state.streamFenced, openedEpoch == state.epoch else {
+                return true
             }
-            var verifiedPostClear = false
-            if openedEpoch < state.epoch {
-                if state.unfenceEpoch == state.epoch, awaitedSequence >= state.unfenceSequence {
-                    return (true, false)
-                }
-                verifiedPostClear = true
-            }
-            guard snapshot.source == .live else { return (true, verifiedPostClear) }
+            guard snapshot.source == .live else { return true }
             state.sequence += 1
             state.accepted = state.sequence
             state.lastStreamWrite = state.sequence
             let currentTime = now()
-            let highWater = state.highestObservedTime.map { max($0, currentTime) } ?? currentTime
-            state.highestObservedTime = highWater
-            let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: highWater)
+            state.highestObservedTime = currentTime
+            let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: currentTime)
             let stored = store.setValue(cached, for: .lastKnownEntitlement)
             state.pendingSync = stored ? nil : .write(cached)
-            return (true, verifiedPostClear)
+            return true
         }
     }
 
@@ -532,13 +539,10 @@ public struct ResilientPaywallService: PaywallService {
             }
             if wasFenced {
                 state.streamFenced = false
-                state.unfenceEpoch = state.epoch
-                state.unfenceSequence = state.accepted
             }
             let currentTime = now()
-            let highWater = state.highestObservedTime.map { max($0, currentTime) } ?? currentTime
-            state.highestObservedTime = highWater
-            let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: highWater)
+            state.highestObservedTime = currentTime
+            let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: currentTime)
             let stored = store.setValue(cached, for: .lastKnownEntitlement)
             state.pendingSync = stored ? nil : .write(cached)
             return true
@@ -558,14 +562,25 @@ public struct ResilientPaywallService: PaywallService {
                 }
                 return nil
             case .write(let pending):
+                let entryToPersist =
+                    pending.advancedForReadIfNeeded(
+                        maxCacheAgeInterval: maxCacheAgeInterval,
+                        currentTime: currentTime
+                    ) ?? pending
+                let persistedHighWater = max(
+                    entryToPersist.cachedAt,
+                    entryToPersist.lastSeenAt ?? entryToPersist.cachedAt
+                )
                 state.highestObservedTime =
-                    [state.highestObservedTime, pending.lastSeenAt, pending.cachedAt]
+                    [state.highestObservedTime, persistedHighWater]
                     .compactMap { $0 }
                     .max()
-                if store.setValue(pending, for: .lastKnownEntitlement) {
+                if store.setValue(entryToPersist, for: .lastKnownEntitlement) {
                     state.pendingSync = nil
+                } else {
+                    state.pendingSync = .write(entryToPersist)
                 }
-                return (pending, state.highestObservedTime)
+                return (entryToPersist, state.highestObservedTime)
             case nil:
                 switch store.lookup(.lastKnownEntitlement) {
                 case .found(let cached):
@@ -574,18 +589,17 @@ public struct ResilientPaywallService: PaywallService {
                         [state.highestObservedTime, persistedHighWater]
                         .compactMap { $0 }
                         .max()
-                    let skewTolerance = min(60, maxCacheAgeInterval)
-                    let writeThrottle = min(30, max(1, skewTolerance / 2))
-                    if currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle {
-                        var updated = cached
-                        updated.lastSeenAt = currentTime
-                        if store.setValue(updated, for: .lastKnownEntitlement) {
-                            state.highestObservedTime = max(
-                                state.highestObservedTime ?? currentTime,
-                                currentTime
-                            )
-                            return (updated, state.highestObservedTime)
-                        }
+                    if let updated = cached.advancedForReadIfNeeded(
+                        maxCacheAgeInterval: maxCacheAgeInterval,
+                        currentTime: currentTime
+                    ),
+                        store.setValue(updated, for: .lastKnownEntitlement)
+                    {
+                        state.highestObservedTime = max(
+                            state.highestObservedTime ?? currentTime,
+                            currentTime
+                        )
+                        return (updated, state.highestObservedTime)
                     }
                     return (cached, state.highestObservedTime)
                 case .undecodable:
@@ -643,9 +657,6 @@ private final class EntitlementCacheOrdering: Sendable {
         /// Set by `clearCache()`; stream events don't write until a read or
         /// restore begun after the clear has.
         var streamFenced = false
-        /// Epoch and sequence at which the cache stream gate was last unfenced.
-        var unfenceEpoch: UInt64 = 0
-        var unfenceSequence: UInt64 = 0
         /// Sequence of the last stream event written; a restore begun before
         /// it no longer writes its own snapshot.
         var lastStreamWrite: UInt64 = 0

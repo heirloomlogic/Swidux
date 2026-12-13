@@ -15,6 +15,7 @@ import UIKit
 struct StoreKitTransactionRecord: Sendable {
     let id: UInt64
     let productID: String
+    let productType: StoreKitProductType?
     let subscriptionGroupID: String?
     let purchaseDate: Date
     let expirationDate: Date?
@@ -28,6 +29,7 @@ struct StoreKitTransactionRecord: Sendable {
     init(
         id: UInt64,
         productID: String,
+        productType: StoreKitProductType? = nil,
         subscriptionGroupID: String? = nil,
         purchaseDate: Date,
         expirationDate: Date? = nil,
@@ -40,6 +42,7 @@ struct StoreKitTransactionRecord: Sendable {
     ) {
         self.id = id
         self.productID = productID
+        self.productType = productType
         self.subscriptionGroupID = subscriptionGroupID
         self.purchaseDate = purchaseDate
         self.expirationDate = expirationDate
@@ -306,16 +309,23 @@ actor LiveStoreKitBackend: StoreKitBackend {
         guard !ids.isEmpty else { return [] }
         let storeProducts = try await resolvedProducts(for: ids)
         var results: [StoreKitProductMetadata] = []
+        var eligibilityByGroupID: [String: Bool] = [:]
         results.reserveCapacity(storeProducts.count)
         for product in storeProducts {
             let rawCode = product.priceFormatStyle.currencyCode
             let currencyCode = rawCode.isEmpty ? nil : rawCode
-            let isEligible =
-                if let subscription = product.subscription {
-                    await subscription.isEligibleForIntroOffer
+            let isEligible: Bool
+            if let subscription = product.subscription {
+                if let cached = eligibilityByGroupID[subscription.subscriptionGroupID] {
+                    isEligible = cached
                 } else {
-                    false
+                    let eligible = await subscription.isEligibleForIntroOffer
+                    eligibilityByGroupID[subscription.subscriptionGroupID] = eligible
+                    isEligible = eligible
                 }
+            } else {
+                isEligible = false
+            }
             results.append(
                 StoreKitProductMetadata(
                     id: product.id,
@@ -387,6 +397,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
 
     private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
         var lastFetchedByID: [String: Product] = [:]
+        var latestSameStorefrontFetch: [String: Product] = [:]
         var lastEpoch: UInt64 = productCacheEpoch
         for _ in 0..<4 {
             try Task.checkCancellation()
@@ -395,6 +406,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             if storefrontID != cachedStorefrontID {
                 cachedProducts.removeAll()
                 lastFetchedByID.removeAll()
+                latestSameStorefrontFetch.removeAll()
                 cachedStorefrontID = storefrontID
                 productCacheEpoch &+= 1
             }
@@ -407,6 +419,9 @@ actor LiveStoreKitBackend: StoreKitBackend {
                 let fetchEpoch = productCacheEpoch
                 let fetched = try await Product.products(for: missing)
                 try Task.checkCancellation()
+                for product in fetched {
+                    latestSameStorefrontFetch[product.id] = product
+                }
                 guard productCacheEpoch == fetchEpoch else {
                     lastFetchedByID.removeAll()
                     lastEpoch = productCacheEpoch
@@ -419,7 +434,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             }
             return ids.compactMap { cachedProducts[$0] }
         }
-        return ids.compactMap { lastFetchedByID[$0] ?? cachedProducts[$0] }
+        return ids.compactMap { cachedProducts[$0] ?? lastFetchedByID[$0] ?? latestSameStorefrontFetch[$0] }
     }
 
     private static func environment(
@@ -446,6 +461,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             return StoreKitTransactionRecord(
                 id: transaction.id,
                 productID: transaction.productID,
+                productType: Self.productType(from: transaction.productType),
                 subscriptionGroupID: transaction.subscriptionGroupID,
                 purchaseDate: transaction.purchaseDate,
                 expirationDate: transaction.expirationDate,
@@ -459,6 +475,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
             return StoreKitTransactionRecord(
                 id: transaction.id,
                 productID: transaction.productID,
+                productType: Self.productType(from: transaction.productType),
                 subscriptionGroupID: transaction.subscriptionGroupID,
                 purchaseDate: transaction.purchaseDate,
                 expirationDate: transaction.expirationDate,

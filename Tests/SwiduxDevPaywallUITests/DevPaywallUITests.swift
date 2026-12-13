@@ -118,4 +118,22 @@ struct DevPaywallUITests {
         let errors: Set<SimulatedPaywallError> = [.refreshFailed, .restoreFailed]
         #expect(errors.count == 2)
     }
+
+    @Test("PaywallSheetBinding ignores duplicate false writes once already dismissed")
+    func sheetBindingIgnoresRedundantDismiss() {
+        var dismissCount = 0
+        let state = PaywallState(requestedReason: "pro")
+        let observer = PaywallState.makeObserver(from: state)
+        let binding = PaywallSheetBinding.make(for: observer) { dismissCount += 1 }
+
+        #expect(binding.wrappedValue == true)
+        binding.wrappedValue = false
+        #expect(dismissCount == 1)
+
+        // Updating observer to dismissed prevents a second dismiss cycle.
+        PaywallState.apply(PaywallState(requestedReason: nil), to: observer)
+        #expect(binding.wrappedValue == false)
+        binding.wrappedValue = false
+        #expect(dismissCount == 1)
+    }
 }

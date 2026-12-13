@@ -75,7 +75,6 @@ public actor StoreKitPaywallService: PaywallService {
     private static let inFlightPurchaseTTL: TimeInterval = 30
 
     private var highestObservedClock: Date?
-    private var cachedAppTransaction: StoreKitAppTransactionInfo?
     private var inFlightPurchasedTransactions: [UInt64: InFlightPurchase] = [:]
     private var invalidatedPurchasedTransactionIDs: Set<UInt64> = []
 
@@ -198,10 +197,14 @@ public actor StoreKitPaywallService: PaywallService {
         ensureListenersStarted()
     }
 
+    var activeContinuationCount: Int {
+        continuations.count
+    }
+
     // MARK: - PaywallService
 
-    /// Clears in-memory broadcast snapshots, cached `AppTransaction` metadata,
-    /// and pending purchase bookkeeping (for example on `.paywall(.reset)`).
+    /// Clears in-memory broadcast snapshots and pending purchase bookkeeping
+    /// (for example on `.paywall(.reset)`).
     ///
     /// - Returns: `true`.
     @discardableResult
@@ -217,7 +220,6 @@ public actor StoreKitPaywallService: PaywallService {
         appliedCacheClearEpoch = epoch
         lastBroadcast = nil
         latestCommittedSnapshot = nil
-        cachedAppTransaction = nil
         highestObservedClock = nil
         inFlightPurchasedTransactions.removeAll()
         invalidatedPurchasedTransactionIDs.removeAll()
@@ -290,7 +292,6 @@ public actor StoreKitPaywallService: PaywallService {
         try await backend.sync()
         try Task.checkCancellation()
         var postSyncEpoch = reconcileCacheClearIfNeeded()
-        cachedAppTransaction = nil
         syncEpoch &+= 1
         for id in preSyncTransactionIDs {
             inFlightPurchasedTransactions.removeValue(forKey: id)
@@ -339,15 +340,15 @@ public actor StoreKitPaywallService: PaywallService {
         return metadata.compactMap { item -> StoreKitProduct? in
             let kind: StoreKitProduct.Kind
             if configuration.lifetimeProductIDs.contains(item.id) {
-                #if DEBUG
-                warnIfUnexpectedLifetimeProductType(item)
-                #endif
                 kind = .lifetime
             } else if configuration.subscriptionProductIDs.contains(item.id) {
                 kind = .subscription
             } else {
                 return nil
             }
+            #if DEBUG
+            warnIfUnexpectedProductType(item, configuredKind: kind)
+            #endif
             return StoreKitProduct(
                 id: item.id,
                 displayName: item.displayName,
@@ -391,15 +392,11 @@ public actor StoreKitPaywallService: PaywallService {
         guard let item = metadata.first(where: { $0.id == productID }) else {
             throw StoreKitPaywallError.productNotFound(productID)
         }
-        let kind: StoreKitProduct.Kind
-        if configuration.lifetimeProductIDs.contains(productID) {
-            #if DEBUG
-            warnIfUnexpectedLifetimeProductType(item)
-            #endif
-            kind = .lifetime
-        } else {
-            kind = .subscription
-        }
+        let kind: StoreKitProduct.Kind =
+            configuration.lifetimeProductIDs.contains(productID) ? .lifetime : .subscription
+        #if DEBUG
+        warnIfUnexpectedProductType(item, configuredKind: kind)
+        #endif
         return StoreKitProduct(
             id: item.id,
             displayName: item.displayName,
@@ -526,16 +523,25 @@ public actor StoreKitPaywallService: PaywallService {
                     recordedAt: currentTime
                 )
             }
-            let startEpoch = appliedCacheClearEpoch
-            let generation = beginEvaluation()
-            let snapshot = try await evaluateSnapshot(including: alreadyInvalidated ? nil : transaction)
-            let endEpoch = reconcileCacheClearIfNeeded()
-            if endEpoch == startEpoch, generation >= committedGeneration {
-                committedGeneration = generation
-                latestCommittedSnapshot = snapshot
-                broadcast(snapshot)
+            for attempt in 0..<8 {
+                try Task.checkCancellation()
+                let startEpoch = reconcileCacheClearIfNeeded()
+                let generation = beginEvaluation()
+                let included = (attempt == 0 && !alreadyInvalidated) ? transaction : nil
+                let snapshot = try await evaluateSnapshot(including: included)
+                try Task.checkCancellation()
+                let endEpoch = reconcileCacheClearIfNeeded()
+                if endEpoch != startEpoch {
+                    continue
+                }
+                if generation >= committedGeneration {
+                    committedGeneration = generation
+                    latestCommittedSnapshot = snapshot
+                    broadcast(snapshot)
+                }
+                return .purchased(snapshot)
             }
-            return .purchased(snapshot)
+            throw EntitlementReadError.superseded
         case .pending:
             return .pending
         case .userCancelled:
@@ -567,7 +573,7 @@ public actor StoreKitPaywallService: PaywallService {
                     continue
                 }
                 logger.warning(
-                    "Initial entitlement evaluation failed on customerInfoStream(): \(error.localizedDescription, privacy: .public)"
+                    "Initial entitlement evaluation failed on customerInfoStream(): \(error.localizedDescription)"
                 )
                 guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
                 continuations[id] = continuation
@@ -681,7 +687,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
         } catch {
             logger.warning(
-                "Entitlement evaluation failed after transaction update: \(error.localizedDescription, privacy: .public)"
+                "Entitlement evaluation failed after transaction update: \(error.localizedDescription)"
             )
         }
     }
@@ -702,7 +708,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
         } catch {
             logger.warning(
-                "Entitlement evaluation failed after subscription status update: \(error.localizedDescription, privacy: .public)"
+                "Entitlement evaluation failed after subscription status update: \(error.localizedDescription)"
             )
         }
     }
@@ -741,33 +747,53 @@ public actor StoreKitPaywallService: PaywallService {
         trialExpiryTaskID = taskID
         let now = self.now
         let sleep = self.sleep
+        let rollbackTolerance = configuration.trial?.clockSkewToleranceInterval ?? 60
         trialExpiryTask = Task { [weak self] in
             // Sleep in bounded chunks (at most 24 hours per iteration) so
             // distant expiry dates never overflow `Duration` and wall-clock
             // changes are observed cleanly.
             let maxChunkSeconds: TimeInterval = 86_400
+            var lastWallClock = now()
+            var remainingBudget = expiresAt.timeIntervalSince(lastWallClock)
             while !Task.isCancelled {
-                let remaining = expiresAt.timeIntervalSince(now())
+                let current = now()
+                if current < lastWallClock.addingTimeInterval(-rollbackTolerance) {
+                    break
+                }
+                lastWallClock = max(lastWallClock, current)
+                let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
+                let monotonicStart = ContinuousClock.now
                 do {
                     try await sleep(.seconds(sleepSeconds))
                 } catch {
                     return
                 }
+                remainingBudget -= monotonicStart.duration(to: .now).timeInterval
             }
             guard !Task.isCancelled, let self else { return }
-            await self.refreshAfterTrialExpiry(taskID: taskID)
+            await self.refreshAfterTrialExpiry(
+                taskID: taskID,
+                observedWallClock: lastWallClock
+            )
         }
     }
 
-    private func refreshAfterTrialExpiry(taskID: UUID) async {
+    private func refreshAfterTrialExpiry(
+        taskID: UUID,
+        observedWallClock: Date? = nil,
+        retryAttempt: Int = 0
+    ) async {
         _ = reconcileCacheClearIfNeeded()
         guard trialExpiryTaskID == taskID else { return }
         trialExpiryTask = nil
         trialExpiryTaskID = nil
         scheduledTrialExpiryDate = nil
         guard !continuations.isEmpty else { return }
+        if let observedWallClock {
+            highestObservedClock = highestObservedClock.map { max($0, observedWallClock) } ?? observedWallClock
+        }
         let startEpoch = reconcileCacheClearIfNeeded()
         let generation = beginEvaluation()
         do {
@@ -783,8 +809,30 @@ public actor StoreKitPaywallService: PaywallService {
             }
         } catch {
             logger.warning(
-                "Entitlement evaluation failed on trial expiry: \(error.localizedDescription, privacy: .public)"
+                "Entitlement evaluation failed on trial expiry: \(error.localizedDescription)"
             )
+            guard !Task.isCancelled,
+                reconcileCacheClearIfNeeded() == startEpoch,
+                !continuations.isEmpty,
+                trialExpiryTaskID == nil,
+                generation >= committedGeneration
+            else {
+                return
+            }
+            let delaySeconds = min(60.0, 5.0 * pow(2.0, Double(min(retryAttempt, 4))))
+            let retryTaskID = UUID()
+            let sleep = self.sleep
+            let nextAttempt = retryAttempt + 1
+            trialExpiryTaskID = retryTaskID
+            trialExpiryTask = Task { [weak self] in
+                do {
+                    try await sleep(.seconds(delaySeconds))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshAfterTrialExpiry(taskID: retryTaskID, retryAttempt: nextAttempt)
+            }
         }
     }
 
@@ -826,6 +874,7 @@ public actor StoreKitPaywallService: PaywallService {
             justPurchased.revocationDate == nil,
             !justPurchased.isUpgraded,
             justPurchased.expirationDate.map({ $0 > postFetchTime }) ?? true,
+            !isSupersededByLiveRecords(justPurchased, at: postFetchTime, liveRecords: liveRecords),
             seenIDs.insert(justPurchased.id).inserted
         {
             records.append(justPurchased)
@@ -862,6 +911,7 @@ public actor StoreKitPaywallService: PaywallService {
             guard record.revocationDate == nil, !record.isUpgraded else { continue }
             if let expiration = record.expirationDate, expiration <= postFetchTime {
                 if configuration.subscriptionProductIDs.contains(record.productID),
+                    record.productType == nil || record.productType == .autoRenewable,
                     let groupID = record.subscriptionGroupID
                 {
                     expiredSubscriptionGroupIDs.insert(groupID)
@@ -870,8 +920,22 @@ public actor StoreKitPaywallService: PaywallService {
             }
 
             if configuration.lifetimeProductIDs.contains(record.productID) {
+                guard record.productType == nil || record.productType == .nonConsumable else {
+                    logger.warning(
+                        "Ignored entitlement '\(record.productID, privacy: .public)' configured as Lifetime because StoreKit reported unexpected productType."
+                    )
+                    continue
+                }
                 hasPermanentLicense = true
             } else if configuration.subscriptionProductIDs.contains(record.productID) {
+                guard record.expirationDate != nil,
+                    record.productType == nil || record.productType == .autoRenewable
+                else {
+                    logger.warning(
+                        "Ignored entitlement '\(record.productID, privacy: .public)' configured as Subscription without auto-renewable expiration."
+                    )
+                    continue
+                }
                 isPro = true
                 if record.isIntroductoryFreeTrial, let expiresAt = record.expirationDate {
                     if let existing = nativeSubTrial {
@@ -887,10 +951,13 @@ public actor StoreKitPaywallService: PaywallService {
             }
         }
 
+        var appTransactionMemo: StoreKitAppTransactionInfo??
         if !hasPermanentLicense,
             let grandfather = configuration.grandfather
         {
-            if let appTx = await resolvedAppTransaction(),
+            let appTx = await backend.appTransaction()
+            appTransactionMemo = .some(appTx)
+            if let appTx,
                 appTx.environment == .production,
                 appTx.revocationDate == nil,
                 let cutoff = grandfather.cutoff(for: appTx.originalPlatform),
@@ -921,7 +988,7 @@ public actor StoreKitPaywallService: PaywallService {
             } catch {
                 guard isPro else { throw error }
                 logger.warning(
-                    "Billing grace period lookup failed while another subscription is active: \(error.localizedDescription, privacy: .public)"
+                    "Billing grace period lookup failed while another subscription is active: \(error.localizedDescription)"
                 )
             }
         }
@@ -935,6 +1002,7 @@ public actor StoreKitPaywallService: PaywallService {
             hasPermanentLicense: hasPermanentLicense,
             nativeSubTrial: hasPaidSubscription ? nil : nativeSubTrial,
             expectedEpoch: startEpoch,
+            prefetchedAppTransaction: appTransactionMemo,
             now: postFetchTime
         )
 
@@ -952,6 +1020,7 @@ public actor StoreKitPaywallService: PaywallService {
         hasPermanentLicense: Bool,
         nativeSubTrial: (startedAt: Date, expiresAt: Date)?,
         expectedEpoch: UInt64,
+        prefetchedAppTransaction: StoreKitAppTransactionInfo??,
         now currentTime: Date
     ) async -> TrialStatus {
         // Lifetime / grandfathered owners are permanently unlocked; suppress
@@ -980,6 +1049,7 @@ public actor StoreKitPaywallService: PaywallService {
             let startedAt = await resolveTrialStartDate(
                 using: trialConfig,
                 expectedEpoch: expectedEpoch,
+                prefetchedAppTransaction: prefetchedAppTransaction,
                 now: currentTime
             ),
             reconcileCacheClearIfNeeded() == expectedEpoch
@@ -1064,11 +1134,17 @@ public actor StoreKitPaywallService: PaywallService {
     private func resolveTrialStartDate(
         using trial: Trial,
         expectedEpoch: UInt64,
+        prefetchedAppTransaction: StoreKitAppTransactionInfo??,
         now currentTime: Date
     ) async -> Date? {
         switch trial.anchor.storage {
         case .appTransaction(let fallbackStore):
-            let appTx = await resolvedAppTransaction()
+            let appTx: StoreKitAppTransactionInfo? =
+                if let prefetchedAppTransaction {
+                    prefetchedAppTransaction
+                } else {
+                    await backend.appTransaction()
+                }
             guard reconcileCacheClearIfNeeded() == expectedEpoch else {
                 return nil
             }
@@ -1187,20 +1263,28 @@ public actor StoreKitPaywallService: PaywallService {
         if age < -60 || age >= Self.inFlightPurchaseTTL {
             return false
         }
-        let isSuperseded = liveRecords.contains { record in
-            guard record.id != entry.transaction.id,
+        return !isSupersededByLiveRecords(entry.transaction, at: currentTime, liveRecords: liveRecords)
+    }
+
+    private func isSupersededByLiveRecords(
+        _ transaction: StoreKitTransactionRecord,
+        at currentTime: Date,
+        liveRecords: [StoreKitTransactionRecord]
+    ) -> Bool {
+        liveRecords.contains { record in
+            guard record.id != transaction.id,
                 record.isVerified,
                 record.revocationDate == nil,
                 !record.isUpgraded,
                 record.expirationDate.map({ $0 > currentTime }) ?? true,
-                record.purchaseDate >= entry.transaction.purchaseDate
+                record.purchaseDate >= transaction.purchaseDate
             else {
                 return false
             }
-            if record.productID == entry.transaction.productID {
+            if record.productID == transaction.productID {
                 return true
             }
-            if let entryGroup = entry.transaction.subscriptionGroupID,
+            if let entryGroup = transaction.subscriptionGroupID,
                 let recordGroup = record.subscriptionGroupID,
                 entryGroup == recordGroup
             {
@@ -1208,7 +1292,6 @@ public actor StoreKitPaywallService: PaywallService {
             }
             return false
         }
-        return !isSuperseded
     }
 
     private func validateMockProductID(_ productID: String, mock: StoreKitMockBehavior) throws {
@@ -1221,29 +1304,27 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     #if DEBUG
-    private func warnIfUnexpectedLifetimeProductType(_ item: StoreKitProductMetadata) {
-        if item.productType == .consumable || item.productType == .autoRenewable {
-            let kindLabel = item.productType == .consumable ? "consumable" : "auto-renewable subscription"
-            logger.warning(
-                "Lifetime product '\(item.id, privacy: .public)' is configured as Lifetime but StoreKit reports it as \(kindLabel, privacy: .public)."
-            )
+    private func warnIfUnexpectedProductType(
+        _ item: StoreKitProductMetadata,
+        configuredKind: StoreKitProduct.Kind
+    ) {
+        guard let actualType = item.productType else { return }
+        switch configuredKind {
+        case .lifetime:
+            if actualType == .consumable || actualType == .autoRenewable || actualType == .nonRenewable {
+                logger.warning(
+                    "Lifetime product '\(item.id, privacy: .public)' is configured as Lifetime but StoreKit reports it as \(String(describing: actualType), privacy: .public)."
+                )
+            }
+        case .subscription:
+            if actualType == .consumable || actualType == .nonConsumable || actualType == .nonRenewable {
+                logger.warning(
+                    "Subscription product '\(item.id, privacy: .public)' is configured as Subscription but StoreKit reports it as \(String(describing: actualType), privacy: .public)."
+                )
+            }
         }
     }
     #endif
-
-    private func resolvedAppTransaction() async -> StoreKitAppTransactionInfo? {
-        _ = reconcileCacheClearIfNeeded()
-        if let cachedAppTransaction {
-            return cachedAppTransaction
-        }
-        let startClearEpoch = appliedCacheClearEpoch
-        let startSyncEpoch = syncEpoch
-        let fetched = await backend.appTransaction()
-        if reconcileCacheClearIfNeeded() == startClearEpoch && syncEpoch == startSyncEpoch {
-            cachedAppTransaction = fetched
-        }
-        return fetched
-    }
 }
 
 struct StoreKitMockBehavior: Sendable {

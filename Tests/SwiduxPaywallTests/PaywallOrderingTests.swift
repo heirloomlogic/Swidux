@@ -451,30 +451,131 @@ struct PaywallOrderingTests {
         base.updates.finish()
     }
 
-    @Test("a stream event delivered after clearCache cannot write the previous account back")
+    @Test(
+        "pre-clear stream stays fenced across clearCache while a fresh post-clear stream resumes after read"
+    )
     func clearCacheFencesStreamUntilANewRead() async throws {
         let store = InMemoryKeyValueStore()
-        let base = SuspendedPaywallService()
+        let base = StreamFenceBaseService()
         let service = ResilientPaywallService(base: base, store: store, seedsFromCache: false)
-        var iterator = service.customerInfoStream().makeAsyncIterator()
+        var preClearIterator = service.customerInfoStream().makeAsyncIterator()
+        let preClearStream = await base.nextStream()
 
         // Account A's lifetime license, produced before the sign-out, reaches
         // the decorator only after the clear. Nothing marks it as A's.
         #expect(service.clearCache())
-        base.updates.yield(.init(isPro: true, hasPermanentLicense: true))
-        #expect(await iterator.next()?.hasPermanentLicense == true, "stream events are still forwarded")
+        preClearStream.yield(.init(isPro: true, hasPermanentLicense: true))
+        #expect(await preClearIterator.next()?.hasPermanentLicense == true, "stream events are still forwarded")
         #expect(store.value(.lastKnownEntitlement) == nil)
 
-        // A read begun after the clear speaks for the new account and
-        // reopens the cache to the stream.
-        let read = Task { try await service.customerInfo() }
-        await base.waitForRead()
-        await base.finishRead(snapshot: .init())
-        _ = try await read.value
-        base.updates.yield(.init(isPro: true))
-        _ = await iterator.next()
+        // A read begun after the clear speaks for the new account and unfences
+        // streams opened in the current epoch, while preClearIterator stays fenced.
+        await base.setNextRead(.init())
+        _ = try await service.customerInfo()
+        #expect(store.value(.lastKnownEntitlement)?.isPro == false)
+
+        // Pre-clear stream stays permanently fenced even after unfencing.
+        preClearStream.yield(.init(isPro: true, hasPermanentLicense: true))
+        _ = await preClearIterator.next()
+        #expect(store.value(.lastKnownEntitlement)?.isPro == false)
+
+        // Fresh post-clear stream persists consecutive events after unfencing.
+        var postIterator = service.customerInfoStream().makeAsyncIterator()
+        let postStream = await base.nextStream()
+        postStream.yield(.init(isPro: true))
+        _ = await postIterator.next()
         #expect(store.value(.lastKnownEntitlement)?.isPro == true)
-        base.updates.finish()
+        preClearStream.finish()
+        postStream.finish()
+    }
+
+    @Test("post-clear stream opened after clearCache persists multiple consecutive events once unfenced")
+    func postClearStreamPersistsMultipleEventsAfterUnfencing() async throws {
+        let kvStore = InMemoryKeyValueStore()
+        let base = StreamFenceBaseService()
+        let service = ResilientPaywallService(base: base, store: kvStore, seedsFromCache: false)
+
+        #expect(service.clearCache() == true)
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        let stream = await base.nextStream()
+
+        // Fenced before a post-clear read.
+        stream.yield(EntitlementSnapshot(isPro: true))
+        _ = await iterator.next()
+        #expect(kvStore.value(.lastKnownEntitlement) == nil)
+
+        // Unfence with a post-clear read.
+        await base.setNextRead(EntitlementSnapshot(isPro: false))
+        _ = try await service.customerInfo()
+        #expect(kvStore.value(.lastKnownEntitlement)?.isPro == false)
+
+        // Consecutive events on this already-open stream must keep persisting (no deadlock).
+        stream.yield(EntitlementSnapshot(isPro: true))
+        _ = await iterator.next()
+        #expect(kvStore.value(.lastKnownEntitlement)?.isPro == true)
+
+        stream.yield(EntitlementSnapshot(isPro: false, hasPermanentLicense: true))
+        _ = await iterator.next()
+        #expect(kvStore.value(.lastKnownEntitlement)?.hasPermanentLicense == true)
+
+        stream.finish()
+    }
+
+    @Test("concurrent restorePurchases failure does not clear an in-flight refreshCustomerInfo")
+    @MainActor
+    func restoreFailurePreservesConcurrentRefreshRead() async throws {
+        let base = SuspendedPaywallService(suspendsRestore: true)
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let action) = $0 { action } else { nil } },
+            service: base,
+            openURL: { _ in }
+        )
+        let testStore = TestStore(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        try testStore.send(.paywall(.refreshCustomerInfo)) {
+            $0.paywall.isLoading = true
+        }
+        await base.waitForRead()
+
+        try testStore.send(.paywall(.restorePurchases))
+        await base.waitForRestore()
+
+        // Restore fails first: must NOT clear currentRead or drop the in-flight refresh.
+        await base.finishRestore(fails: true)
+        _ = try await testStore.receive(
+            description: "restore refreshFailed",
+            matching: {
+                if case .paywall(.refreshFailed) = $0 { return true }
+                return false
+            },
+            assert: {
+                $0.paywall.error = SuspendedPaywallService.ReadError.failed.errorDescription
+            }
+        )
+        #expect(testStore.state.paywall.isLoading == true)
+
+        await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
+        try await testStore.receive(
+            description: "refresh completed after restore failure",
+            matching: {
+                if case .paywall(.customerInfoUpdated(let snapshot)) = $0 {
+                    return snapshot == EntitlementSnapshot(isPro: true)
+                }
+                return false
+            },
+            assert: {
+                $0.paywall.isPro = true
+                $0.paywall.isLoading = false
+                $0.paywall.error = nil
+            }
+        )
+        try await testStore.finish()
     }
 
     @Test("cancellation preserves the cache when a provider ignores cancellation")
@@ -765,11 +866,11 @@ struct PaywallOrderingTests {
 
         // Old stream must stay isolated even after .customerInfoStreamEnded drained.
         stream1.yield(EntitlementSnapshot(isPro: true))
-        try await Task.sleep(for: .milliseconds(25))
+        stream1.finish()
+        await service.waitForTermination(ofStreamAt: 0)
         #expect(appStore.paywall.isPro == false)
         #expect(plugin.isObservingCustomerInfo == true)
 
-        stream1.finish()
         stream2.finish()
         try await pollUntil { !plugin.isObservingCustomerInfo }
     }
@@ -781,11 +882,10 @@ struct PaywallOrderingTests {
         let service = ResilientPaywallService(base: base, store: kvStore, seedsFromCache: false)
 
         // Open pre-clear stream 1 (openedEpoch == 0) and consume one initial item so it is running.
-        let task1 = Task {
-            for await _ in service.customerInfoStream() {}
-        }
+        var iter1 = service.customerInfoStream().makeAsyncIterator()
         let stream1 = await base.nextStream()
         stream1.yield(EntitlementSnapshot(isPro: false))
+        _ = await iter1.next()
 
         // Clear cache and then unfence the stream gate with a post-clear customerInfo() read.
         #expect(service.clearCache() == true)
@@ -796,25 +896,20 @@ struct PaywallOrderingTests {
         // Pre-clear stream 1 now emits Account A's stale isPro = true after unfencing.
         // Because stream 1 opened in epoch 0, it must never overwrite Keychain cache.
         stream1.yield(EntitlementSnapshot(isPro: true))
-        try await Task.sleep(for: .milliseconds(30))
+        _ = await iter1.next()
         let persistedAfterOldStream = kvStore.value(.lastKnownEntitlement)
         #expect(persistedAfterOldStream?.isPro == false)
 
         // A fresh post-clear stream opened after clearCache() persists normally after unfencing.
-        let task2 = Task {
-            for await _ in service.customerInfoStream() {}
-        }
+        var iter2 = service.customerInfoStream().makeAsyncIterator()
         let stream2 = await base.nextStream()
         stream2.yield(EntitlementSnapshot(isPro: true, hasPermanentLicense: true))
-        try await pollUntilMain {
-            kvStore.value(.lastKnownEntitlement)?.hasPermanentLicense == true
-        }
+        _ = await iter2.next()
+        #expect(kvStore.value(.lastKnownEntitlement)?.hasPermanentLicense == true)
         #expect(kvStore.value(.lastKnownEntitlement)?.isPro == true)
 
         stream1.finish()
         stream2.finish()
-        await task1.value
-        await task2.value
     }
 }
 
@@ -880,6 +975,9 @@ private enum StreamLifecycleAction: Sendable {
 private actor MultiStreamPaywallService: PaywallService {
     private let createdContinuations = Mutex<[AsyncStream<EntitlementSnapshot>.Continuation]>([])
     private var streamWaiters: [CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, Never>] = []
+    private var nextStreamIndex = 0
+    private var terminatedIndices: Set<Int> = []
+    private var terminationWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
     private var pendingRestore: CheckedContinuation<EntitlementSnapshot, Never>?
     private var restoreStarted: CheckedContinuation<Void, Never>?
 
@@ -892,12 +990,29 @@ private actor MultiStreamPaywallService: PaywallService {
     }
 
     private func recordStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
+        let index = nextStreamIndex
+        nextStreamIndex += 1
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.markTerminated(index) }
+        }
         if !streamWaiters.isEmpty {
             let waiter = streamWaiters.removeFirst()
             waiter.resume(returning: continuation)
         } else {
             createdContinuations.withLock { $0.append(continuation) }
         }
+    }
+
+    private func markTerminated(_ index: Int) {
+        terminatedIndices.insert(index)
+        for waiter in terminationWaiters.removeValue(forKey: index) ?? [] {
+            waiter.resume()
+        }
+    }
+
+    func waitForTermination(ofStreamAt index: Int) async {
+        guard !terminatedIndices.contains(index) else { return }
+        await withCheckedContinuation { terminationWaiters[index, default: []].append($0) }
     }
 
     func nextStream() async -> AsyncStream<EntitlementSnapshot>.Continuation {
@@ -967,7 +1082,10 @@ private actor ConcurrentPaywallService: PaywallService {
 
     nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
     func restorePurchases() async throws -> EntitlementSnapshot { .init(isPro: true) }
-    private enum ReadError: Error { case failed }
+    enum ReadError: LocalizedError {
+        case failed
+        var errorDescription: String? { "Simulated paywall read failure." }
+    }
 }
 
 private actor SuspendedPaywallService: PaywallService {
@@ -1033,7 +1151,10 @@ private actor SuspendedPaywallService: PaywallService {
         pendingRestore = nil
     }
 
-    private enum ReadError: Error { case failed }
+    enum ReadError: LocalizedError {
+        case failed
+        var errorDescription: String? { "Simulated paywall read failure." }
+    }
 }
 
 @MainActor

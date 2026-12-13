@@ -258,7 +258,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                         if Task.isCancelled || isSuperseded {
                             send(.refreshCancelled(requestID: generation))
                         } else {
-                            requests.end(generation)
+                            requests.endWithFailure(generation)
                             send(.refreshFailed(message))
                         }
                     }
@@ -321,6 +321,7 @@ private final class PaywallRequestGeneration {
     /// Requests cleared by `Store.cancelEffects()` whose `onCancel` `.refreshCancelled`
     /// action is about to arrive synchronously.
     private var cancelledAwaitingReport: Set<UUID> = []
+    private var pendingRestoreFailures = 0
     private(set) var hasResolved = false
 
     private struct Restore {
@@ -369,6 +370,7 @@ private final class PaywallRequestGeneration {
         currentRead = nil
         restores.removeAll()
         activeStreamID = nil
+        pendingRestoreFailures = 0
     }
 
     func reset() {
@@ -376,11 +378,26 @@ private final class PaywallRequestGeneration {
         restores.removeAll()
         activeStreamID = nil
         cancelledAwaitingReport.removeAll()
+        pendingRestoreFailures = 0
         hasResolved = false
     }
 
     func failCurrentRead() {
+        if pendingRestoreFailures > 0 {
+            pendingRestoreFailures -= 1
+            return
+        }
         currentRead = nil
+    }
+
+    func endWithFailure(_ id: UUID) {
+        if restores.removeValue(forKey: id) != nil {
+            pendingRestoreFailures += 1
+            return
+        }
+        if id == currentRead {
+            currentRead = nil
+        }
     }
 
     func beginRead() -> UUID {
