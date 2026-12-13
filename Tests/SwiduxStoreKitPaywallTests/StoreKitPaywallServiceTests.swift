@@ -1532,8 +1532,10 @@ struct StoreKitPaywallServiceTests {
         )
         let receivedSnapshots = Mutex<[EntitlementSnapshot]>([])
         let (firstSignal, firstSignalCont) = AsyncStream<Void>.makeStream()
+        let (secondSignal, secondSignalCont) = AsyncStream<Void>.makeStream()
         defer {
             firstSignalCont.finish()
+            secondSignalCont.finish()
             Task { await gate.release() }
         }
         let streamTask = Task {
@@ -1544,6 +1546,9 @@ struct StoreKitPaywallServiceTests {
                 }
                 if count == 1 {
                     firstSignalCont.yield(())
+                }
+                if !snapshot.hasPermanentLicense {
+                    secondSignalCont.yield(())
                 }
             }
         }
@@ -1557,14 +1562,16 @@ struct StoreKitPaywallServiceTests {
 
         await gate.release()
         try await awaitSignal(firstSignal)
-        try? await Task.sleep(for: .milliseconds(30))
+        await gatedBackend.setEntitlements([])
+        _ = try await gatedService.restorePurchases()
+        try await awaitSignal(secondSignal)
         streamTask.cancel()
         await streamTask.value
         firstSignalCont.finish()
+        secondSignalCont.finish()
 
         let snapshots = receivedSnapshots.withLock { $0 }
-        #expect(snapshots.count == 1)
-        #expect(snapshots.first?.hasPermanentLicense == true)
+        #expect(snapshots.map(\.hasPermanentLicense) == [true, false])
     }
 
     @Test("concurrent customerInfo during lagging purchase preserves newly purchased entitlement")
@@ -1675,20 +1682,31 @@ struct StoreKitPaywallServiceTests {
         await backend.setGracePeriodError(URLError(.notConnectedToInternet))
 
         let received = Mutex<[EntitlementSnapshot]>([])
+        let (onlineSentinel, onlineSentinelCont) = AsyncStream<Void>.makeStream()
+        defer { onlineSentinelCont.finish() }
         let streamTask = Task {
             for await snapshot in resilient.customerInfoStream() {
                 received.withLock { $0.append(snapshot) }
+                if !snapshot.isPro {
+                    onlineSentinelCont.yield(())
+                }
             }
         }
         defer { streamTask.cancel() }
         try await waitForCondition { await storeKit.activeContinuationCount > 0 }
         #expect(await backend.gracePeriodCheckCount > 0)
-        await Task.yield()
+        #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
+
+        // Bring backend online and emit a live expired snapshot as a deterministic sentinel;
+        // if stale lastBroadcast or cacheSeed had been replayed while offline, it would precede false.
+        await backend.setGracePeriodError(nil)
+        let online = try await storeKit.customerInfo()
+        #expect(online.isPro == false)
+        try await awaitSignal(onlineSentinel)
         streamTask.cancel()
         await streamTask.value
 
-        #expect(received.withLock { $0 }.isEmpty)
-        #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
+        #expect(received.withLock { $0 }.map(\.isPro) == [false])
 
         // Verify .paywall(.reset) invokes clearCache(), clearing cachedAppTransaction and lastBroadcast.
         let resetBackend = FakeStoreKitBackend(
@@ -1753,22 +1771,28 @@ struct StoreKitPaywallServiceTests {
         clock.withLock { $0 = start.addingTimeInterval(4_000) }
         await resetBackend.setGracePeriodError(URLError(.notConnectedToInternet))
         let postResetReceived = Mutex<[EntitlementSnapshot]>([])
+        let (postResetSentinel, postResetSentinelCont) = AsyncStream<Void>.makeStream()
+        defer { postResetSentinelCont.finish() }
         let postResetTask = Task {
             for await snapshot in resetService.customerInfoStream() {
                 postResetReceived.withLock { $0.append(snapshot) }
+                if !snapshot.hasPermanentLicense {
+                    postResetSentinelCont.yield(())
+                }
             }
         }
         defer { postResetTask.cancel() }
         try await waitForCondition { await resetService.activeContinuationCount > 0 }
-        await Task.yield()
-        postResetTask.cancel()
-        await postResetTask.value
-        #expect(postResetReceived.withLock { $0 }.isEmpty)
 
-        // Online after reset: cachedAppTransaction was wiped, so User B ("5.0") is evaluated fresh.
+        // Online after reset: cachedAppTransaction was wiped, so User B ("5.0") is evaluated fresh
+        // and delivered as the first snapshot without any stale User A replay ahead of it.
         await resetBackend.setGracePeriodError(nil)
         let userB = try await resetService.customerInfo()
         #expect(userB.hasPermanentLicense == false)
+        try await awaitSignal(postResetSentinel)
+        postResetTask.cancel()
+        await postResetTask.value
+        #expect(postResetReceived.withLock { $0 }.map(\.hasPermanentLicense) == [false])
     }
 
     @Test("reverse completion order (purchase finishes before concurrent customerInfo resumes) preserves entitlement")
@@ -4139,12 +4163,13 @@ private func awaitSignal(
 }
 
 private actor SleepGate {
-    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var sleepers: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var released = false
 
     func wait() async throws {
         if released { return }
+        let sleeperID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
@@ -4155,19 +4180,19 @@ private actor SleepGate {
                     continuation.resume()
                     return
                 }
-                sleeper = continuation
+                sleepers[sleeperID] = continuation
                 for waiter in waiters.values {
                     waiter.resume()
                 }
                 waiters.removeAll()
             }
         } onCancel: {
-            Task { await self.cancelSleeper() }
+            Task { await self.cancelSleeper(id: sleeperID) }
         }
     }
 
     func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
-        if sleeper != nil || released { return }
+        if !sleepers.isEmpty || released { return }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -4183,14 +4208,14 @@ private actor SleepGate {
     }
 
     private func waitForSleeper(id waiterID: UUID) async throws {
-        if sleeper != nil || released { return }
+        if !sleepers.isEmpty || released { return }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if sleeper != nil || released {
+                if !sleepers.isEmpty || released {
                     continuation.resume()
                     return
                 }
@@ -4217,17 +4242,18 @@ private actor SleepGate {
 
     func release() {
         released = true
-        sleeper?.resume()
-        sleeper = nil
+        for sleeper in sleepers.values {
+            sleeper.resume()
+        }
+        sleepers.removeAll()
         for waiter in waiters.values {
             waiter.resume()
         }
         waiters.removeAll()
     }
 
-    private func cancelSleeper() {
-        sleeper?.resume(throwing: CancellationError())
-        sleeper = nil
+    private func cancelSleeper(id sleeperID: UUID) {
+        sleepers.removeValue(forKey: sleeperID)?.resume(throwing: CancellationError())
     }
 
     private func cancelWaiter(id waiterID: UUID) {

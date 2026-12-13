@@ -130,7 +130,7 @@ Optional plugins ship as separate library targets. Wire any of the cross-cutting
 Block users on outdated app versions by checking remote config (`minimumSupportedVersion`, `blockedVersions`, `blockedRanges`) against the current `CFBundleShortVersionString`. Cache-aware (`.fetch` uses the local cache when fresh; `.forceFetch` always hits the network), with cached fallback on network failure so a flaky launch still yields a usable verdict. Drop in `.killswitchBlocker(store:state:action:)` and the blocker overlays automatically when blocked. See [Add a Version Killswitch](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaversionkillswitch).
 
 ```swift
-let killswitch = KillswitchPlugin(
+let killswitch = KillswitchPlugin<AppState, AppAction>(
     state: \.killswitch,
     action: AppAction.killswitch,
     extractAction: { if case .killswitch(let a) = $0 { return a }; return nil },
@@ -143,7 +143,7 @@ let killswitch = KillswitchPlugin(
 Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Prompts on every `.request(reason:)` by default (`passPolicy: .everyRequest`, App Store Kids Category compliant) or opt into `.perSession` caching (cleared via `.clearPassedReasons`), enforces `maxRegenerations` per attempt window, and optionally persists attempts/cooldowns across launches via `SecureKeyValueStore` (`KeychainKeyValueStore`). Drop in `.parentalGate(store:state:action:)` for a cross-platform challenge sheet with cooldown countdown, or pass a custom view builder. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
 
 ```swift
-let parentalGate = ParentalGatePlugin(
+let parentalGate = ParentalGatePlugin<AppState, AppAction>(
     state: \.parentalGate,
     action: AppAction.parentalGate,
     extractAction: { if case .parentalGate(let a) = $0 { return a }; return nil }
@@ -159,7 +159,7 @@ let storeKit = StoreKitPaywallService {
     Lifetime("com.example.app.lifetime")
     Trial.days(14, anchor: .appTransaction(fallbackStore: keychain))
 }
-let paywall = PaywallPlugin(
+let paywall = PaywallPlugin<AppState, AppAction>(
     state: \.paywall,
     action: AppAction.paywall,
     extractAction: { if case .paywall(let a) = $0 { return a }; return nil },
@@ -199,7 +199,7 @@ let analytics = AnalyticsPlugin(
 Typed feature flags, A/B variants, and remote-tunable scalar values (`ValueFlag`) from a single JSON config fetched through a provider-agnostic `FeatureFlagsService` (`HTTPFeatureFlagsService`, `StaticFeatureFlagsService`, or custom). Bucketing is a pure hash keyed on a Keychain-backed `deviceID`, local overrides provide `.setLocalOverride(_:to:)` typed actions, `.recordsExposure(of:store:state:action:)` tracks exposures without reflection, and `FlagGovernance.audit` catches malformed, duplicate, or expired flags in CI. See [Add Feature Flags](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddfeatureflags).
 
 ```swift
-let featureFlags = FeatureFlagsPlugin(
+let featureFlags = FeatureFlagsPlugin<AppState, AppAction>(
     state: \.featureFlags,
     action: AppAction.featureFlags,
     extractAction: { if case .featureFlags(let a) = $0 { return a }; return nil },

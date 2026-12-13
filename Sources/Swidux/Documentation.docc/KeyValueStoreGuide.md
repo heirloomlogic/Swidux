@@ -152,7 +152,7 @@ let initialState = AppState(deviceID: deviceID, /* … */)
 Then in the analytics plugin wiring:
 
 ```swift
-AnalyticsPlugin(
+AnalyticsPlugin<AppState, AppAction>(
     state: \.analytics,
     extractAction: { if case .analytics(let a) = $0 { return a }; return nil },
     service: analytics,
@@ -171,15 +171,15 @@ Declare each key once on ``KVKey`` so the value type travels with the name —
 no magic strings at call sites:
 
 ```swift
-extension KVKey where Value == Theme {
+nonisolated extension KVKey where Value == Theme {
     static let theme = KVKey<Theme>("theme")
 }
 
-extension KVKey where Value == SortOrder {
+nonisolated extension KVKey where Value == SortOrder {
     static let sortOrder = KVKey<SortOrder>("sortOrder")
 }
 
-extension KVKey where Value == String {
+nonisolated extension KVKey where Value == String {
     static let lastSeenVersion = KVKey<String>("lastSeenVersion")
 }
 ```
@@ -333,11 +333,11 @@ incompatibly, declare a new versioned key:
 
 ```swift
 // before:
-extension KVKey where Value == Theme {
+nonisolated extension KVKey where Value == Theme {
     static let theme = KVKey<Theme>("theme")
 }
 // after a breaking shape change:
-extension KVKey where Value == Theme {
+nonisolated extension KVKey where Value == Theme {
     static let theme = KVKey<Theme>("theme.v2")
 }
 ```
