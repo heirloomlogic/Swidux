@@ -273,7 +273,7 @@ public actor StoreKitPaywallService: PaywallService {
         // Apple-assigned StoreKit `Transaction.id` values are globally unique
         // and immutable; preserve verified revocations/upgrades and observed
         // subscription clocks across `clearCache()` (matching
-        // `highestObservedClock`) so lagging `Transaction.currentEntitlements`
+        // `highestObservedTrialClock`) so lagging `Transaction.currentEntitlements`
         // cannot resurrect them or reset rollback detection after `.reset`.
         trialExpiryTask?.cancel()
         trialExpiryTask = nil
@@ -961,6 +961,14 @@ public actor StoreKitPaywallService: PaywallService {
         to observed: Date,
         at monotonic: ContinuousClock.Instant
     ) -> Date {
+        if let prev = highestObservedTrialClock, monotonic < prev.lastMonotonic {
+            let advanced = max(prev.lastWallClock, observed)
+            highestObservedTrialClock = ObservedTrialClock(
+                lastWallClock: advanced,
+                lastMonotonic: prev.lastMonotonic
+            )
+            return advanced
+        }
         let floor = currentObservedTrialFloor(at: monotonic)
         let advanced = floor.map { max($0, observed) } ?? observed
         highestObservedTrialClock = ObservedTrialClock(
@@ -1019,7 +1027,7 @@ public actor StoreKitPaywallService: PaywallService {
                     let monotonicFloor = prev.lastWallClock.addingTimeInterval(elapsed)
                     observedSubscriptionClocks[txID] = ObservedSubscriptionClock(
                         lastWallClock: max(monotonicFloor, observed),
-                        lastMonotonic: currentMonotonic,
+                        lastMonotonic: max(prev.lastMonotonic, currentMonotonic),
                         rolledBack: prev.rolledBack || detectedRollback
                     )
                 } else {
@@ -1135,7 +1143,7 @@ public actor StoreKitPaywallService: PaywallService {
                 || wallClock < record.purchaseDate.addingTimeInterval(-rollbackTolerance)
             updated = ObservedSubscriptionClock(
                 lastWallClock: effectiveTime,
-                lastMonotonic: monotonic,
+                lastMonotonic: max(prev.lastMonotonic, monotonic),
                 rolledBack: detectedRollback
             )
         } else {
@@ -1256,21 +1264,25 @@ public actor StoreKitPaywallService: PaywallService {
                 let expiration = record.expirationDate
             {
                 let persistedHighWater: Date?
-                if let cached = persistedTrialHighWater {
-                    persistedHighWater = cached
-                } else if let trialConfig = configuration.trial {
-                    let loaded: Date? =
-                        if case .found(let date) = trialAnchorStore(for: trialConfig).lookup(
-                            .storeKitTrialLastSeenDate
-                        ) {
-                            date
-                        } else {
-                            nil
-                        }
-                    persistedTrialHighWater = .some(loaded)
-                    persistedHighWater = loaded
+                if record.isIntroductoryFreeTrial {
+                    if let cached = persistedTrialHighWater {
+                        persistedHighWater = cached
+                    } else if let trialConfig = configuration.trial {
+                        let loaded: Date? =
+                            if case .found(let date) = trialAnchorStore(for: trialConfig).lookup(
+                                .storeKitTrialLastSeenDate
+                            ) {
+                                date
+                            } else {
+                                nil
+                            }
+                        persistedTrialHighWater = .some(loaded)
+                        persistedHighWater = loaded
+                    } else {
+                        persistedTrialHighWater = .some(nil)
+                        persistedHighWater = nil
+                    }
                 } else {
-                    persistedTrialHighWater = .some(nil)
                     persistedHighWater = nil
                 }
                 let (effectiveTime, rolledBack) = observeSubscriptionClock(
@@ -1387,7 +1399,12 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         if configuration.trial != nil, let observedSubTime = maxObservedSubscriptionTime {
-            let advanced = advanceObservedTrialClock(to: observedSubTime, at: currentMonotonic)
+            let postAwaitMonotonic = monotonicNow()
+            let elapsedSinceFetch = max(0, currentMonotonic.duration(to: postAwaitMonotonic).timeInterval)
+            let advanced = advanceObservedTrialClock(
+                to: observedSubTime.addingTimeInterval(elapsedSinceFetch),
+                at: postAwaitMonotonic
+            )
             persistObservedTrialClockIfNeeded(advanced, throttled: !anySubscriptionRolledBack)
         }
 
@@ -1399,9 +1416,7 @@ public actor StoreKitPaywallService: PaywallService {
             hasPermanentLicense: hasPermanentLicense,
             nativeSubTrial: hasPaidSubscription ? nil : nativeSubTrial,
             expectedEpoch: startEpoch,
-            prefetchedAppTransaction: appTransactionMemo,
-            now: postFetchTime,
-            monotonic: currentMonotonic
+            prefetchedAppTransaction: appTransactionMemo
         )
 
         let snapshot = EntitlementSnapshot(
@@ -1424,9 +1439,7 @@ public actor StoreKitPaywallService: PaywallService {
         hasPermanentLicense: Bool,
         nativeSubTrial: (startedAt: Date, expiresAt: Date)?,
         expectedEpoch: UInt64,
-        prefetchedAppTransaction: StoreKitAppTransactionInfo??,
-        now currentTime: Date,
-        monotonic: ContinuousClock.Instant
+        prefetchedAppTransaction: StoreKitAppTransactionInfo??
     ) async -> TrialStatus {
         // Lifetime / grandfathered owners are permanently unlocked; suppress
         // any trial messaging.
@@ -1454,8 +1467,7 @@ public actor StoreKitPaywallService: PaywallService {
             let startedAt = await resolveTrialStartDate(
                 using: trialConfig,
                 expectedEpoch: expectedEpoch,
-                prefetchedAppTransaction: prefetchedAppTransaction,
-                now: currentTime
+                prefetchedAppTransaction: prefetchedAppTransaction
             ),
             reconcileCacheClearIfNeeded() == expectedEpoch
         else {
@@ -1467,9 +1479,11 @@ public actor StoreKitPaywallService: PaywallService {
         }
         let expiresAt = startedAt.addingTimeInterval(trialConfig.durationInterval)
 
+        let evalNow = now()
+        let evalMonotonic = monotonicNow()
         let anchorStore = trialAnchorStore(for: trialConfig)
 
-        var highWater = currentObservedTrialFloor(at: monotonic)
+        var highWater = currentObservedTrialFloor(at: evalMonotonic)
         let lastSeenLookup = anchorStore.lookup(.storeKitTrialLastSeenDate)
         switch lastSeenLookup {
         case .found(let persistedLastSeen):
@@ -1489,22 +1503,19 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         let rolledBackBeforeStart =
-            currentTime < startedAt.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+            evalNow < startedAt.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
         let rolledBackBeforeHighWater =
             highWater.map {
-                currentTime < $0.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+                evalNow < $0.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
             } ?? false
         if rolledBackBeforeStart || rolledBackBeforeHighWater {
             if let highWater {
-                highestObservedTrialClock = ObservedTrialClock(
-                    lastWallClock: highWater,
-                    lastMonotonic: monotonic
-                )
+                let recorded = advanceObservedTrialClock(to: highWater, at: evalMonotonic)
                 switch lastSeenLookup {
                 case .missing:
-                    _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
-                case .found(let persistedLastSeen) where highWater > persistedLastSeen:
-                    _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
+                    _ = anchorStore.setValue(recorded, for: .storeKitTrialLastSeenDate)
+                case .found(let persistedLastSeen) where recorded > persistedLastSeen:
+                    _ = anchorStore.setValue(recorded, for: .storeKitTrialLastSeenDate)
                 case .found, .unreadable, .undecodable:
                     break
                 }
@@ -1516,10 +1527,9 @@ public actor StoreKitPaywallService: PaywallService {
             return .none
         }
 
-        let effectiveTime = highWater.map { max($0, currentTime) } ?? currentTime
-        highestObservedTrialClock = ObservedTrialClock(
-            lastWallClock: effectiveTime,
-            lastMonotonic: monotonic
+        let effectiveTime = advanceObservedTrialClock(
+            to: highWater.map { max($0, evalNow) } ?? evalNow,
+            at: evalMonotonic
         )
         switch lastSeenLookup {
         case .found(let persistedLastSeen):
@@ -1553,8 +1563,7 @@ public actor StoreKitPaywallService: PaywallService {
     private func resolveTrialStartDate(
         using trial: Trial,
         expectedEpoch: UInt64,
-        prefetchedAppTransaction: StoreKitAppTransactionInfo??,
-        now currentTime: Date
+        prefetchedAppTransaction: StoreKitAppTransactionInfo??
     ) async -> Date? {
         switch trial.anchor.storage {
         case .appTransaction(let fallbackStore):
@@ -1620,6 +1629,7 @@ public actor StoreKitPaywallService: PaywallService {
             // non-production (TestFlight / App Review / Xcode); record
             // first-seen launch timestamp in the fallback store. Fail closed
             // if the store rejects the write (e.g. locked keychain).
+            let currentTime = now()
             guard fallbackStore.setValue(currentTime, for: .storeKitTrialStartDate) else {
                 logger.warning(
                     "Unable to persist fallback trial start date; trial inactive until store is writable."
@@ -1645,6 +1655,7 @@ public actor StoreKitPaywallService: PaywallService {
                 )
                 return nil
             }
+            let currentTime = now()
             guard store.setValue(currentTime, for: .storeKitTrialStartDate) else {
                 logger.warning(
                     "Unable to persist trial start date in SecureKeyValueStore; trial inactive until store is writable."

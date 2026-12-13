@@ -1391,7 +1391,8 @@ extension Store: EffectCancellationRegistrar {
     func syncDispatch() {}
 
     func register(_ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>) {
-        guard let handle = effectTasks[taskID],
+        guard !Task.isCancelled,
+            let handle = effectTasks[taskID],
             !handle.task.isCancelled,
             sparing.allSatisfy({ handle.scopes[$0]?.cancellation.isCancelled == false })
         else {
@@ -1412,6 +1413,18 @@ extension Store: EffectCancellationRegistrar {
 
     func cancelCancellable(id: AnyHashableSendable) {
         dispatchReports(cancelScopes(reporting: true) { scope, _ in scope.id == id })
+    }
+
+    func cancelCancellable(id: AnyHashableSendable, in taskID: UUID, enclosing: Set<UUID>) -> Bool {
+        guard !Task.isCancelled,
+            let handle = effectTasks[taskID],
+            !handle.task.isCancelled,
+            enclosing.allSatisfy({ handle.scopes[$0]?.cancellation.isCancelled == false })
+        else {
+            return false
+        }
+        cancelCancellable(id: id)
+        return true
     }
 
     /// Cancels every registered scope matching `predicate`, and every scope

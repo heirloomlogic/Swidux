@@ -970,6 +970,260 @@ extension EffectCancellationRaceTests {
             }
         }
     }
+
+    @Test("dynamic Effect.cancel(id:) from cancelled task or cancelled enclosing scope throws without cancelling")
+    func dynamicCancelFromCancelledContextThrowsWithoutCancelling() async throws {
+        let log = SendableBox<[String]>([])
+        let otherStarted = AsyncStream<Void>.makeStream()
+        let otherRelease = AsyncStream<Void>.makeStream()
+        let outerStarted = AsyncStream<Void>.makeStream()
+        let outerRelease = AsyncStream<Void>.makeStream()
+        let outerContext = SendableBox<EffectContext?>(nil)
+        defer {
+            otherStarted.continuation.finish()
+            otherRelease.continuation.finish()
+            outerStarted.continuation.finish()
+            outerRelease.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
+            switch action {
+            case .noOp:
+                return Effect.cancellable(
+                    id: "liveOther",
+                    onCancel: .effectAction("liveOther cancelled")
+                ) { send in
+                    otherStarted.continuation.yield()
+                    for await _ in otherRelease.stream { break }
+                    if !Task.isCancelled {
+                        await send(.effectAction("liveOther finished"))
+                    }
+                }
+            case .effectAction("host"):
+                return Effect { _ in
+                    let cancelledGate = AsyncStream<Void>.makeStream()
+                    defer { cancelledGate.continuation.finish() }
+                    await withTaskGroup(of: Void.self) { group in
+                        group.addTask {
+                            for await _ in cancelledGate.stream { break }
+                            let cancelEffect = Effect<TestAction>.cancel(id: "liveOther")
+                            do {
+                                try await cancelEffect { _ in }
+                            } catch is CancellationError {
+                                log.value.append("task-cancelled threw")
+                            } catch {
+                                log.value.append("unexpected error")
+                            }
+                        }
+                        group.cancelAll()
+                        cancelledGate.continuation.yield()
+                    }
+                }
+            case .effectAction("startOuter"):
+                return Effect.merge(
+                    Effect.cancellable(
+                        id: "outer",
+                        onCancel: .effectAction("outer cancelled")
+                    ) { _ in
+                        outerContext.value = EffectContext.current
+                        outerStarted.continuation.yield()
+                        for await _ in outerRelease.stream { break }
+                    },
+                    Effect { _ in
+                        for await _ in outerRelease.stream { break }
+                    }
+                )
+            case .effectAction(let entry):
+                log.value.append(entry)
+                return nil
+            default:
+                return nil
+            }
+        }
+        defer { store.cancelEffects() }
+
+        store.send(.noOp)
+        try await awaitSignal(otherStarted.stream)
+
+        // Cancelled task executing dynamic Effect.cancel(id:).
+        store.send(.effectAction("host"))
+        // Start outer scope inside a live host task, cancel outer, then test dynamic cancel under it.
+        store.send(.effectAction("startOuter"))
+        try await awaitSignal(outerStarted.stream)
+        store.cancel(id: "outer")
+        let capturedOuter = try #require(outerContext.value)
+
+        let uncancelledProbe = Task {
+            let cancelEffect = Effect<TestAction>.cancel(id: "liveOther")
+            try await EffectContext.$current.withValue(capturedOuter) {
+                try await cancelEffect { _ in }
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await uncancelledProbe.value
+        }
+
+        #expect(!log.value.contains("liveOther cancelled"))
+        otherRelease.continuation.yield()
+        outerRelease.continuation.yield()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
+        #expect(log.value.contains("task-cancelled threw"))
+        #expect(log.value.contains("liveOther finished"))
+        #expect(!log.value.contains("liveOther cancelled"))
+    }
+
+    @Test("cancelled child task dynamic cancelInFlight scope does not kill live sibling scope")
+    func cancelledChildCancelInFlightDoesNotKillLiveScope() async throws {
+        let log = SendableBox<[String]>([])
+        let searchStarted = AsyncStream<Void>.makeStream()
+        let searchRelease = AsyncStream<Void>.makeStream()
+        let hostReady = AsyncStream<Void>.makeStream()
+        let hostRelease = AsyncStream<Void>.makeStream()
+        let hostContext = SendableBox<EffectContext?>(nil)
+        let ranCancelledChild = SendableBox(false)
+        defer {
+            searchStarted.continuation.finish()
+            searchRelease.continuation.finish()
+            hostReady.continuation.finish()
+            hostRelease.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
+            switch action {
+            case .noOp:
+                return Effect.cancellable(
+                    id: "search",
+                    onCancel: .effectAction("search cancelled")
+                ) { send in
+                    searchStarted.continuation.yield()
+                    for await _ in searchRelease.stream { break }
+                    if !Task.isCancelled {
+                        await send(.effectAction("search finished"))
+                    }
+                }
+            case .effectAction("host"):
+                return Effect { _ in
+                    hostContext.value = EffectContext.current
+                    hostReady.continuation.yield()
+                    let cancelledGate = AsyncStream<Void>.makeStream()
+                    defer { cancelledGate.continuation.finish() }
+                    await withTaskGroup(of: Void.self) { group in
+                        group.addTask {
+                            for await _ in cancelledGate.stream { break }
+                            let childEffect = Effect<TestAction>.cancellable(
+                                id: "search",
+                                cancelInFlight: true
+                            ) { _ in
+                                ranCancelledChild.value = true
+                            }
+                            do {
+                                try await childEffect { _ in }
+                            } catch is CancellationError {
+                                log.value.append("child threw")
+                            } catch {
+                                log.value.append("unexpected child error")
+                            }
+                        }
+                        group.cancelAll()
+                        cancelledGate.continuation.yield()
+                    }
+                    for await _ in hostRelease.stream { break }
+                }
+            case .effectAction(let entry):
+                log.value.append(entry)
+                return nil
+            default:
+                return nil
+            }
+        }
+        defer { store.cancelEffects() }
+
+        store.send(.noOp)
+        try await awaitSignal(searchStarted.stream)
+
+        store.send(.effectAction("host"))
+        try await awaitSignal(hostReady.stream)
+        let capturedHost = try #require(hostContext.value)
+
+        // Simulate cancelled child task arriving on @MainActor at Store.register(...) directly.
+        let childCancellation = ScopeCancellation()
+        let childScope = ActiveScope(
+            id: AnyHashableSendable("search"),
+            cancellation: childCancellation,
+            onCancel: { log.value.append("child cancelled") }
+        )
+        let cancelledRegisterTask = Task { @MainActor in
+            store.register(
+                childScope,
+                token: UUID(),
+                in: capturedHost.taskID,
+                cancelInFlight: true,
+                sparing: capturedHost.enclosingScopes
+            )
+        }
+        cancelledRegisterTask.cancel()
+        await cancelledRegisterTask.value
+        #expect(childCancellation.isCancelled)
+
+        searchRelease.continuation.yield()
+        hostRelease.continuation.yield()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
+        #expect(!ranCancelledChild.value)
+        #expect(log.value.contains("child threw"))
+        #expect(log.value.contains("search finished"))
+        #expect(!log.value.contains("search cancelled"))
+    }
+
+    @Test("runChildTask under cancelled host task never opens gate before cancelling child")
+    func runChildTaskCancelledHostNeverRunsBody() async throws {
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let hostContext = SendableBox<EffectContext?>(nil)
+        let ranBody = SendableBox(false)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
+            Effect { _ in
+                hostContext.value = EffectContext.current
+                started.continuation.yield()
+                for await _ in release.stream { break }
+            }
+        }
+        defer { store.cancelEffects() }
+
+        store.send(.noOp)
+        try await awaitSignal(started.stream)
+        let capturedHost = try #require(hostContext.value)
+
+        let childCancellation = ScopeCancellation()
+        let scope = ActiveScope(
+            id: AnyHashableSendable("child"),
+            cancellation: childCancellation,
+            onCancel: nil
+        )
+        let eff = Effect<TestAction>.cancellable(id: "child") { _ in }
+        let task = Task {
+            try await eff.runChildTask(
+                scope: scope,
+                token: UUID(),
+                context: capturedHost,
+                send: { _ in }
+            ) { _ in
+                ranBody.value = true
+            }
+        }
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            try await task.value
+        }
+        release.continuation.yield()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
+        #expect(!ranBody.value)
+    }
 }
 
 @MainActor
@@ -988,7 +1242,9 @@ private final class ImmediateCancellingRegistrar: EffectCancellationRegistrar {
         unregisteredTokens.append(scope)
     }
 
-    func cancelCancellable(id: AnyHashableSendable) {}
+    func cancelCancellable(id: AnyHashableSendable, in taskID: UUID, enclosing: Set<UUID>) -> Bool {
+        true
+    }
 }
 
 @MainActor

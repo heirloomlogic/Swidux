@@ -107,7 +107,10 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                 cancelInFlight: true,
                 onCancel: .customerInfoStreamEnded(streamID: streamID)
             ) { send in
-                if !Task.isCancelled {
+                let shouldSubscribe = await MainActor.run {
+                    !Task.isCancelled && requests.isCurrentStream(streamID)
+                }
+                if shouldSubscribe {
                     for await snapshot in service.customerInfoStream() {
                         if Task.isCancelled { break }
                         await MainActor.run {

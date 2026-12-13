@@ -4773,6 +4773,135 @@ struct StoreKitPaywallServiceTests {
         }
         #expect(await service.observedSubscriptionClocksCount <= 256)
     }
+
+    @Test("hybrid paid subscription succeeds even when prior forward clock spike is persisted in Keychain")
+    func hybridPaidSubscriptionSucceedsAfterPriorClockSpikeInKeychain() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        _ = kvStore.setValue(start.addingTimeInterval(35 * 86_400), for: .storeKitTrialLastSeenDate)
+        let clock = Mutex(start)
+        let paidRecord = StoreKitTransactionRecord(
+            id: 960,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "group.pro",
+            purchaseDate: start,
+            expirationDate: start.addingTimeInterval(30 * 86_400),
+            isIntroductoryFreeTrial: false
+        )
+        let product = StoreKitProductMetadata(
+            id: "com.example.monthly",
+            displayName: "Monthly",
+            description: "Monthly Pro",
+            displayPrice: "$4.99",
+            price: Decimal(string: "4.99")!,
+            subscriptionPeriod: .init(unit: .month, value: 1)
+        )
+        let backend = FakeStoreKitBackend(
+            entitlements: [paidRecord],
+            products: [product]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                trial: .days(14, anchor: .keyValueStore(kvStore))
+            ),
+            backend: backend,
+            now: { clock.withLock { $0 } }
+        )
+
+        let info = try await service.customerInfo()
+        #expect(info.isPro == true)
+        #expect(info.isPaid == true)
+        #expect(info.trial == .none)
+
+        #if !os(visionOS)
+        let purchasedRecord = StoreKitTransactionRecord(
+            id: 961,
+            productID: "com.example.monthly",
+            subscriptionGroupID: "group.pro",
+            purchaseDate: start,
+            expirationDate: start.addingTimeInterval(30 * 86_400),
+            isIntroductoryFreeTrial: false
+        )
+        await backend.setEntitlements([])
+        await backend.setNextPurchaseOutcome(.success(purchasedRecord))
+        let result = try await service.purchase("com.example.monthly")
+        guard case .purchased(let purchasedSnapshot) = result else {
+            Issue.record("Expected purchased snapshot, got \(result)")
+            return
+        }
+        #expect(purchasedSnapshot.isPro == true)
+        #expect(purchasedSnapshot.isPaid == true)
+        #expect(purchasedSnapshot.trial == .none)
+        #endif
+    }
+
+    @Test(
+        "slow appTransaction await never rewinds highestObservedTrialClock.lastMonotonic or falsely expires active trial"
+    )
+    func slowAppTransactionAwaitDoesNotRewindMonotonicOrFalseExpireTrial() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(14 * 86_400)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let clock = Mutex(start)
+        let monoBase = ContinuousClock.now
+        let mono = Mutex(monoBase)
+        let appTxGate = SleepGate()
+        let callCount = Mutex(0)
+        defer { Task { await appTxGate.release() } }
+
+        let backend = FakeStoreKitBackend(
+            appTransaction: StoreKitAppTransactionInfo(
+                originalPurchaseDate: start,
+                originalAppVersion: "10.0",
+                environment: .production,
+                originalPlatform: .iOS
+            ),
+            onAppTransaction: {
+                let isFirst = callCount.withLock { c -> Bool in
+                    c += 1
+                    return c == 1
+                }
+                if isFirst {
+                    try? await appTxGate.wait()
+                }
+            }
+        )
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .appTransaction(fallbackStore: kvStore))
+            ),
+            backend: backend,
+            now: { clock.withLock { $0 } },
+            monotonicNow: { mono.withLock { $0 } }
+        )
+
+        let evalATask = Task { try await service.customerInfo() }
+        defer { evalATask.cancel() }
+        try await appTxGate.waitUntilSleeping(timeout: .seconds(10))
+
+        // While Evaluation A is suspended, both wall and monotonic clocks advance +120s and Evaluation B runs.
+        clock.withLock { $0 = start.addingTimeInterval(120) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(120)) }
+        let evalB = try await service.customerInfo()
+        #expect(evalB.trial == .active(startedAt: start, expiresAt: expiresAt))
+
+        // Resuming Evaluation A must use fresh now/monotonic and must not rewind lastMonotonic or falsely expire.
+        await appTxGate.release()
+        let evalA = try await evalATask.value
+        #expect(evalA.trial == .active(startedAt: start, expiresAt: expiresAt))
+
+        // Advancing 1s further must advance to T+121s rather than double-counting 120s into T+241s.
+        clock.withLock { $0 = start.addingTimeInterval(121) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(121)) }
+        let evalC = try await service.customerInfo()
+        #expect(evalC.trial == .active(startedAt: start, expiresAt: expiresAt))
+        let persistedLastSeen = try #require(kvStore.value(.storeKitTrialLastSeenDate))
+        #expect(persistedLastSeen <= start.addingTimeInterval(121))
+    }
 }
 
 @Swidux

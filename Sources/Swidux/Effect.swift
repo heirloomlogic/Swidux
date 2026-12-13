@@ -330,10 +330,18 @@ public struct Effect<Action: Sendable>: Sendable {
             }
             switch cancellation {
             case .cancel(let id):
+                try Task.checkCancellation()
                 guard let registrar = context.registrar else {
                     throw CancellationError()
                 }
-                await registrar.cancelCancellable(id: id)
+                let cancelled = await registrar.cancelCancellable(
+                    id: id,
+                    in: context.taskID,
+                    enclosing: context.enclosingScopes
+                )
+                guard cancelled else {
+                    throw CancellationError()
+                }
             case .scope(let id, let cancelInFlight):
                 let token: UUID
                 let scope: ActiveScope
@@ -397,6 +405,9 @@ public struct Effect<Action: Sendable>: Sendable {
         cancelInFlight: Bool,
         in context: EffectContext
     ) async throws {
+        if !isPreRegistered {
+            try Task.checkCancellation()
+        }
         guard let registrar = context.registrar else {
             throw CancellationError()
         }
@@ -457,11 +468,12 @@ public struct Effect<Action: Sendable>: Sendable {
             }
         }
         scope.cancellation.attach(child)
-        gate.open()
         try await withTaskCancellationHandler {
+            gate.open()
             try await child.value
         } onCancel: {
             child.cancel()
+            gate.open()
         }
     }
 

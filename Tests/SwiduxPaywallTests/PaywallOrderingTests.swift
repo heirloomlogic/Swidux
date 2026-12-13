@@ -739,6 +739,39 @@ struct PaywallOrderingTests {
         try await pollUntil { !plugin.isObservingCustomerInfo }
     }
 
+    @Test("rapid observeCustomerInfo followed by cancelEffects or reset never calls customerInfoStream")
+    @MainActor
+    func rapidObserveAndCancelEffectsNeverCreatesSpuriousStream() async throws {
+        let service = MultiStreamPaywallService()
+        defer { Task { await service.releaseAll() } }
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: service,
+            openURL: { _ in }
+        )
+        let store = Store(
+            initialState: StreamLifecycleRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+        defer { store.cancelEffects() }
+
+        for iteration in 0..<25 {
+            store.send(.paywall(.observeCustomerInfo))
+            if iteration.isMultiple(of: 2) {
+                store.cancelEffects()
+            } else {
+                store.send(.paywall(.reset))
+            }
+            #expect(!plugin.isObservingCustomerInfo)
+        }
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
+        #expect(service.streamCallCount == 0)
+        #expect(!plugin.isObservingCustomerInfo)
+    }
+
     @Test("cancelEffects clears in-flight refresh loading and preserves hasResolved across subsequent cacheSeed")
     @MainActor
     func cancelEffectsClearsRefreshLoadingAndPreservesHasResolved() async throws {
@@ -1420,6 +1453,8 @@ private enum StreamLifecycleAction: Sendable {
 }
 
 private actor MultiStreamPaywallService: PaywallService {
+    private let streamCalls = Mutex(0)
+    nonisolated var streamCallCount: Int { streamCalls.withLock { $0 } }
     private let createdContinuations = Mutex<[AsyncStream<EntitlementSnapshot>.Continuation]>([])
     private var isReleased = false
     private var issuedContinuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
@@ -1435,6 +1470,7 @@ private actor MultiStreamPaywallService: PaywallService {
     func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
 
     nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        streamCalls.withLock { $0 += 1 }
         let (stream, continuation) = AsyncStream<EntitlementSnapshot>.makeStream()
         Task { await self.recordStream(continuation) }
         return stream
