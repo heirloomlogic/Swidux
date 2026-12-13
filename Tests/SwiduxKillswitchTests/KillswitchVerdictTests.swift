@@ -108,6 +108,28 @@ struct KillswitchVerdictTests {
             title: nil, message: nil, updateURL: URL(string: urlString)
         )
         #expect((verdict.openableUpdateURL != nil) == openable)
+        if !openable {
+            #expect(verdict.defaultPlatformOpenableUpdateURL == nil)
+        }
+    }
+
+    @Test(
+        "openableUpdateURL rejects embedded userinfo including invalid-UTF-8 percent escapes",
+        arguments: [
+            "https://apple.com%FF@evil.com/update",
+            "itms-apps://apps.apple.com%FF@evil.com/id1",
+            "macappstore://apps.apple.com%FF@evil.com/id1",
+            "https://%FF@evil.com/update",
+            "https://user:pass%FF@evil.com/update",
+            "https://:pass%FF@evil.com/update",
+            "https://@evil.com/update",
+        ]
+    )
+    func openableUpdateURLRejectsPercentEncodedUserinfo(urlString: String) throws {
+        let url = try #require(URL(string: urlString))
+        let verdict = KillswitchVerdict.blocked(title: nil, message: nil, updateURL: url)
+        #expect(verdict.openableUpdateURL == nil)
+        #expect(verdict.defaultPlatformOpenableUpdateURL == nil)
     }
 
     @Test("uses config title and message when blocked")

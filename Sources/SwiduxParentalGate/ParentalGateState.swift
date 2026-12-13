@@ -52,6 +52,11 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// Marks that `.hydrated(from:now:systemUptime:)` hit `.unreadable` (e.g. a
     /// locked keychain before first unlock) and should retry before staging writes.
     var needsHydrationRetry: Bool = false
+    /// Marks that `.hydrated(from:now:systemUptime:)` modified the persisted
+    /// lockout (for example re-anchoring monotonic uptime after a reboot or
+    /// clearing a cooldown that expired between launches) and should sync back
+    /// to the `SecureKeyValueStore`.
+    var needsLockoutSync: Bool = false
     /// Monotonic timestamp and duration recorded alongside an active cooldown so
     /// subsequent saves preserve same-boot anti-tamper metadata across relaunches.
     var cooldownStartedAtUptime: TimeInterval? = nil
@@ -157,6 +162,12 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             state.retainedChallenge = cooldownExpiredBetweenLaunches ? nil : lockout.activeChallenge
             state.cooldownStartedAtUptime = reconciled?.startedAtUptime
             state.cooldownDuration = reconciled?.duration
+            let hydratedLockout = ParentalGateLockout(
+                state,
+                cooldownStartedAtUptime: state.cooldownStartedAtUptime,
+                cooldownDuration: state.cooldownDuration
+            )
+            state.needsLockoutSync = hydratedLockout != lockout
             return state
         }
     }

@@ -118,6 +118,10 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// Seeds initial ``ParentalGateState/canRegenerate`` configuration into the slice.
     public func prepare(state: inout RootState) {
         syncConfiguration(into: &state)
+        let slice = state[keyPath: stateKeyPath]
+        if let persister, !slice.needsHydrationRetry, slice.needsLockoutSync {
+            persister.stage(makeLockout(for: slice))
+        }
     }
 
     /// Routes parental-gate actions and returns effects for async work.
@@ -126,6 +130,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         guard let local = extractAction(action) else { return nil }
         var slice = state[keyPath: stateKeyPath]
         let rehydration = retryHydrationIfNeeded(state: &slice)
+        let hadPendingLockoutSync = slice.needsLockoutSync
         let before = makeLockout(for: slice)
         var armedExpiry = false
         var lifted = reduceLocal(state: &slice, action: local, armedExpiry: &armedExpiry)
@@ -136,9 +141,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         {
             lifted = .merge(lifted, expiry(at: deadline).map(toRootAction))
         }
-        state[keyPath: stateKeyPath] = slice
         let after = makeLockout(for: slice)
-        guard let persister, !slice.needsHydrationRetry else { return lifted }
         let shouldPersist =
             switch rehydration {
             case .stillUnreadable:
@@ -148,8 +151,13 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             case .found(let stored, _):
                 after != stored
             case .none:
-                after != before
+                after != before || hadPendingLockoutSync
             }
+        if persister != nil, !slice.needsHydrationRetry, shouldPersist {
+            slice.needsLockoutSync = false
+        }
+        state[keyPath: stateKeyPath] = slice
+        guard let persister, !slice.needsHydrationRetry else { return lifted }
         guard shouldPersist || persister.needsRetry else { return lifted }
         if shouldPersist {
             persister.stage(after)
