@@ -703,7 +703,7 @@ struct StoreUndoManagerTests {
                 let undoManager = UndoManager()
                 undoManager.groupsByEvent = false
                 let semaphore = DispatchSemaphore(value: 0)
-                do {
+                let boxed: UncheckedStoreBox<TestState, TestAction> = {
                     let a = TestEntity(name: "a")
                     var initial = TestState()
                     initial.items = [a]
@@ -716,11 +716,11 @@ struct StoreUndoManagerTests {
                     undoManager.beginUndoGrouping()
                     store.send(.rename(a.id, "b"))
                     undoManager.endUndoGrouping()
-                    let boxed = UncheckedStoreBox(store: store)
-                    DispatchQueue.global().async {
-                        boxed.release()
-                        semaphore.signal()
-                    }
+                    return UncheckedStoreBox(store: store)
+                }()
+                DispatchQueue.global().async {
+                    boxed.release()
+                    semaphore.signal()
                 }
                 semaphore.wait()
                 precondition(undoManager.canUndo, "premise: the step outlived its store")
