@@ -818,7 +818,8 @@ struct PaywallOrderingTests {
 
         // Old suspended read finishing later must not mutate the reset state.
         await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
-        try await Task.sleep(for: .milliseconds(30))
+        let idle = try await appStore.waitForEffects(timeout: .seconds(2))
+        #expect(idle)
         #expect(appStore.paywall.isPro == false)
         #expect(appStore.paywall.isLoading == false)
     }

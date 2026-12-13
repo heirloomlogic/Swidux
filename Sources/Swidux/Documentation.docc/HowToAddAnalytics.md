@@ -261,7 +261,7 @@ The gate above stops events Swidux dispatches. It does not tell your vendor's SD
 If your provider has a consent API, wire it through `onConsentChange` when you build the plugin:
 
 ```swift
-AnalyticsPlugin(
+AnalyticsPlugin<AppState, AppAction>(
     state: \.analytics,
     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
     service: mixpanel,
@@ -362,7 +362,7 @@ import Testing
 
 ```swift
 let service = RecordingAnalyticsService()
-let plugin = AnalyticsPlugin(
+let plugin = AnalyticsPlugin<AppState, AppAction>(
     state: \.analytics,
     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
     service: service,

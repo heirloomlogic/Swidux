@@ -179,7 +179,7 @@ nonisolated enum AppAction: Sendable, Equatable {
 ### Pass the plugin to `Store`
 
 ```swift
-let announcementPlugin = AnnouncementPlugin(
+let announcementPlugin = AnnouncementPlugin<AppState, AppAction>(
     state: \.announcements,
     action: AppAction.announcements,
     extractAction: {

@@ -495,12 +495,13 @@ struct SimulatedPaywallServiceIntegrationTests {
 private struct SimulatedPaywallTimeoutError: Error {}
 
 private actor TestSleepGate {
-    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var sleepers: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var released = false
 
     func wait() async throws {
         if released { return }
+        let sleeperID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
@@ -511,19 +512,19 @@ private actor TestSleepGate {
                     continuation.resume()
                     return
                 }
-                sleeper = continuation
+                sleepers[sleeperID] = continuation
                 for waiter in waiters.values {
                     waiter.resume()
                 }
                 waiters.removeAll()
             }
         } onCancel: {
-            Task { await self.cancelSleeper() }
+            Task { await self.cancelSleeper(id: sleeperID) }
         }
     }
 
     func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
-        if sleeper != nil || released { return }
+        if !sleepers.isEmpty || released { return }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -540,8 +541,10 @@ private actor TestSleepGate {
 
     func release() {
         released = true
-        sleeper?.resume()
-        sleeper = nil
+        for sleeper in sleepers.values {
+            sleeper.resume()
+        }
+        sleepers.removeAll()
         for waiter in waiters.values {
             waiter.resume()
         }
@@ -549,14 +552,14 @@ private actor TestSleepGate {
     }
 
     private func waitForSleeper(id waiterID: UUID) async throws {
-        if sleeper != nil || released { return }
+        if !sleepers.isEmpty || released { return }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if sleeper != nil || released {
+                if !sleepers.isEmpty || released {
                     continuation.resume()
                     return
                 }
@@ -567,9 +570,8 @@ private actor TestSleepGate {
         }
     }
 
-    private func cancelSleeper() {
-        sleeper?.resume(throwing: CancellationError())
-        sleeper = nil
+    private func cancelSleeper(id sleeperID: UUID) {
+        sleepers.removeValue(forKey: sleeperID)?.resume(throwing: CancellationError())
     }
 
     private func cancelWaiter(id waiterID: UUID) {
@@ -580,7 +582,8 @@ private actor TestSleepGate {
 private actor TestSnapshotStream {
     private var buffered: [EntitlementSnapshot] = []
     private var finished = false
-    private var waiter: (id: UUID, continuation: CheckedContinuation<EntitlementSnapshot?, any Error>)?
+    private var waiters: [UUID: CheckedContinuation<EntitlementSnapshot?, any Error>] = [:]
+    private var waiterOrder: [UUID] = []
     private var consumer: Task<Void, Never>?
 
     func start(_ stream: AsyncStream<EntitlementSnapshot>) {
@@ -642,7 +645,8 @@ private actor TestSnapshotStream {
                     continuation.resume(returning: nil)
                     return
                 }
-                waiter = (waiterID, continuation)
+                waiters[waiterID] = continuation
+                waiterOrder.append(waiterID)
             }
         } onCancel: {
             Task { await self.cancelWaiter(id: waiterID) }
@@ -650,26 +654,28 @@ private actor TestSnapshotStream {
     }
 
     private func push(_ snapshot: EntitlementSnapshot) {
-        if let current = waiter {
-            waiter = nil
-            current.continuation.resume(returning: snapshot)
-        } else {
-            buffered.append(snapshot)
+        while !waiterOrder.isEmpty {
+            let id = waiterOrder.removeFirst()
+            if let continuation = waiters.removeValue(forKey: id) {
+                continuation.resume(returning: snapshot)
+                return
+            }
         }
+        buffered.append(snapshot)
     }
 
     private func markFinished() {
         finished = true
-        if let current = waiter {
-            waiter = nil
-            current.continuation.resume(returning: nil)
+        for continuation in waiters.values {
+            continuation.resume(returning: nil)
         }
+        waiters.removeAll()
+        waiterOrder.removeAll()
     }
 
     private func cancelWaiter(id waiterID: UUID) {
-        guard let current = waiter, current.id == waiterID else { return }
-        waiter = nil
-        current.continuation.resume(throwing: CancellationError())
+        waiterOrder.removeAll { $0 == waiterID }
+        waiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 }
 

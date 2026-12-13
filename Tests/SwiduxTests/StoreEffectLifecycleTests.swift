@@ -199,27 +199,57 @@ struct StoreEffectLifecycleTests {
     @Test("cancelEffects keeps waitForEffects and TestStore.finish suspended until async catch cleanup finishes")
     @MainActor
     func cancelEffectsWaitsForCatchCleanup() async throws {
+        struct SignalTimeoutError: Error {}
+
+        func awaitSignal(_ stream: AsyncStream<Void>, timeout: Duration = .seconds(5)) async throws {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    var iterator = stream.makeAsyncIterator()
+                    guard await iterator.next() != nil else {
+                        throw SignalTimeoutError()
+                    }
+                }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    throw SignalTimeoutError()
+                }
+                defer { group.cancelAll() }
+                _ = try await group.next()
+            }
+        }
+
         actor CleanupGate {
             private var released = false
-            private var waiter: CheckedContinuation<Void, Never>?
+            private var waiters: [CheckedContinuation<Void, Never>] = []
 
             func waitForCleanupRelease() async {
-                guard !released else { return }
+                if released { return }
                 await withCheckedContinuation { continuation in
-                    waiter = continuation
+                    if released {
+                        continuation.resume()
+                        return
+                    }
+                    waiters.append(continuation)
                 }
             }
 
             func release() {
                 released = true
-                waiter?.resume()
-                waiter = nil
+                for waiter in waiters {
+                    waiter.resume()
+                }
+                waiters.removeAll()
             }
         }
 
         let started = AsyncStream<Void>.makeStream()
         let enteredCatch = AsyncStream<Void>.makeStream()
         let gate1 = CleanupGate()
+        defer {
+            started.continuation.finish()
+            enteredCatch.continuation.finish()
+            Task { await gate1.release() }
+        }
         let cleaned = TestEntity(name: "async-cleaned")
 
         let reducer: @Sendable (inout TestState, TestAction) -> Effect<TestAction>? = { state, action in
@@ -245,14 +275,16 @@ struct StoreEffectLifecycleTests {
 
         // 1. Direct Store.waitForEffects
         let store = Store<TestState, TestAction>(initialState: TestState(), reducer: reducer)
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         store.cancelEffects()
-        for await _ in enteredCatch.stream { break }
+        try await awaitSignal(enteredCatch.stream)
 
         let waiter = Task { @MainActor in
             try await store.waitForEffects(timeout: .seconds(5))
         }
+        defer { waiter.cancel() }
         #expect(await (try? store.waitForEffects(timeout: .milliseconds(25))) == false)
         await gate1.release()
         #expect(try await waiter.value == true)
@@ -262,6 +294,11 @@ struct StoreEffectLifecycleTests {
         let started2 = AsyncStream<Void>.makeStream()
         let enteredCatch2 = AsyncStream<Void>.makeStream()
         let gate2 = CleanupGate()
+        defer {
+            started2.continuation.finish()
+            enteredCatch2.continuation.finish()
+            Task { await gate2.release() }
+        }
         let testStore = TestStore<TestState, TestAction>(
             initialState: TestState(),
             reducer: { state, action in
@@ -285,10 +322,11 @@ struct StoreEffectLifecycleTests {
                 }
             }
         )
+        defer { testStore.cancelEffects() }
         try testStore.send(.noOp)
-        for await _ in started2.stream { break }
+        try await awaitSignal(started2.stream)
         testStore.cancelEffects()
-        for await _ in enteredCatch2.stream { break }
+        try await awaitSignal(enteredCatch2.stream)
         await #expect(throws: TestStoreError.self) {
             try await testStore.finish(timeout: .milliseconds(25))
         }
