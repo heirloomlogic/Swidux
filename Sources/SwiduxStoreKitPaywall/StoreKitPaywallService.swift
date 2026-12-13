@@ -1243,6 +1243,7 @@ public actor StoreKitPaywallService: PaywallService {
         var maxObservedSubscriptionTime: Date?
         var persistedTrialHighWater: Date??
         var anySubscriptionRolledBack = false
+        var crossedNativeTrialExpiry = false
         var nativeSubTrial: (startedAt: Date, expiresAt: Date)?
         var activeNativeTrialIDs: Set<UInt64> = []
 
@@ -1297,6 +1298,11 @@ public actor StoreKitPaywallService: PaywallService {
                 maxObservedSubscriptionTime =
                     maxObservedSubscriptionTime.map { max($0, effectiveTime) } ?? effectiveTime
                 if expiration <= effectiveTime {
+                    if record.isIntroductoryFreeTrial,
+                        persistedHighWater.map({ $0 < expiration }) ?? true
+                    {
+                        crossedNativeTrialExpiry = true
+                    }
                     if isLiveRecord, let groupID = record.subscriptionGroupID {
                         expiredGroupEffectiveTimes[groupID] =
                             expiredGroupEffectiveTimes[groupID].map { max($0, effectiveTime) }
@@ -1405,7 +1411,10 @@ public actor StoreKitPaywallService: PaywallService {
                 to: observedSubTime.addingTimeInterval(elapsedSinceFetch),
                 at: postAwaitMonotonic
             )
-            persistObservedTrialClockIfNeeded(advanced, throttled: !anySubscriptionRolledBack)
+            persistObservedTrialClockIfNeeded(
+                advanced,
+                throttled: !(anySubscriptionRolledBack || crossedNativeTrialExpiry)
+            )
         }
 
         let protectedIDs = seenIDs.union(activeNativeTrialTransactionIDs).union(activeNativeTrialIDs)

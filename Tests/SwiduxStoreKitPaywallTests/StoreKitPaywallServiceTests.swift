@@ -4902,6 +4902,74 @@ struct StoreKitPaywallServiceTests {
         let persistedLastSeen = try #require(kvStore.value(.storeKitTrialLastSeenDate))
         #expect(persistedLastSeen <= start.addingTimeInterval(121))
     }
+
+    @Test("hybrid native introductory trial crossing expiry within write throttle seals against relaunch rollback")
+    func hybridNativeIntroTrialCrossingExpiryWithinWriteThrottleDoesNotResurrectOnRelaunch() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let appTrialStart = start.addingTimeInterval(-14 * 86_400)
+        let nativeTrialExpiry = start.addingTimeInterval(100)
+        let kvStore = FaultyTrialStore()
+        _ = kvStore.setValue(appTrialStart, for: .storeKitTrialStartDate)
+        let lastSeenKey = KVKey<Date>.storeKitTrialLastSeenDate.name
+
+        let clock = Mutex(start.addingTimeInterval(85))
+        let monoBase = ContinuousClock.now
+        let mono = Mutex(monoBase)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 500,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: nativeTrialExpiry,
+                    isIntroductoryFreeTrial: true
+                )
+            ]
+        )
+        let makeService = {
+            StoreKitPaywallService(
+                configuration: .subscriptions(
+                    productIDs: ["com.example.monthly"],
+                    trial: .days(14, anchor: .keyValueStore(kvStore))
+                ),
+                backend: backend,
+                now: { clock.withLock { $0 } },
+                monotonicNow: { mono.withLock { $0 } }
+            )
+        }
+        let service = makeService()
+
+        // Active native intro trial at T0 + 85s persists storeKitTrialLastSeenDate = T0 + 85s.
+        let active = try await service.customerInfo()
+        #expect(active.isPro == true)
+        #expect(active.trial == .active(startedAt: start, expiresAt: nativeTrialExpiry))
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == start.addingTimeInterval(85))
+        let writesBeforeExpiry = kvStore.writeCount(for: lastSeenKey)
+
+        // Advance +20s (< 30s writeInterval) past T0 + 100s expiry: must immediately seal Keychain.
+        clock.withLock { $0 = start.addingTimeInterval(105) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(20)) }
+        let expired = try await service.customerInfo()
+        #expect(expired.isPro == false)
+        #expect(expired.trial == .expired(endedAt: start))
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == start.addingTimeInterval(105))
+        #expect(kvStore.writeCount(for: lastSeenKey) == writesBeforeExpiry + 1)
+
+        // Once sealed past expiration, subsequent reads resume normal 30s write throttling.
+        clock.withLock { $0 = start.addingTimeInterval(106) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(21)) }
+        _ = try await service.customerInfo()
+        #expect(kvStore.writeCount(for: lastSeenKey) == writesBeforeExpiry + 1)
+
+        // Step clock back 20s to T0 + 85s (within 60s skewTolerance) and cold-relaunch:
+        // expired native intro trial must remain rejected.
+        clock.withLock { $0 = start.addingTimeInterval(85) }
+        let relaunched = makeService()
+        let afterRelaunch = try await relaunched.customerInfo()
+        #expect(afterRelaunch.isPro == false)
+        #expect(afterRelaunch.trial == .expired(endedAt: start))
+    }
 }
 
 @Swidux

@@ -938,6 +938,174 @@ struct ResilientPaywallServiceTests {
             #expect(error == .superseded)
         }
     }
+
+    @Test("monotonic time past maxCacheAge expires offline pro under rewound wall clock and seals across relaunch")
+    func monotonicExpiryPastMaxCacheAgeUnderRewoundClockSealsAcrossRelaunch() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // 1. Offline subscription expires past monotonic maxCacheAge even when wall clock rewinds to T0 + 10s.
+        let store1 = InMemoryKeyValueStore()
+        let clock1 = Mutex(t0)
+        let monoBase1 = ContinuousClock.now
+        let mono1 = Mutex(monoBase1)
+        let base1 = ScriptedPaywallService(results: [
+            .success(EntitlementSnapshot(isPro: true)),
+            .failure(TestError.boom),
+            .failure(TestError.boom),
+        ])
+        let service1 = ResilientPaywallService(
+            base: base1,
+            store: store1,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(3_600),
+            now: { clock1.withLock { $0 } },
+            monotonicNow: { mono1.withLock { $0 } }
+        )
+
+        #expect((try await service1.customerInfo()).isPro == true)
+
+        // Advance monotonic time 2h (> 1h maxCacheAge) while wall clock jumps back to T0 + 10s.
+        mono1.withLock { $0 = monoBase1.advanced(by: .seconds(7_200)) }
+        clock1.withLock { $0 = t0.addingTimeInterval(10) }
+        await #expect(throws: TestError.self) {
+            _ = try await service1.customerInfo()
+        }
+        #expect(store1.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(7_200))
+
+        // Cold relaunch at T0 + 10s stays unusable because sealed lastSeenAt >= T0 + 7200s.
+        let relaunched1 = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store1,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(3_600),
+            now: { t0.addingTimeInterval(10) },
+            monotonicNow: { monoBase1.advanced(by: .seconds(7_200)) }
+        )
+        await #expect(throws: TestError.self) {
+            _ = try await relaunched1.customerInfo()
+        }
+
+        // 2. Permanent license remains honored when monotonic age clears stale isPro.
+        let store2 = InMemoryKeyValueStore()
+        let clock2 = Mutex(t0)
+        let monoBase2 = ContinuousClock.now
+        let mono2 = Mutex(monoBase2)
+        let base2 = ScriptedPaywallService(results: [
+            .success(EntitlementSnapshot(isPro: true, hasPermanentLicense: true)),
+            .failure(TestError.boom),
+        ])
+        let service2 = ResilientPaywallService(
+            base: base2,
+            store: store2,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(3_600),
+            now: { clock2.withLock { $0 } },
+            monotonicNow: { mono2.withLock { $0 } }
+        )
+        #expect((try await service2.customerInfo()).isPro == true)
+
+        mono2.withLock { $0 = monoBase2.advanced(by: .seconds(7_200)) }
+        clock2.withLock { $0 = t0.addingTimeInterval(10) }
+        let offlineLifetime = try await service2.customerInfo()
+        #expect(offlineLifetime.isPro == false)
+        #expect(offlineLifetime.hasPermanentLicense == true)
+    }
+
+    @Test("monotonic trial expiry under rewound clock seals across relaunch even within write throttle")
+    func monotonicTrialExpiryUnderRewoundClockWithinThrottleSealsAcrossRelaunch() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = t0.addingTimeInterval(20)
+        let store = InMemoryKeyValueStore()
+        store.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                trial: .active(startedAt: t0, expiresAt: expiresAt),
+                cachedAt: t0,
+                lastSeenAt: t0
+            ),
+            for: .lastKnownEntitlement
+        )
+        let clock = Mutex(t0.addingTimeInterval(5))
+        let monoBase = ContinuousClock.now
+        let mono = Mutex(monoBase)
+        let service = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(72 * 3_600),
+            now: { clock.withLock { $0 } },
+            monotonicNow: { mono.withLock { $0 } }
+        )
+
+        let active = try await service.customerInfo()
+        #expect(active.isPro == true)
+        #expect(active.trial == .active(startedAt: t0, expiresAt: expiresAt))
+
+        // Advance monotonic clock by 20s (floor T0 + 25s >= expiresAt T0 + 20s) within 30s writeThrottle
+        // and within 60s skewTolerance of wall clock T0 + 5s.
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(20)) }
+        let expired = try await service.customerInfo()
+        #expect(expired.isPro == false)
+        #expect(expired.trial == .expired(endedAt: expiresAt))
+        #expect(store.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(25))
+
+        // Cold relaunch at T0 + 5s must keep the trial expired rather than resurrecting it.
+        let relaunched = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(72 * 3_600),
+            now: { t0.addingTimeInterval(5) },
+            monotonicNow: { monoBase.advanced(by: .seconds(20)) }
+        )
+        let relaunchedSnapshot = try await relaunched.customerInfo()
+        #expect(relaunchedSnapshot.isPro == false)
+        #expect(relaunchedSnapshot.trial == .expired(endedAt: expiresAt))
+    }
+
+    @Test("unsealed monotonic rollback persists once without Keychain write amplification")
+    func unsealedRollbackPersistsOnceWithoutWriteAmplification() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = WriteCountingSecureKeyValueStore()
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: t0, lastSeenAt: t0),
+            for: .lastKnownEntitlement
+        )
+        store.resetWriteCount()
+
+        let clock = Mutex(t0.addingTimeInterval(10))
+        let monoBase = ContinuousClock.now
+        let mono = Mutex(monoBase)
+        let service = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store,
+            maxAttempts: 1,
+            now: { clock.withLock { $0 } },
+            monotonicNow: { mono.withLock { $0 } }
+        )
+        let cacheKeyName = KVKey<CachedEntitlement>.lastKnownEntitlement.name
+
+        // Read 1 within 30s writeThrottle serves cache without writing.
+        #expect((try await service.customerInfo()).isPro == true)
+        #expect(store.writeCount(for: cacheKeyName) == 0)
+
+        // Advance monotonic 120s (floor T0 + 130s) and rewind wall clock to T0: seals once and fails closed.
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(120)) }
+        clock.withLock { $0 = t0 }
+        await #expect(throws: TestError.self) {
+            _ = try await service.customerInfo()
+        }
+        #expect(store.writeCount(for: cacheKeyName) == 1)
+        #expect(store.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(130))
+
+        // Subsequent reads 5s later while still rolled back do not amplify Keychain writes.
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(125)) }
+        await #expect(throws: TestError.self) {
+            _ = try await service.customerInfo()
+        }
+        #expect(store.writeCount(for: cacheKeyName) == 1)
+    }
 }
 
 // MARK: - Test fixtures

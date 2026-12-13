@@ -173,10 +173,12 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
     }
 
     /// Returns a copy with `lastSeenAt` bumped to `currentTime` when the read
-    /// throttle interval has elapsed, defending against offline clock rollback.
+    /// throttle interval has elapsed (or `force` / an expiry crossing demands
+    /// immediate persistence), defending against offline clock rollback.
     package func advancedForReadIfNeeded(
         maxCacheAgeInterval: TimeInterval,
-        currentTime: Date
+        currentTime: Date,
+        force: Bool = false
     ) -> CachedEntitlement? {
         let persistedHighWater = max(cachedAt, lastSeenAt ?? cachedAt)
         guard currentTime > persistedHighWater else { return nil }
@@ -192,7 +194,8 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
                 false
             }
         guard
-            currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle
+            force
+                || currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle
                 || crossedCacheExpiry
                 || crossedTrialExpiry
         else {
@@ -252,13 +255,16 @@ extension KVKey where Value == CachedEntitlement {
 ///
 /// Backed by ``/Swidux/KeychainKeyValueStore``, the cache defends against casual plist
 /// editing and a doctored-backup restore: the persisted last-known-good is
-/// encrypted and not a user-editable file. It does **not** defend against a
-/// jailbroken device — nothing client-side does; entitlements can always be
-/// forged on a device the attacker fully controls. The live provider stays
-/// authoritative whenever the app is online: any live snapshot overwrites the
-/// cache, so a genuine lapse or downgrade is honoured on the next successful
-/// read. `hasPermanentLicense` deliberately never expires — a lifetime purchase
-/// must keep working offline indefinitely.
+/// encrypted and not a user-editable file. Offline reads pair a persisted
+/// `lastSeenAt` high-water timestamp in the store with an in-memory monotonic
+/// (`ContinuousClock`) floor, so rewinding the device clock within a session or
+/// across offline launches cannot extend `maxCacheAge` or cached trials. It does
+/// **not** defend against a jailbroken device — nothing client-side does;
+/// entitlements can always be forged on a device the attacker fully controls. The
+/// live provider stays authoritative whenever the app is online: any live snapshot
+/// overwrites the cache, so a genuine lapse or downgrade is honoured on the next
+/// successful read. `hasPermanentLicense` deliberately never expires — a lifetime
+/// purchase must keep working offline indefinitely.
 ///
 /// The cache holds one entitlement, not one per account. An app with sign-in
 /// must call ``clearCache()`` on sign-out and account switch; otherwise the
@@ -279,6 +285,9 @@ public struct ResilientPaywallService: PaywallService {
     private let retryBaseDelay: Duration
     /// Clock read used for `cachedAt` stamping and staleness checks.
     private let now: @Sendable () -> Date
+    /// Monotonic clock read paired with wall-clock observations to prevent
+    /// within-session offline cache or trial extension via clock rollback.
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     /// Sleeps between retry attempts; injectable for deterministic backoff tests.
     private let sleep: @Sendable (Duration) async throws -> Void
     // Copies of the decorator share ordering, just as they share their cache.
@@ -314,6 +323,7 @@ public struct ResilientPaywallService: PaywallService {
             maxCacheAge: maxCacheAge,
             retryBaseDelay: retryBaseDelay,
             now: now,
+            monotonicNow: { .now },
             sleep: { try await Task.sleep(for: $0) }
         )
     }
@@ -326,6 +336,30 @@ public struct ResilientPaywallService: PaywallService {
         maxCacheAge: Duration = .seconds(72 * 3600),
         retryBaseDelay: Duration = .milliseconds(300),
         now: @escaping @Sendable () -> Date = { Date() },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant
+    ) {
+        self.init(
+            base: base,
+            store: store,
+            maxAttempts: maxAttempts,
+            seedsFromCache: seedsFromCache,
+            maxCacheAge: maxCacheAge,
+            retryBaseDelay: retryBaseDelay,
+            now: now,
+            monotonicNow: monotonicNow,
+            sleep: { try await Task.sleep(for: $0) }
+        )
+    }
+
+    init(
+        base: any PaywallService,
+        store: any SecureKeyValueStore,
+        maxAttempts: Int = 2,
+        seedsFromCache: Bool = true,
+        maxCacheAge: Duration = .seconds(72 * 3600),
+        retryBaseDelay: Duration = .milliseconds(300),
+        now: @escaping @Sendable () -> Date = { Date() },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         sleep: @escaping @Sendable (Duration) async throws -> Void
     ) {
         self.base = base
@@ -335,6 +369,7 @@ public struct ResilientPaywallService: PaywallService {
         self.maxCacheAgeInterval = max(0, maxCacheAge.timeInterval)
         self.retryBaseDelay = retryBaseDelay
         self.now = now
+        self.monotonicNow = monotonicNow
         self.sleep = sleep
     }
 
@@ -506,7 +541,7 @@ public struct ResilientPaywallService: PaywallService {
             state.accepted = state.sequence
             state.epoch += 1
             state.streamFenced = true
-            state.highestObservedTime = nil
+            state.observedClock = nil
             let removed = store.removeValue(for: .lastKnownEntitlement)
             state.pendingSync = removed ? nil : .clear
             return removed
@@ -550,7 +585,8 @@ public struct ResilientPaywallService: PaywallService {
             state.accepted = state.sequence
             state.lastStreamWrite = state.sequence
             let currentTime = now()
-            state.highestObservedTime = currentTime
+            let currentMonotonic = monotonicNow()
+            state.observedClock = .init(lastWallClock: currentTime, lastMonotonic: currentMonotonic)
             let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: currentTime)
             let stored = store.setValue(cached, for: .lastKnownEntitlement)
             state.pendingSync = stored ? nil : .write(cached)
@@ -587,12 +623,42 @@ public struct ResilientPaywallService: PaywallService {
                 state.streamFenced = false
             }
             let currentTime = now()
-            state.highestObservedTime = currentTime
+            let currentMonotonic = monotonicNow()
+            state.observedClock = .init(lastWallClock: currentTime, lastMonotonic: currentMonotonic)
             let cached = CachedEntitlement(snapshot, cachedAt: currentTime, lastSeenAt: currentTime)
             let stored = store.setValue(cached, for: .lastKnownEntitlement)
             state.pendingSync = stored ? nil : .write(cached)
             return true
         }
+    }
+
+    /// Advances an offline cached entry's high-water clock and memory floor.
+    private func advanceEntryForRead(
+        _ cached: CachedEntitlement,
+        currentTime: Date,
+        currentMonotonic: ContinuousClock.Instant,
+        state: inout EntitlementCacheOrdering.State
+    ) -> (entry: CachedEntitlement, didAdvance: Bool, highestObservedTime: Date) {
+        let monotonicFloor = state.observedFloor(at: currentMonotonic)
+        let persistedHighWater = max(cached.cachedAt, cached.lastSeenAt ?? cached.cachedAt)
+        let priorHighWater = monotonicFloor.map { max($0, persistedHighWater) } ?? persistedHighWater
+        let effectiveObservationTime = max(currentTime, priorHighWater)
+        let skewTolerance = min(60, maxCacheAgeInterval)
+        // Seal an in-memory monotonic rollback into Keychain once so cold relaunch stays rejected,
+        // without re-triggering writes on subsequent reads once persistedHighWater catches up.
+        let unsealedRollback =
+            currentTime.timeIntervalSince(priorHighWater) < -skewTolerance
+            && currentTime.timeIntervalSince(persistedHighWater) >= -skewTolerance
+        let updated = cached.advancedForReadIfNeeded(
+            maxCacheAgeInterval: maxCacheAgeInterval,
+            currentTime: effectiveObservationTime,
+            force: unsealedRollback
+        )
+        let observedHighWater = state.advanceObservedClock(
+            to: effectiveObservationTime,
+            at: currentMonotonic
+        )
+        return (updated ?? cached, updated != nil, observedHighWater)
     }
 
     /// Reads the persisted last-known-good, or `nil` when nothing is cached,
@@ -605,6 +671,7 @@ public struct ResilientPaywallService: PaywallService {
     )? {
         ordering.state.withLock { state in
             let currentTime = now()
+            let currentMonotonic = monotonicNow()
             switch state.pendingSync {
             case .clear:
                 if store.removeValue(for: .lastKnownEntitlement) {
@@ -612,49 +679,33 @@ public struct ResilientPaywallService: PaywallService {
                 }
                 return nil
             case .write(let pending):
-                let entryToPersist =
-                    pending.advancedForReadIfNeeded(
-                        maxCacheAgeInterval: maxCacheAgeInterval,
-                        currentTime: currentTime
-                    ) ?? pending
-                let persistedHighWater = max(
-                    entryToPersist.cachedAt,
-                    entryToPersist.lastSeenAt ?? entryToPersist.cachedAt
+                let advanced = advanceEntryForRead(
+                    pending,
+                    currentTime: currentTime,
+                    currentMonotonic: currentMonotonic,
+                    state: &state
                 )
-                state.highestObservedTime =
-                    [state.highestObservedTime, persistedHighWater, currentTime]
-                    .compactMap { $0 }
-                    .max()
-                if store.setValue(entryToPersist, for: .lastKnownEntitlement) {
+                if store.setValue(advanced.entry, for: .lastKnownEntitlement) {
                     state.pendingSync = nil
                 } else {
-                    state.pendingSync = .write(entryToPersist)
+                    state.pendingSync = .write(advanced.entry)
                 }
-                return (entryToPersist, state.highestObservedTime, currentTime)
+                return (advanced.entry, advanced.highestObservedTime, currentTime)
             case nil:
                 switch store.lookup(.lastKnownEntitlement) {
                 case .found(let cached):
-                    let entryToReturn: CachedEntitlement
-                    if let updated = cached.advancedForReadIfNeeded(
-                        maxCacheAgeInterval: maxCacheAgeInterval,
-                        currentTime: currentTime
-                    ) {
-                        if !store.setValue(updated, for: .lastKnownEntitlement) {
-                            state.pendingSync = .write(updated)
-                        }
-                        entryToReturn = updated
-                    } else {
-                        entryToReturn = cached
-                    }
-                    let observedHighWater = max(
-                        entryToReturn.cachedAt,
-                        entryToReturn.lastSeenAt ?? entryToReturn.cachedAt
+                    let advanced = advanceEntryForRead(
+                        cached,
+                        currentTime: currentTime,
+                        currentMonotonic: currentMonotonic,
+                        state: &state
                     )
-                    state.highestObservedTime =
-                        [state.highestObservedTime, observedHighWater, currentTime]
-                        .compactMap { $0 }
-                        .max()
-                    return (entryToReturn, state.highestObservedTime, currentTime)
+                    if advanced.didAdvance {
+                        if !store.setValue(advanced.entry, for: .lastKnownEntitlement) {
+                            state.pendingSync = .write(advanced.entry)
+                        }
+                    }
+                    return (advanced.entry, advanced.highestObservedTime, currentTime)
                 case .undecodable:
                     _ = store.removeValue(for: .lastKnownEntitlement)
                     return nil
@@ -702,6 +753,11 @@ private final class EntitlementCacheOrdering: Sendable {
         case write(CachedEntitlement)
     }
 
+    struct ObservedClock {
+        var lastWallClock: Date
+        var lastMonotonic: ContinuousClock.Instant
+    }
+
     struct State {
         var sequence: UInt64 = 0
         var accepted: UInt64 = 0
@@ -714,11 +770,36 @@ private final class EntitlementCacheOrdering: Sendable {
         /// Sequence of the last stream event written; a restore begun before
         /// it no longer writes its own snapshot.
         var lastStreamWrite: UInt64 = 0
-        /// Highest timestamp observed for the current cached entry in memory.
-        var highestObservedTime: Date?
+        /// Highest wall-clock observation paired with its monotonic anchor for the
+        /// current cached entry in memory.
+        var observedClock: ObservedClock?
         /// Keychain mutation deferred when the store returned `false` (e.g.
         /// while locked before first unlock), reconciled on the next read.
         var pendingSync: PendingCacheSync?
+
+        func observedFloor(at monotonic: ContinuousClock.Instant) -> Date? {
+            guard let observedClock else { return nil }
+            let elapsed = max(0, observedClock.lastMonotonic.duration(to: monotonic).timeInterval)
+            return observedClock.lastWallClock.addingTimeInterval(elapsed)
+        }
+
+        mutating func advanceObservedClock(
+            to observed: Date,
+            at monotonic: ContinuousClock.Instant
+        ) -> Date {
+            guard let prev = observedClock else {
+                observedClock = ObservedClock(lastWallClock: observed, lastMonotonic: monotonic)
+                return observed
+            }
+            let elapsed = max(0, prev.lastMonotonic.duration(to: monotonic).timeInterval)
+            let monotonicFloor = prev.lastWallClock.addingTimeInterval(elapsed)
+            let advanced = max(monotonicFloor, observed)
+            observedClock = ObservedClock(
+                lastWallClock: advanced,
+                lastMonotonic: max(prev.lastMonotonic, monotonic)
+            )
+            return advanced
+        }
     }
 
     let state = Mutex(State())

@@ -41,7 +41,8 @@ struct SimulatedPaywallServiceTests {
 
     @Test("grantTrial yields an active trial that satisfies the gate and survives refresh")
     func grantTrialSurvivesRefresh() async throws {
-        let service = SimulatedPaywallService()
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let service = SimulatedPaywallService(now: { fixedDate })
         await service.grantTrial(duration: .seconds(7 * 86_400))
         let refreshed = try await service.customerInfo()
         #expect(refreshed.isPro == false)
@@ -49,7 +50,7 @@ struct SimulatedPaywallServiceTests {
         #expect(refreshed.isPaid == false)
         #expect(refreshed.trial.isActive == true)
         #expect(refreshed.isGateSatisfied == true)
-        #expect(refreshed.trial.daysRemaining(from: Date()) == 7)
+        #expect(refreshed.trial.daysRemaining(from: fixedDate) == 7)
     }
 
     @Test("expireTrial transitions to expired trial and drops gate satisfaction")
