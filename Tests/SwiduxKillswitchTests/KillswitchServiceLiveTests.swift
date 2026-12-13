@@ -356,6 +356,7 @@ private final class TrickleProtocolStub: URLProtocol {
         queue.sync {
             guard !stopped, let url = request.url else { return }
             client?.urlProtocol(self, didReceive: HTTPURLResponse.ok(url: url), cacheStoragePolicy: .notAllowed)
+            guard !stopped else { return }
             let weakRef = WeakTrickleStubRef(self)
             let source = DispatchSource.makeTimerSource(queue: queue)
             source.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))

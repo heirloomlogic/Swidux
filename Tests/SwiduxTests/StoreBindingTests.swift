@@ -341,6 +341,45 @@ struct StoreBindingTests {
         #expect(store.undoManager == nil)
     }
 
+    @Test("manual UndoManager matching a previously detached binder is not cleared by a nil binder")
+    @MainActor
+    func manualUndoManagerReusingDetachedManagerIsNotClearedByNilBinder() {
+        let store = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let um1 = UndoManager()
+        let externalManager = UndoManager()
+        let tracker = BoundStoreTracker<BindingTestState, BindingTestAction>()
+
+        // Bind um1 from view 1, manually override before view 1 detaches, then reassign um1 manually.
+        tracker.bind(store: store, undoManager: um1)
+        #expect(store.undoManager === um1)
+        store.undoManager = externalManager
+        tracker.detach(store: store, undoManager: um1)
+        #expect(store.undoManager === externalManager)
+
+        store.undoManager = um1
+        let nilBinder = BoundStoreTracker<BindingTestState, BindingTestAction>()
+        nilBinder.bind(store: store, undoManager: nil)
+        #expect(store.undoManager === um1)
+        nilBinder.detach(store: store, undoManager: nil)
+        #expect(store.undoManager === um1)
+
+        // Also cover bind(nil) leaving no surviving binder after manual override.
+        let store2 = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let tracker2 = BoundStoreTracker<BindingTestState, BindingTestAction>()
+        tracker2.bind(store: store2, undoManager: um1)
+        store2.undoManager = externalManager
+        tracker2.bind(store: store2, undoManager: nil)
+        store2.undoManager = um1
+        tracker2.detach(store: store2, undoManager: nil)
+        #expect(store2.undoManager === um1)
+    }
+
     @Test("isPresented and item bindings ignore redundant dismiss writes and support non-nil writes")
     @MainActor
     func isPresentedAndItemBindingsDeduplicateDismiss() {

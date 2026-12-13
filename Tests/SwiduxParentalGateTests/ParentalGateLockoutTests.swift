@@ -55,6 +55,24 @@ private final class GatedFirstWriteStore: SecureKeyValueStore {
         releaseGate.signal()
     }
 
+    func waitForEnteredGatedWrite(timeout: Duration = .seconds(5)) async throws {
+        let stream = enteredGatedWrite
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                guard await iterator.next() != nil else {
+                    throw GatedWriteTimeoutError()
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw GatedWriteTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
     func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
 
     @discardableResult
@@ -89,6 +107,8 @@ private final class GatedFirstWriteStore: SecureKeyValueStore {
 
     func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
 }
+
+private struct GatedWriteTimeoutError: Error {}
 
 /// A store root for the one test that needs the real effect runner: `Store`
 /// runs every effect in its own task, which is what lets writes race.
@@ -130,7 +150,7 @@ struct ParentalGateLockoutStoreTests {
 
             kv.armGate()
             store.send(.gate(.submitAnswer(99)))  // attempts 1, no cooldown — gated write
-            for await _ in kv.enteredGatedWrite { break }
+            try await kv.waitForEnteredGatedWrite()
 
             store.send(.gate(.submitAnswer(99)))  // the limit: attempts 0, cooldown
             let live = store.parentalGate.cooldownUntil
@@ -180,7 +200,8 @@ struct ParentalGateLockoutStoreTests {
                 plugin.reduce(state: &state, action: .gate(.submitAnswer(99)))
             )
             let firstTask = Task { try await firstSubmitEffect { _ in } }
-            for await _ in kv.enteredGatedWrite { break }
+            defer { firstTask.cancel() }
+            try await kv.waitForEnteredGatedWrite()
 
             _ = try #require(
                 plugin.reduce(state: &state, action: .gate(.submitAnswer(99)))
@@ -232,13 +253,14 @@ struct ParentalGateLockoutStoreTests {
 
         kv.armGate()
         store.send(.gate(.submitAnswer(99)))
-        for await _ in kv.enteredGatedWrite { break }
+        try await kv.waitForEnteredGatedWrite()
 
         let flushFinished = Mutex(false)
         let flushTask = Task {
             await store.flush()
             flushFinished.withLock { $0 = true }
         }
+        defer { flushTask.cancel() }
         try await Task.sleep(for: .milliseconds(25))
         #expect(!flushFinished.withLock { $0 })
         #expect(kv.completedWrites == 1)

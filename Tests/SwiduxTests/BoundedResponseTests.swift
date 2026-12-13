@@ -191,10 +191,12 @@ private final class StagedTransferProtocol: URLProtocol {
             case "missing":
                 let notFound = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)
                 client?.urlProtocol(self, didReceive: notFound ?? response, cacheStoragePolicy: .notAllowed)
+                guard !stopped else { return }
                 client?.urlProtocol(self, didLoad: Data("Not Found".utf8))
                 client?.urlProtocolDidFinishLoading(self)
             case "trickle":
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                guard !stopped else { return }
                 let weakRef = WeakStagedStubRef(self)
                 let source = DispatchSource.makeTimerSource(queue: queue)
                 source.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20))
@@ -205,6 +207,7 @@ private final class StagedTransferProtocol: URLProtocol {
                 source.resume()
             default:
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                guard !stopped else { return }
                 client?.urlProtocol(self, didLoad: Self.body)
                 client?.urlProtocolDidFinishLoading(self)
             }

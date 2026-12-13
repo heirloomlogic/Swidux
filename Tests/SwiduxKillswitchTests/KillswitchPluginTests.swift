@@ -346,7 +346,8 @@ struct KillswitchPluginTests {
             try? await effect { dispatched.append($0) }
             completed = true
         }
-        for await _ in pending.started { break }
+        defer { run.cancel() }
+        try await pending.waitUntilStarted()
         for _ in 0..<500 {
             if completed && pending.wasCancelled { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -396,7 +397,8 @@ struct KillswitchPluginTests {
         let run = Task { @MainActor in
             try? await effect { dispatched.append($0) }
         }
-        for await _ in pending.started { break }
+        defer { run.cancel() }
+        try await pending.waitUntilStarted()
         run.cancel()
         await run.value
 
@@ -429,11 +431,12 @@ struct KillswitchPluginTests {
             openURL: { _ in }
         )
         let store = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+        defer { store.cancelEffects() }
 
         let clock = ContinuousClock()
         let started = clock.now
         store.send(.killswitch(.forceFetch))
-        for await _ in pending.started { break }
+        try await pending.waitUntilStarted()
         store.cancelEffects()
 
         for _ in 0..<500 where !pending.wasCancelled || store.killswitch.isFetching {
@@ -888,7 +891,7 @@ struct KillswitchPluginTests {
         defer { store.cancelEffects() }
 
         store.send(.killswitch(.fetch))
-        for await _ in stalledGate.started { break }
+        try await stalledGate.waitUntilStarted()
         #expect(store.killswitch.isFetching == true)
 
         // Dispatching forceFetch cancels the stalled fetch and runs the new request.
@@ -976,11 +979,11 @@ struct KillswitchPluginTests {
         defer { store.cancelEffects() }
 
         store.send(.killswitch(.forceFetch))
-        for await _ in staleGate.started { break }
+        try await staleGate.waitUntilStarted()
 
         // Supersede with a failing fetch, then supersede again with a healthy fetch.
         store.send(.killswitch(.forceFetch))
-        for await _ in errorGate.started { break }
+        try await errorGate.waitUntilStarted()
         store.send(.killswitch(.forceFetch))
         try await store.waitForEffects()
 
@@ -1036,14 +1039,14 @@ struct KillswitchPluginTests {
         defer { uncancelledStore.cancelEffects() }
 
         uncancelledStore.send(.killswitch(.forceFetch))
-        for await _ in uncancelledGate.started { break }
+        try await uncancelledGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledGate.release()
         try await uncancelledStore.waitForEffects()
         #expect(uncancelledSaved.withLock { $0 }.isEmpty)
 
         uncancelledStore.send(.killswitch(.forceFetch))
-        for await _ in uncancelledFailGate.started { break }
+        try await uncancelledFailGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledFailGate.release()
         try await uncancelledStore.waitForEffects()
@@ -1107,14 +1110,16 @@ struct KillswitchPluginTests {
             plugins: [racePlugin]
         )
         defer {
+            enteredSave.continuation.finish()
+            secondFetchStarted.continuation.finish()
             allowSaveToFinish.signal()
             raceStore.cancelEffects()
         }
         raceStore.send(.killswitch(.fetch))
-        for await _ in enteredSave.stream { break }
+        try await awaitKillswitchSignal(enteredSave.stream)
         racePlugin.failureLog.failed(URLError(.timedOut), endpoint: nil)
         raceStore.send(.killswitch(.forceFetch))
-        for await _ in secondFetchStarted.stream { break }
+        try await awaitKillswitchSignal(secondFetchStarted.stream)
         for _ in 0..<200 where racePlugin.failureLog.lastLogged != nil {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1162,8 +1167,9 @@ struct KillswitchPluginTests {
             openURL: { _ in }
         )
         let store2 = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: [plugin2])
+        defer { store2.cancelEffects() }
         store2.send(.killswitch(.fetch))
-        for await _ in fetch1Gate.started { break }
+        try await fetch1Gate.waitUntilStarted()
         store2.send(.killswitch(.forceFetch))
         try await store2.waitForEffects()
         fetch1Gate.release(returning: allowedConfig)
@@ -1208,7 +1214,10 @@ struct KillswitchPluginTests {
         let (enteredSave, enteredSaveCont) = AsyncStream<Void>.makeStream()
         let releaseSave = DispatchSemaphore(value: 0)
         let saveCount = Mutex(0)
-        defer { releaseSave.signal() }
+        defer {
+            enteredSaveCont.finish()
+            releaseSave.signal()
+        }
         let service = KillswitchService(
             fetch: { KillswitchConfig() },
             loadCached: { nil },
@@ -1225,7 +1234,8 @@ struct KillswitchPluginTests {
         #expect(state.killswitch.isFetching == true)
 
         let fetchTask = Task { try await collectActions(from: effect) }
-        for await _ in enteredSave { break }
+        defer { fetchTask.cancel() }
+        try await awaitKillswitchSignal(enteredSave)
         fetchTask.cancel()
         releaseSave.signal()
 
@@ -1243,6 +1253,7 @@ struct KillswitchPluginTests {
     @Test("direct task cancellation after non-cancellation fetch error emits fetchCancelled instead of cache fallback")
     func directTaskCancelAfterFetchFailureEmitsFetchCancelled() async throws {
         let (ready, readyCont) = AsyncStream<Void>.makeStream()
+        defer { readyCont.finish() }
         let taskBox = Mutex<Task<[KillswitchAction], any Error>?>(nil)
         let loadCalls = Mutex(0)
         let cachedConfig = KillswitchConfig(
@@ -1272,9 +1283,10 @@ struct KillswitchPluginTests {
         #expect(state.killswitch.isFetching == true)
 
         let fetchTask = Task {
-            for await _ in ready { break }
+            try await awaitKillswitchSignal(ready)
             return try await collectActions(from: effect)
         }
+        defer { fetchTask.cancel() }
         taskBox.withLock { $0 = fetchTask }
         readyCont.yield()
 
@@ -1341,20 +1353,26 @@ private final class PendingKillswitchFetch: Sendable {
     }
 
     func waitUntilStarted(timeout: Duration = .seconds(5)) async throws {
-        let stream = self.started
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                var iterator = stream.makeAsyncIterator()
-                guard await iterator.next() != nil else {
-                    throw KillswitchTestTimeoutError()
-                }
-            }
-            group.addTask {
-                try await Task.sleep(for: timeout)
+        try await awaitKillswitchSignal(started, timeout: timeout)
+    }
+}
+
+private func awaitKillswitchSignal(
+    _ stream: AsyncStream<Void>,
+    timeout: Duration = .seconds(5)
+) async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            guard await iterator.next() != nil else {
                 throw KillswitchTestTimeoutError()
             }
-            defer { group.cancelAll() }
-            _ = try await group.next()
         }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw KillswitchTestTimeoutError()
+        }
+        defer { group.cancelAll() }
+        _ = try await group.next()
     }
 }
