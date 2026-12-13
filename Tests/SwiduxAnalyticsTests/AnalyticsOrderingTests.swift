@@ -259,6 +259,7 @@ extension AnalyticsPluginTests {
         await resetService.waitUntilStarted()
         resetPlugin.cancel()
         await resetService.release()
+        await resetPlugin.flush()
         let resetCancelled = await resetService.wasCancelled
         #expect(resetCancelled == false)
     }

@@ -5,6 +5,7 @@
 //  Swidux plugin for remote killswitch enforcement.
 //
 
+import Dispatch
 public import Foundation
 public import Swidux
 import Synchronization
@@ -54,9 +55,10 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ///     such as `"2.0"`, or 4-part Apple versions tolerated) — defaults to
     ///     `Bundle.main.infoDictionary?["CFBundleShortVersionString"]`.
     ///     **Fail-open policy:** if the returned string is unparseable, evaluation
-    ///     yields `.allowed`; if the config can't be fetched and no cache exists,
-    ///     the verdict stays `.unknown` (or unchanged from prior state), neither
-    ///     of which blocks the app — a broken config channel never locks users out.
+    ///     yields `.allowed`; on a fresh install if the config can't be fetched
+    ///     and no cache exists, the verdict stays `.unknown` — neither blocks the
+    ///     app — while a failed fetch after an earlier verdict leaves that prior
+    ///     verdict unchanged so a broken config channel never newly locks users out.
     ///   - openURL: Opens the blocked verdict's update URL. Defaults to an
     ///     app-extension-safe platform opener (`UIApplication` via dynamic
     ///     lookup or `NSWorkspace`). On watchOS, `WKApplication.openSystemURL`
@@ -381,16 +383,37 @@ private final class FetchGeneration: Sendable {
     }
 }
 
-private actor CacheWriter {
+private final class CacheWriter: Sendable {
+    private final class CancellationFlag: Sendable {
+        private let cancelled = Mutex(false)
+        var isCancelled: Bool { cancelled.withLock { $0 } }
+        func cancel() { cancelled.withLock { $0 = true } }
+    }
+
+    private let queue = DispatchQueue(label: "swidux.killswitch.cache-writer")
+
     func save(
         _ config: KillswitchConfig,
         token: UUID,
         generation: FetchGeneration,
-        using saveCached: @Sendable (KillswitchConfig) -> Void
-    ) -> Bool {
+        using saveCached: @escaping @Sendable (KillswitchConfig) -> Void
+    ) async -> Bool {
         guard !Task.isCancelled, generation.isCurrent(token) else { return false }
-        saveCached(config)
-        return true
+        let flag = CancellationFlag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard !flag.isCancelled, generation.isCurrent(token) else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    saveCached(config)
+                    continuation.resume(returning: true)
+                }
+            }
+        } onCancel: {
+            flag.cancel()
+        }
     }
 }
 

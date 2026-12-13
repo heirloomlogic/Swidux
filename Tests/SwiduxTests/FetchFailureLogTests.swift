@@ -379,5 +379,28 @@ struct FetchFailureLogTests {
                 #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
             }
         }
+
+        // Schemes starting within the 512-scalar output horizon (e.g. 490 chars) are still scrubbed,
+        // while 100 KB alphanumeric runs beyond the horizon stay bounded in time and never leak secrets.
+        let horizonScheme = String(repeating: "a", count: 490) + "://user:s3cret@host.test/path"
+        let horizonSummary = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: horizonScheme))
+        )
+        #expect(!horizonSummary.contains("s3cret"))
+        #expect(!horizonSummary.contains("user"))
+
+        let longAlphaClock = ContinuousClock()
+        let longAlphaStart = longAlphaClock.now
+        let oversizedAlphaURL = String(repeating: "a", count: 100_000) + "://user:s3cret@host.test/path"
+        let oversizedSummary = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: [], debugDescription: oversizedAlphaURL)
+            )
+        )
+        #expect(longAlphaClock.now - longAlphaStart < .seconds(1))
+        #expect(oversizedSummary.hasSuffix("\u{2026}"))
+        let expectedPrefix = "decoding failed: " + String(repeating: "a", count: 512 - "decoding failed: ".count)
+        #expect(String(oversizedSummary.dropLast()) == expectedPrefix)
+        #expect(!oversizedSummary.contains("s3cret"))
     }
 }

@@ -231,20 +231,62 @@ struct KillswitchVerdictTests {
             message: String(repeating: "Long copy. ", count: 20),
             updateURL: URL(static: "https://example.com/update")
         )
-        _ = Text("App").modifier(
-            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: false, onUpdate: {}) {
-                title, message, onUpdate in
-                #expect(onUpdate == nil)
-                return KillswitchBlockerView(title: title, message: message, onUpdate: onUpdate)
-            }
+        let makeBlocker: @MainActor (String?, String?, (@MainActor () -> Void)?) -> KillswitchBlockerView = {
+            title, message, onUpdate in
+            KillswitchBlockerView(title: title, message: message, onUpdate: onUpdate)
+        }
+
+        let hiddenModifier = KillswitchBlockerModifier(
+            verdict: blocked,
+            canOpenUpdateURL: false,
+            onUpdate: {},
+            blocker: makeBlocker
         )
-        _ = Text("App").modifier(
-            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: true, onUpdate: {}) {
-                title, message, onUpdate in
-                #expect(onUpdate != nil)
-                return KillswitchBlockerView(title: title, message: message, onUpdate: onUpdate)
-            }
+        #expect(hiddenModifier.effectiveOnUpdate == nil)
+
+        let shownModifier = KillswitchBlockerModifier(
+            verdict: blocked,
+            canOpenUpdateURL: true,
+            onUpdate: {},
+            blocker: makeBlocker
         )
+        #expect(shownModifier.effectiveOnUpdate != nil)
+
+        let inferredAllowed = KillswitchBlockerModifier(
+            verdict: blocked,
+            canOpenUpdateURL: nil,
+            onUpdate: {},
+            blocker: makeBlocker
+        )
+        #expect(inferredAllowed.effectiveOnUpdate != nil)
+
+        let unsafeURLBlocked = KillswitchVerdict.blocked(
+            title: "Update",
+            message: nil,
+            updateURL: URL(string: "javascript:alert(1)")
+        )
+        let inferredRejected = KillswitchBlockerModifier(
+            verdict: unsafeURLBlocked,
+            canOpenUpdateURL: nil,
+            onUpdate: {},
+            blocker: makeBlocker
+        )
+        #expect(inferredRejected.effectiveOnUpdate == nil)
+
+        let missingURLBlocked = KillswitchVerdict.blocked(
+            title: "Update",
+            message: nil,
+            updateURL: nil
+        )
+        let inferredMissing = KillswitchBlockerModifier(
+            verdict: missingURLBlocked,
+            canOpenUpdateURL: nil,
+            onUpdate: {},
+            blocker: makeBlocker
+        )
+        #expect(inferredMissing.effectiveOnUpdate == nil)
+
+        _ = Text("App").modifier(shownModifier)
     }
 
     @Test("malformed rule logging sanitizes control sequences and handles large rule lists")

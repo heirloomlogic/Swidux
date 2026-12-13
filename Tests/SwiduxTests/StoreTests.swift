@@ -1577,6 +1577,120 @@ struct StoreUndoManagerTests {
             #expect(store.items.first { $0.id == a.id }?.name == "v0")
             _ = holder
         }
+
+        // 16. Invalidated eager redo inverse does not leave a phantom undo step on UndoPlugin.
+        do {
+            let holder = StoreHolder()
+            let manager = UndoManager()
+            var triggered = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "trigger", !triggered {
+                            triggered = true
+                            holder.store?.send(.rename(id, "v2"))
+                            holder.store?.undo()
+                            manager.redo()
+                            return nil
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action { return name != "trigger" }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+
+            event(manager) { store.send(.rename(a.id, "trigger")) }
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!store.canUndo && !store.canRedo)
+            #expect(!manager.canUndo && !manager.canRedo)
+            _ = holder
+        }
+
+        // 17. External same-manager undo callback removes stale target without wedging NSUndoManager.
+        do {
+            let manager = UndoManager()
+            let store = Self.makeStore(a)
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            event(manager) { store.send(.rename(a.id, "v2")) }
+            let sentinel = NSObject()
+            event(manager) {
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    store.undo()
+                }
+            }
+
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(store.canUndo && store.canRedo)
+            #expect(manager.canUndo && manager.undoCount == 1)
+            #expect(manager.canRedo && manager.redoCount == 1)
+
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(!store.canUndo)
+            #expect(!manager.canUndo && manager.undoCount == 0)
+            #expect(manager.canRedo && manager.redoCount == 2)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!manager.canRedo && manager.redoCount == 0)
+            #expect(manager.canUndo && manager.undoCount == 2)
+        }
+
+        // 18. External same-manager redo callback removes stale target without wedging NSUndoManager.
+        do {
+            let manager = UndoManager()
+            let store = Self.makeStore(a)
+            store.undoManager = manager
+
+            let sentinel = NSObject()
+            event(manager) {
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    manager.registerUndo(withTarget: sentinel) { _ in
+                        store.redo()
+                    }
+                }
+            }
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            event(manager) { store.send(.rename(a.id, "v2")) }
+
+            manager.undo()
+            manager.undo()
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(!store.canUndo && !manager.canUndo)
+            #expect(store.canRedo && manager.redoCount == 3)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(store.canUndo && store.canRedo)
+            #expect(manager.canUndo && manager.undoCount == 1)
+            #expect(manager.canRedo && manager.redoCount == 1)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!store.canRedo && !manager.canRedo && manager.redoCount == 0)
+            #expect(store.canUndo && manager.canUndo && manager.undoCount == 2)
+        }
     }
 }
 

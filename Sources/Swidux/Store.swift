@@ -623,7 +623,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 for plugin in plugins { plugin.cancel() }
                 for target in undoPlugin?.activeTargets ?? [] {
                     let owner = stepManagers[ObjectIdentifier(target)]?.manager ?? manager
-                    owner?.removeAllActions(withTarget: target)
+                    Self.removeActions(withTarget: target, from: owner)
                 }
             }
         } else {
@@ -632,7 +632,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 for plugin in plugins { plugin.cancel() }
                 for target in undoPlugin?.activeTargets ?? [] {
                     let owner = stepManagers[ObjectIdentifier(target)]?.manager ?? undoBox.manager
-                    owner?.removeAllActions(withTarget: target)
+                    Self.removeActions(withTarget: target, from: owner)
                 }
             }
         }
@@ -664,22 +664,25 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
         performOrRunInlineDuringPlatformDrain {
             guard let undoPlugin = self.undoPlugin else { return }
-            guard let step = undoPlugin.undoStep(current: self.state) else { return }
-            if self.undoManager?.isUndoing == true {
-                if let previousOwner = self.stepManagers[ObjectIdentifier(step.target)]?.manager,
-                    previousOwner !== self.undoManager
-                {
-                    previousOwner.removeAllActions(withTarget: step.target)
-                }
-            } else {
+            let isPlatformUndoing = self.undoManager?.isUndoing == true
+            let freshTarget: UndoPlugin<State, Action>.UndoStepTarget? = isPlatformUndoing ? .init() : nil
+            guard
+                let step = undoPlugin.undoStep(
+                    current: self.state,
+                    preferredTarget: freshTarget
+                )
+            else { return }
+            if let orphaned = step.orphanedTarget {
+                self.removePlatformActions(for: [orphaned])
+            }
+            if !isPlatformUndoing {
                 self.removePlatformActions(for: [step.target])
             }
             self.applyRestored(step.state)
             // Only an undo the manager is running files the inverse on its redo
             // stack. Registered from anywhere else it becomes a new *undo*, and
             // the next system Undo would redo what the user just undid.
-            if self.undoManager?.isUndoing == true {
-                let manager = self.undoManager
+            if isPlatformUndoing, let manager = self.undoManager, manager.isUndoing {
                 self.registerPlatformStep(target: step.target, on: manager) { store, redoManager in
                     store.performPlatformRedo(target: step.target, from: redoManager)
                 }
@@ -705,22 +708,25 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
         performOrRunInlineDuringPlatformDrain {
             guard let undoPlugin = self.undoPlugin else { return }
-            guard let step = undoPlugin.redoStep(current: self.state) else { return }
+            let isPlatformRedoing = self.undoManager?.isRedoing == true
+            let freshTarget: UndoPlugin<State, Action>.UndoStepTarget? = isPlatformRedoing ? .init() : nil
+            guard
+                let step = undoPlugin.redoStep(
+                    current: self.state,
+                    preferredTarget: freshTarget
+                )
+            else { return }
             if let evicted = step.evicted {
                 self.removePlatformActions(for: [evicted])
             }
-            if self.undoManager?.isRedoing == true {
-                if let previousOwner = self.stepManagers[ObjectIdentifier(step.target)]?.manager,
-                    previousOwner !== self.undoManager
-                {
-                    previousOwner.removeAllActions(withTarget: step.target)
-                }
-            } else {
+            if let orphaned = step.orphanedTarget {
+                self.removePlatformActions(for: [orphaned])
+            }
+            if !isPlatformRedoing {
                 self.removePlatformActions(for: [step.target])
             }
             self.applyRestored(step.state)
-            if self.undoManager?.isRedoing == true {
-                let manager = self.undoManager
+            if isPlatformRedoing, let manager = self.undoManager, manager.isRedoing {
                 self.registerPlatformStep(target: step.target, on: manager) { store, undoManager in
                     store.performPlatformUndo(target: step.target, from: undoManager)
                 }
@@ -737,7 +743,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             self.removePlatformActions(for: targets)
             for entry in self.pendingEagerInverses {
                 entry.isInvalidated = true
-                entry.managerBox.manager?.removeAllActions(withTarget: entry.target)
+                Self.removeActions(withTarget: entry.target, from: entry.managerBox.manager)
                 let id = ObjectIdentifier(entry.target)
                 if self.stepManagers[id]?.manager === entry.managerBox.manager
                     || self.stepManagers[id]?.manager == nil
@@ -904,7 +910,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             )
         else {
             if case .alreadyRegistered = inverse {
-                originatingManager?.removeAllActions(withTarget: target)
+                Self.removeActions(withTarget: target, from: originatingManager)
                 let targetID = ObjectIdentifier(target)
                 if stepManagers[targetID]?.manager === originatingManager
                     || stepManagers[targetID]?.manager == nil
@@ -920,7 +926,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         if let previousOwner = stepManagers[ObjectIdentifier(step.target)]?.manager,
             previousOwner !== originatingManager
         {
-            previousOwner.removeAllActions(withTarget: step.target)
+            Self.removeActions(withTarget: step.target, from: previousOwner)
         }
         if dropInverseTarget {
             stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
@@ -946,21 +952,29 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         from originatingManager: UndoManager?,
         inverse: InverseRegistration
     ) {
+        let shouldRecordUndo: Bool
         let dropInverseTarget: Bool
         switch inverse {
         case .alreadyRegistered(let token):
             pendingEagerInverses.removeAll { $0 === token }
+            shouldRecordUndo = !token.isInvalidated
             dropInverseTarget = token.isInvalidated
         case .none:
+            shouldRecordUndo = true
             dropInverseTarget = true
         case .registerNow:
+            shouldRecordUndo = true
             dropInverseTarget = false
         }
         guard let undoPlugin = self.undoPlugin,
-            let step = undoPlugin.redoStep(current: self.state, preferredTarget: target)
+            let step = undoPlugin.redoStep(
+                current: self.state,
+                preferredTarget: target,
+                recordUndo: shouldRecordUndo
+            )
         else {
             if case .alreadyRegistered = inverse {
-                originatingManager?.removeAllActions(withTarget: target)
+                Self.removeActions(withTarget: target, from: originatingManager)
                 let targetID = ObjectIdentifier(target)
                 if stepManagers[targetID]?.manager === originatingManager
                     || stepManagers[targetID]?.manager == nil
@@ -979,7 +993,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         if let previousOwner = stepManagers[ObjectIdentifier(step.target)]?.manager,
             previousOwner !== originatingManager
         {
-            previousOwner.removeAllActions(withTarget: step.target)
+            Self.removeActions(withTarget: step.target, from: previousOwner)
         }
         if dropInverseTarget {
             stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
@@ -1008,11 +1022,42 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             pendingEagerInverses.removeAll { $0.target === target }
             let id = ObjectIdentifier(target)
             if let tracked = stepManagers.removeValue(forKey: id) {
-                tracked.manager?.removeAllActions(withTarget: target)
+                Self.removeActions(withTarget: target, from: tracked.manager)
             } else {
-                undoManager?.removeAllActions(withTarget: target)
+                Self.removeActions(withTarget: target, from: undoManager)
             }
         }
+    }
+
+    private static func removeActions(
+        withTarget target: UndoPlugin<State, Action>.UndoStepTarget,
+        from manager: UndoManager?
+    ) {
+        guard let manager else { return }
+        guard manager.isUndoing || manager.isRedoing, manager.groupingLevel > 0 else {
+            manager.removeAllActions(withTarget: target)
+            return
+        }
+        let managerBox = WeakUndoManagerBox(manager: manager)
+        let observerBox = DeferredUndoRemovalObserver()
+        let name: Notification.Name = manager.isUndoing ? .NSUndoManagerDidUndoChange : .NSUndoManagerDidRedoChange
+        let token = NotificationCenter.default.addObserver(
+            forName: name,
+            object: manager,
+            queue: nil
+        ) { _ in
+            observerBox.removeObserver()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    managerBox.manager?.removeAllActions(withTarget: target)
+                }
+            } else {
+                Task { @MainActor in
+                    managerBox.manager?.removeAllActions(withTarget: target)
+                }
+            }
+        }
+        observerBox.install(token)
     }
 
     package func bindEnvironmentUndoManager(_ manager: UndoManager?, token: UUID) {
@@ -1222,6 +1267,28 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 /// teardown hop to `@MainActor`.
 private struct WeakUndoManagerBox: @unchecked Sendable {
     weak var manager: UndoManager?
+}
+
+/// Holds a one-shot `NotificationCenter` observer token for deferred target
+/// removal after `NSUndoManager` finishes an active undo/redo group.
+private final class DeferredUndoRemovalObserver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: (any NSObjectProtocol)?
+
+    func install(_ token: any NSObjectProtocol) {
+        lock.withLock { self.token = token }
+    }
+
+    func removeObserver() {
+        let token = lock.withLock { () -> (any NSObjectProtocol)? in
+            let current = self.token
+            self.token = nil
+            return current
+        }
+        if let token {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
 }
 
 // MARK: - Effect Cancellation Registry

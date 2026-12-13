@@ -388,7 +388,7 @@ Sets `isLoading = true`. Returns a one-shot effect that calls `PaywallService.cu
 
 ### `customerInfoUpdated(EntitlementSnapshot)`
 
-Sets `isPro`, `hasPermanentLicense`, `isInBillingGracePeriod`, and `trial` from the snapshot, clears `isLoading`, and clears `error`. Returns no effect. The plugin emits this internally; your code rarely dispatches it directly. Note that the plugin emits this on **every** snapshot (each `customerInfoStream()` value, every `refreshCustomerInfo`/`restorePurchases`), not only on entitlement changes — observe `PaywallState` (or a value derived from it) for transitions rather than mapping this action directly. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
+For `.live` and `.cache` snapshots, sets `isPro`, `hasPermanentLicense`, `isInBillingGracePeriod`, and `trial` from the snapshot, clears `isLoading`, and clears `error`. For `.cacheSeed` snapshots, populates those four entitlement fields only if no resolved snapshot has arrived yet (leaving `isLoading` and `error` unchanged), and is a no-op once resolved. Always returns no effect. The plugin emits this internally; your code rarely dispatches it directly. Note that the plugin emits this on **every** snapshot (each `customerInfoStream()` value, every `refreshCustomerInfo`/`restorePurchases`), not only on entitlement changes — observe `PaywallState` (or a value derived from it) for transitions rather than mapping this action directly. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
 
 ### `refreshFailed(String)`
 

@@ -3329,7 +3329,6 @@ struct StoreKitPaywallServiceTests {
 
         // 1. clearCache() during transaction.finish() drops pre-clear transaction and in-flight cache.
         do {
-            let serviceBox = Mutex<StoreKitPaywallService?>(nil)
             let finishEntered = AsyncStream<Void>.makeStream()
             let finishGate = SleepGate()
             let backend = FakeStoreKitBackend(products: [product])
@@ -3349,7 +3348,6 @@ struct StoreKitPaywallServiceTests {
                 backend: backend,
                 now: { now }
             )
-            serviceBox.withLock { $0 = service }
 
             let task = Task { try await service.purchase("com.example.life") }
             for await _ in finishEntered.stream { break }
@@ -3367,14 +3365,16 @@ struct StoreKitPaywallServiceTests {
 
         // 2. Revocation update + clearCache() during transaction.finish() cannot resurrect revoked tx.
         do {
-            let serviceBox = Mutex<StoreKitPaywallService?>(nil)
             let finishEntered = AsyncStream<Void>.makeStream()
             let finishGate = SleepGate()
+            let armedRevocationEval = Mutex(false)
             let revocationSeen = AsyncStream<Void>.makeStream()
             let backend = FakeStoreKitBackend(
                 products: [product],
                 onCurrentEntitlements: {
-                    revocationSeen.continuation.yield()
+                    if armedRevocationEval.withLock({ $0 }) {
+                        revocationSeen.continuation.yield()
+                    }
                 }
             )
             let service = StoreKitPaywallService(
@@ -3382,7 +3382,6 @@ struct StoreKitPaywallServiceTests {
                 backend: backend,
                 now: { now }
             )
-            serviceBox.withLock { $0 = service }
             var iter = service.customerInfoStream().makeAsyncIterator()
             _ = try #require(await iter.next())
 
@@ -3400,6 +3399,7 @@ struct StoreKitPaywallServiceTests {
 
             let task = Task { try await service.purchase("com.example.life") }
             for await _ in finishEntered.stream { break }
+            armedRevocationEval.withLock { $0 = true }
             await backend.emitTransactionUpdate(
                 StoreKitTransactionRecord(
                     id: 905,
@@ -3410,6 +3410,7 @@ struct StoreKitPaywallServiceTests {
                 )
             )
             for await _ in revocationSeen.stream { break }
+            armedRevocationEval.withLock { $0 = false }
             service.clearCache()
             await finishGate.release()
 
@@ -3500,6 +3501,279 @@ struct StoreKitPaywallServiceTests {
         await gate.release()
         let expired = try #require(await iter.next())
         #expect(expired.trial == .expired(endedAt: expiresAt))
+    }
+
+    @Test("superseded completePurchase returns committed snapshot and honors syncEpoch and invalidation fences")
+    func completePurchaseAndEvaluateSnapshotRespectCommittedAndInvalidationFences() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        #if !os(visionOS)
+        // 1. Superseded completePurchase returns the newer committed snapshot instead of stale isPro=true.
+        do {
+            let appTxEntered = AsyncStream<Void>.makeStream()
+            let appTxGate = SleepGate()
+            let pauseOnAppTx = Mutex(false)
+            let product = StoreKitProductMetadata(
+                id: "com.example.monthly",
+                displayName: "Monthly",
+                description: "Pro monthly",
+                displayPrice: "$4.99",
+                price: 4.99,
+                productType: .autoRenewable
+            )
+            let backend = FakeStoreKitBackend(
+                appTransaction: StoreKitAppTransactionInfo(
+                    originalPurchaseDate: now.addingTimeInterval(-3600),
+                    originalAppVersion: "200",
+                    environment: .production,
+                    originalPlatform: .iOS
+                ),
+                products: [product],
+                onAppTransaction: {
+                    let shouldPause = pauseOnAppTx.withLock { active -> Bool in
+                        guard active else { return false }
+                        active = false
+                        return true
+                    }
+                    guard shouldPause else { return }
+                    appTxEntered.continuation.yield()
+                    try? await appTxGate.wait()
+                }
+            )
+            let service = StoreKitPaywallService(
+                configuration: .subscriptions(
+                    productIDs: ["com.example.monthly"],
+                    grandfather: Grandfather(iOSBuildBefore: "100")
+                ),
+                backend: backend,
+                now: { now }
+            )
+            var iter = service.customerInfoStream().makeAsyncIterator()
+            _ = try #require(await iter.next())
+
+            let tx = StoreKitTransactionRecord(
+                id: 801,
+                productID: "com.example.monthly",
+                productType: .autoRenewable,
+                purchaseDate: now,
+                expirationDate: now.addingTimeInterval(3600)
+            )
+            await backend.setNextPurchaseOutcome(.success(tx))
+            pauseOnAppTx.withLock { $0 = true }
+
+            let purchaseTask = Task { try await service.purchase("com.example.monthly") }
+            for await _ in appTxEntered.stream { break }
+
+            let revokeFinished = SleepGate()
+            await backend.emitTransactionUpdate(
+                StoreKitTransactionRecord(
+                    id: 801,
+                    productID: "com.example.monthly",
+                    productType: .autoRenewable,
+                    purchaseDate: now,
+                    expirationDate: now.addingTimeInterval(3600),
+                    revocationDate: now.addingTimeInterval(1),
+                    finish: {
+                        await revokeFinished.release()
+                    }
+                )
+            )
+            try await revokeFinished.wait()
+            let latestAfterRevoke = try await service.customerInfo()
+            #expect(latestAfterRevoke.isPro == false)
+
+            await appTxGate.release()
+            let outcome = try await purchaseTask.value
+            guard case .purchased(let purchasedSnapshot) = outcome else {
+                Issue.record("expected .purchased outcome")
+                return
+            }
+            #expect(purchasedSnapshot.isPro == false)
+        }
+
+        // 2. Mid-evaluation verified revocation during appTransaction triggers invalidationEpoch retry.
+        do {
+            let appTxEntered = AsyncStream<Void>.makeStream()
+            let appTxGate = SleepGate()
+            let pauseNextAppTx = Mutex(false)
+            let subTx = StoreKitTransactionRecord(
+                id: 811,
+                productID: "com.example.monthly",
+                productType: .autoRenewable,
+                purchaseDate: now,
+                expirationDate: now.addingTimeInterval(3600)
+            )
+            let backend = FakeStoreKitBackend(
+                entitlements: [subTx],
+                appTransaction: StoreKitAppTransactionInfo(
+                    originalPurchaseDate: now.addingTimeInterval(-3600),
+                    originalAppVersion: "200",
+                    environment: .production,
+                    originalPlatform: .iOS
+                ),
+                onAppTransaction: {
+                    let shouldPause = pauseNextAppTx.withLock { active -> Bool in
+                        guard active else { return false }
+                        active = false
+                        return true
+                    }
+                    guard shouldPause else { return }
+                    appTxEntered.continuation.yield()
+                    try? await appTxGate.wait()
+                }
+            )
+            let service = StoreKitPaywallService(
+                configuration: .subscriptions(
+                    productIDs: ["com.example.monthly"],
+                    grandfather: Grandfather(iOSBuildBefore: "100")
+                ),
+                backend: backend,
+                now: { now }
+            )
+            var iter = service.customerInfoStream().makeAsyncIterator()
+            let initial = try #require(await iter.next())
+            #expect(initial.isPro == true)
+
+            pauseNextAppTx.withLock { $0 = true }
+            let infoTask = Task { try await service.customerInfo() }
+            for await _ in appTxEntered.stream { break }
+
+            let finishEntered = AsyncStream<Void>.makeStream()
+            let revokeFinishGate = SleepGate()
+            await backend.emitTransactionUpdate(
+                StoreKitTransactionRecord(
+                    id: 811,
+                    productID: "com.example.monthly",
+                    productType: .autoRenewable,
+                    purchaseDate: now,
+                    expirationDate: now.addingTimeInterval(3600),
+                    revocationDate: now.addingTimeInterval(1),
+                    finish: {
+                        finishEntered.continuation.yield()
+                        try? await revokeFinishGate.wait()
+                    }
+                )
+            )
+            for await _ in finishEntered.stream { break }
+
+            await appTxGate.release()
+            let snapshot = try await infoTask.value
+            #expect(snapshot.isPro == false)
+
+            await backend.setEntitlements([])
+            await revokeFinishGate.release()
+            #expect((try await service.customerInfo()).isPro == false)
+        }
+
+        // 3. Verified in-flight purchase is preserved when currentEntitlements returns an unverified revocation.
+        do {
+            let product = StoreKitProductMetadata(
+                id: "com.example.life",
+                displayName: "Lifetime",
+                description: "Unlock forever",
+                displayPrice: "$9.99",
+                price: 9.99,
+                productType: .nonConsumable
+            )
+            let verifiedTx = StoreKitTransactionRecord(
+                id: 821,
+                productID: "com.example.life",
+                productType: .nonConsumable,
+                purchaseDate: now
+            )
+            let backend = FakeStoreKitBackend(products: [product])
+            await backend.setNextPurchaseOutcome(.success(verifiedTx))
+            let service = StoreKitPaywallService(
+                configuration: .lifetime(productID: "com.example.life"),
+                backend: backend,
+                now: { now }
+            )
+
+            let outcome = try await service.purchase("com.example.life")
+            guard case .purchased(let initialSnapshot) = outcome else {
+                Issue.record("expected .purchased outcome")
+                return
+            }
+            #expect(initialSnapshot.hasPermanentLicense == true)
+
+            await backend.setEntitlements([
+                StoreKitTransactionRecord(
+                    id: 821,
+                    productID: "com.example.life",
+                    productType: .nonConsumable,
+                    purchaseDate: now,
+                    revocationDate: now.addingTimeInterval(1),
+                    isVerified: false,
+                    verificationFailureReason: "Tampered JWS"
+                )
+            ])
+            let afterUnverified = try await service.customerInfo()
+            #expect(afterUnverified.hasPermanentLicense == true)
+        }
+        #endif
+
+        // 4. Verified revocation recorded in invalidatedPurchasedTransactionIDs filters stale pre-revocation entitlements.
+        do {
+            let evalEntered = AsyncStream<Void>.makeStream()
+            let evalGate = SleepGate()
+            let pauseNextEval = Mutex(false)
+            let tx = StoreKitTransactionRecord(
+                id: 831,
+                productID: "com.example.life",
+                productType: .nonConsumable,
+                purchaseDate: now
+            )
+            let backend = FakeStoreKitBackend(
+                entitlements: [tx],
+                onCurrentEntitlements: {
+                    let shouldPause = pauseNextEval.withLock { active -> Bool in
+                        guard active else { return false }
+                        active = false
+                        return true
+                    }
+                    guard shouldPause else { return }
+                    evalEntered.continuation.yield()
+                    try? await evalGate.wait()
+                }
+            )
+            let service = StoreKitPaywallService(
+                configuration: .lifetime(productID: "com.example.life"),
+                backend: backend,
+                now: { now }
+            )
+            var iter = service.customerInfoStream().makeAsyncIterator()
+            let initial = try #require(await iter.next())
+            #expect(initial.hasPermanentLicense == true)
+
+            pauseNextEval.withLock { $0 = true }
+            let readTask = Task { try await service.customerInfo() }
+            for await _ in evalEntered.stream { break }
+
+            let finishStarted = AsyncStream<Void>.makeStream()
+            let revokeFinishGate = SleepGate()
+            await backend.emitTransactionUpdate(
+                StoreKitTransactionRecord(
+                    id: 831,
+                    productID: "com.example.life",
+                    productType: .nonConsumable,
+                    purchaseDate: now,
+                    revocationDate: now.addingTimeInterval(1),
+                    finish: {
+                        finishStarted.continuation.yield()
+                        try? await revokeFinishGate.wait()
+                    }
+                )
+            )
+            for await _ in finishStarted.stream { break }
+
+            await evalGate.release()
+            let readSnapshot = try await readTask.value
+            #expect(readSnapshot.hasPermanentLicense == false)
+
+            await backend.setEntitlements([])
+            await revokeFinishGate.release()
+            #expect((try await service.customerInfo()).hasPermanentLicense == false)
+        }
     }
 }
 

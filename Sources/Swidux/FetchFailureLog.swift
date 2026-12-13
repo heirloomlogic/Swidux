@@ -277,17 +277,15 @@ package final class FetchFailureLog: Sendable {
         var index = start
         var scanned = 0
         var firstAlphaInRun: String.Index?
-        while index < scalars.endIndex {
+        while index < scalars.endIndex, scanned < maxPrefixScalars {
             if let afterSlashes = hasSchemeSlashes(in: scalars, at: index),
                 let schemeStart = firstAlphaInRun
             {
                 return schemeStart..<afterSlashes
             }
-            guard firstAlphaInRun != nil || scanned < maxPrefixScalars else { return nil }
             let code = scalars[index].value
             if isSchemeScalar(code) {
                 if firstAlphaInRun == nil, isSchemeStart(code) {
-                    if scanned >= maxPrefixScalars { return nil }
                     firstAlphaInRun = index
                 }
             } else {

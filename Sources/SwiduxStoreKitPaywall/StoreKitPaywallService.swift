@@ -67,6 +67,7 @@ public actor StoreKitPaywallService: PaywallService {
     private var evaluationGeneration: UInt64 = 0
     private var committedGeneration: UInt64 = 0
     private var syncEpoch: UInt64 = 0
+    private var invalidationEpoch: UInt64 = 0
     private nonisolated let cacheClearEpoch = Mutex<UInt64>(0)
     private var appliedCacheClearEpoch: UInt64 = 0
     private struct InFlightPurchase: Sendable {
@@ -244,12 +245,13 @@ public actor StoreKitPaywallService: PaywallService {
             try Task.checkCancellation()
             let startEpoch = reconcileCacheClearIfNeeded()
             let generation = beginEvaluation()
-            let snapshot = try await evaluateSnapshot()
+            let evaluated = try await evaluateSnapshot()
             try Task.checkCancellation()
             let endEpoch = reconcileCacheClearIfNeeded()
-            if endEpoch != startEpoch {
+            if endEpoch != startEpoch || evaluated.invalidatedDuringEval {
                 continue
             }
+            let snapshot = evaluated.snapshot
             if generation >= committedGeneration {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
@@ -304,13 +306,14 @@ public actor StoreKitPaywallService: PaywallService {
         for _ in 0..<8 {
             try Task.checkCancellation()
             let generation = beginEvaluation()
-            let snapshot = try await evaluateSnapshot()
+            let evaluated = try await evaluateSnapshot()
             try Task.checkCancellation()
             let endEpoch = reconcileCacheClearIfNeeded()
-            if endEpoch != postSyncEpoch {
+            if endEpoch != postSyncEpoch || evaluated.invalidatedDuringEval {
                 postSyncEpoch = endEpoch
                 continue
             }
+            let snapshot = evaluated.snapshot
             if generation >= committedGeneration {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
@@ -546,14 +549,16 @@ public actor StoreKitPaywallService: PaywallService {
                 let startEpoch = reconcileCacheClearIfNeeded()
                 let generation = beginEvaluation()
                 let included =
-                    (attempt == 0 && startEpoch == purchaseEpoch && shouldPreserveInFlight)
+                    (attempt == 0 && startEpoch == purchaseEpoch && shouldPreserveInFlight
+                        && !invalidatedPurchasedTransactionIDs.contains(transaction.id))
                     ? transaction : nil
-                let snapshot = try await evaluateSnapshot(including: included)
+                let evaluated = try await evaluateSnapshot(including: included)
                 try Task.checkCancellation()
                 let endEpoch = reconcileCacheClearIfNeeded()
-                if endEpoch != startEpoch {
+                if endEpoch != startEpoch || evaluated.invalidatedDuringEval {
                     continue
                 }
+                let snapshot = evaluated.snapshot
                 if generation >= committedGeneration {
                     committedGeneration = generation
                     latestCommittedSnapshot = snapshot
@@ -584,9 +589,9 @@ public actor StoreKitPaywallService: PaywallService {
         while !Task.isCancelled {
             let startEpoch = appliedCacheClearEpoch
             let generation = beginEvaluation()
-            let snapshot: EntitlementSnapshot
+            let evaluated: (snapshot: EntitlementSnapshot, invalidatedDuringEval: Bool)
             do {
-                snapshot = try await evaluateSnapshot()
+                evaluated = try await evaluateSnapshot()
             } catch {
                 let endEpoch = reconcileCacheClearIfNeeded()
                 if endEpoch != startEpoch {
@@ -613,9 +618,10 @@ public actor StoreKitPaywallService: PaywallService {
                 return
             }
             let endEpoch = reconcileCacheClearIfNeeded()
-            if endEpoch != startEpoch {
+            if endEpoch != startEpoch || evaluated.invalidatedDuringEval {
                 continue
             }
+            let snapshot = evaluated.snapshot
             guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
             continuations[id] = continuation
             let current: EntitlementSnapshot
@@ -690,6 +696,12 @@ public actor StoreKitPaywallService: PaywallService {
         statusUpdatesTaskID = nil
     }
 
+    private func recordInvalidatedTransactionID(_ id: UInt64) {
+        if invalidatedPurchasedTransactionIDs.insert(id).inserted {
+            invalidationEpoch &+= 1
+        }
+    }
+
     private func handleTransactionUpdate(_ transaction: StoreKitTransactionRecord) async {
         guard configuration.allProductIDs.contains(transaction.productID) else { return }
         guard transaction.isVerified else {
@@ -701,52 +713,68 @@ public actor StoreKitPaywallService: PaywallService {
         }
         _ = reconcileCacheClearIfNeeded()
         if transaction.revocationDate != nil || transaction.isUpgraded {
-            invalidatedPurchasedTransactionIDs.insert(transaction.id)
+            recordInvalidatedTransactionID(transaction.id)
             inFlightPurchasedTransactions.removeValue(forKey: transaction.id)
         }
         // Finish verified transactions for configured products — including
         // revocations — so StoreKit stops redelivering them on every launch.
         await transaction.finish()
-        let startEpoch = reconcileCacheClearIfNeeded()
-        let generation = beginEvaluation()
-        do {
-            let snapshot = try await evaluateSnapshot()
-            let endEpoch = reconcileCacheClearIfNeeded()
-            guard endEpoch == startEpoch, generation >= committedGeneration else { return }
-            committedGeneration = generation
-            latestCommittedSnapshot = snapshot
-            if snapshot != lastBroadcast {
-                broadcast(snapshot)
-            } else {
-                deliverToUnseededContinuations(snapshot)
-                scheduleTrialExpiryIfNeeded(for: snapshot)
+        for _ in 0..<8 {
+            guard !Task.isCancelled else { return }
+            let startEpoch = reconcileCacheClearIfNeeded()
+            let generation = beginEvaluation()
+            do {
+                let evaluated = try await evaluateSnapshot()
+                let endEpoch = reconcileCacheClearIfNeeded()
+                guard endEpoch == startEpoch else { return }
+                if evaluated.invalidatedDuringEval { continue }
+                guard generation >= committedGeneration else { return }
+                let snapshot = evaluated.snapshot
+                committedGeneration = generation
+                latestCommittedSnapshot = snapshot
+                if snapshot != lastBroadcast {
+                    broadcast(snapshot)
+                } else {
+                    deliverToUnseededContinuations(snapshot)
+                    scheduleTrialExpiryIfNeeded(for: snapshot)
+                }
+                return
+            } catch {
+                logger.warning(
+                    "Entitlement evaluation failed after transaction update: \(error.localizedDescription)"
+                )
+                return
             }
-        } catch {
-            logger.warning(
-                "Entitlement evaluation failed after transaction update: \(error.localizedDescription)"
-            )
         }
     }
 
     private func handleSubscriptionStatusUpdate() async {
-        let startEpoch = reconcileCacheClearIfNeeded()
-        let generation = beginEvaluation()
-        do {
-            let snapshot = try await evaluateSnapshot()
-            let endEpoch = reconcileCacheClearIfNeeded()
-            guard endEpoch == startEpoch, generation >= committedGeneration else { return }
-            committedGeneration = generation
-            latestCommittedSnapshot = snapshot
-            if snapshot != lastBroadcast {
-                broadcast(snapshot)
-            } else {
-                deliverToUnseededContinuations(snapshot)
-                scheduleTrialExpiryIfNeeded(for: snapshot)
+        for _ in 0..<8 {
+            guard !Task.isCancelled else { return }
+            let startEpoch = reconcileCacheClearIfNeeded()
+            let generation = beginEvaluation()
+            do {
+                let evaluated = try await evaluateSnapshot()
+                let endEpoch = reconcileCacheClearIfNeeded()
+                guard endEpoch == startEpoch else { return }
+                if evaluated.invalidatedDuringEval { continue }
+                guard generation >= committedGeneration else { return }
+                let snapshot = evaluated.snapshot
+                committedGeneration = generation
+                latestCommittedSnapshot = snapshot
+                if snapshot != lastBroadcast {
+                    broadcast(snapshot)
+                } else {
+                    deliverToUnseededContinuations(snapshot)
+                    scheduleTrialExpiryIfNeeded(for: snapshot)
+                }
+                return
+            } catch {
+                logger.warning(
+                    "Entitlement evaluation failed after subscription status update: \(error.localizedDescription)"
+                )
+                return
             }
-        } catch {
-            logger.warning(
-                "Entitlement evaluation failed after subscription status update: \(error.localizedDescription)"
-            )
         }
     }
 
@@ -885,45 +913,53 @@ public actor StoreKitPaywallService: PaywallService {
             recordObservedTrialClock(observedWallClock, throttled: false)
         }
         guard !continuations.isEmpty else { return }
-        let startEpoch = reconcileCacheClearIfNeeded()
-        let generation = beginEvaluation()
-        do {
-            let snapshot = try await evaluateSnapshot()
-            let endEpoch = reconcileCacheClearIfNeeded()
-            guard endEpoch == startEpoch, generation >= committedGeneration else { return }
-            committedGeneration = generation
-            latestCommittedSnapshot = snapshot
-            if snapshot != lastBroadcast {
-                broadcast(snapshot)
-            } else {
-                deliverToUnseededContinuations(snapshot)
-                scheduleTrialExpiryIfNeeded(for: snapshot)
-            }
-        } catch {
-            logger.warning(
-                "Entitlement evaluation failed on trial expiry: \(error.localizedDescription)"
-            )
-            guard !Task.isCancelled,
-                reconcileCacheClearIfNeeded() == startEpoch,
-                !continuations.isEmpty,
-                trialExpiryTaskID == nil,
-                generation >= committedGeneration
-            else {
+        for _ in 0..<8 {
+            guard !Task.isCancelled else { return }
+            let startEpoch = reconcileCacheClearIfNeeded()
+            let generation = beginEvaluation()
+            do {
+                let evaluated = try await evaluateSnapshot()
+                let endEpoch = reconcileCacheClearIfNeeded()
+                guard endEpoch == startEpoch else { return }
+                if evaluated.invalidatedDuringEval { continue }
+                guard generation >= committedGeneration else { return }
+                let snapshot = evaluated.snapshot
+                committedGeneration = generation
+                latestCommittedSnapshot = snapshot
+                if snapshot != lastBroadcast {
+                    broadcast(snapshot)
+                } else {
+                    deliverToUnseededContinuations(snapshot)
+                    scheduleTrialExpiryIfNeeded(for: snapshot)
+                }
                 return
-            }
-            let delaySeconds = min(60.0, 5.0 * pow(2.0, Double(min(retryAttempt, 4))))
-            let retryTaskID = UUID()
-            let sleep = self.sleep
-            let nextAttempt = retryAttempt + 1
-            trialExpiryTaskID = retryTaskID
-            trialExpiryTask = Task { [weak self] in
-                do {
-                    try await sleep(.seconds(delaySeconds))
-                } catch {
+            } catch {
+                logger.warning(
+                    "Entitlement evaluation failed on trial expiry: \(error.localizedDescription)"
+                )
+                guard !Task.isCancelled,
+                    reconcileCacheClearIfNeeded() == startEpoch,
+                    !continuations.isEmpty,
+                    trialExpiryTaskID == nil,
+                    generation >= committedGeneration
+                else {
                     return
                 }
-                guard !Task.isCancelled, let self else { return }
-                await self.refreshAfterTrialExpiry(taskID: retryTaskID, retryAttempt: nextAttempt)
+                let delaySeconds = min(60.0, 5.0 * pow(2.0, Double(min(retryAttempt, 4))))
+                let retryTaskID = UUID()
+                let sleep = self.sleep
+                let nextAttempt = retryAttempt + 1
+                trialExpiryTaskID = retryTaskID
+                trialExpiryTask = Task { [weak self] in
+                    do {
+                        try await sleep(.seconds(delaySeconds))
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled, let self else { return }
+                    await self.refreshAfterTrialExpiry(taskID: retryTaskID, retryAttempt: nextAttempt)
+                }
+                return
             }
         }
     }
@@ -937,9 +973,9 @@ public actor StoreKitPaywallService: PaywallService {
 
     private func evaluateSnapshot(
         including justPurchased: StoreKitTransactionRecord? = nil
-    ) async throws -> EntitlementSnapshot {
+    ) async throws -> (snapshot: EntitlementSnapshot, invalidatedDuringEval: Bool) {
         if let mockConfiguration {
-            return mockConfiguration.snapshot
+            return (mockConfiguration.snapshot, false)
         }
         let currentTime = now()
         let startEpoch = reconcileCacheClearIfNeeded()
@@ -949,18 +985,19 @@ public actor StoreKitPaywallService: PaywallService {
         var records = await backend.currentEntitlements()
         let endEpoch = reconcileCacheClearIfNeeded()
         guard endEpoch == startEpoch else {
-            return EntitlementSnapshot()
+            return (EntitlementSnapshot(), false)
         }
         let postFetchTime = max(currentTime, now())
-        for record in records {
+        for record in records where record.isVerified {
             if record.revocationDate != nil || record.isUpgraded {
-                invalidatedPurchasedTransactionIDs.insert(record.id)
+                recordInvalidatedTransactionID(record.id)
             }
             inFlightPurchasedTransactions.removeValue(forKey: record.id)
         }
+        let evaluatedInvalidationEpoch = invalidationEpoch
         let liveRecords = records
         pruneInFlightPurchases(at: postFetchTime, liveRecords: liveRecords)
-        var seenIDs = Set(records.map(\.id))
+        var seenIDs = Set(records.lazy.filter(\.isVerified).map(\.id))
         if let justPurchased,
             !invalidatedPurchasedTransactionIDs.contains(justPurchased.id),
             justPurchased.revocationDate == nil,
@@ -1000,7 +1037,10 @@ public actor StoreKitPaywallService: PaywallService {
                 )
                 continue
             }
-            guard record.revocationDate == nil, !record.isUpgraded else { continue }
+            guard record.revocationDate == nil,
+                !record.isUpgraded,
+                !invalidatedPurchasedTransactionIDs.contains(record.id)
+            else { continue }
             if let expiration = record.expirationDate, expiration <= postFetchTime {
                 if configuration.subscriptionProductIDs.contains(record.productID),
                     record.productType == nil || record.productType == .autoRenewable,
@@ -1059,7 +1099,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
         }
         guard reconcileCacheClearIfNeeded() == startEpoch else {
-            return EntitlementSnapshot()
+            return (EntitlementSnapshot(), false)
         }
 
         if !hasPermanentLicense,
@@ -1086,7 +1126,7 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         guard reconcileCacheClearIfNeeded() == startEpoch else {
-            return EntitlementSnapshot()
+            return (EntitlementSnapshot(), false)
         }
 
         let trial = await resolveTrialStatus(
@@ -1098,13 +1138,14 @@ public actor StoreKitPaywallService: PaywallService {
             now: postFetchTime
         )
 
-        return EntitlementSnapshot(
+        let snapshot = EntitlementSnapshot(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
             isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial,
             source: .live
         )
+        return (snapshot, invalidationEpoch != evaluatedInvalidationEpoch)
     }
 
     private func resolveTrialStatus(
@@ -1382,6 +1423,7 @@ public actor StoreKitPaywallService: PaywallService {
                 record.isVerified,
                 record.revocationDate == nil,
                 !record.isUpgraded,
+                !invalidatedPurchasedTransactionIDs.contains(record.id),
                 record.expirationDate.map({ $0 > currentTime }) ?? true,
                 record.purchaseDate >= transaction.purchaseDate
             else {
