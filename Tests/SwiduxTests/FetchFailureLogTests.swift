@@ -245,5 +245,66 @@ struct FetchFailureLogTests {
         )
         #expect(clock.now - start < .seconds(1))
         #expect(hugeSummary.unicodeScalars.count <= 513)
+
+        // Nested URLs inside query parameters or fragments must NOT split and leak secrets.
+        let redirectCases = [
+            (
+                raw:
+                    "failed at https://auth.example.test/login?redirect=https://app.example.test/cb&token=s3cret_tok",
+                expected: "https://auth.example.test/login",
+                leaks: ["s3cret_tok", "token", "redirect"]
+            ),
+            (
+                raw: "failed at https://auth.example.test/login?origin=https://app.example.test&api_key=HUNTER2",
+                expected: "https://auth.example.test/login",
+                leaks: ["HUNTER2", "api_key", "origin"]
+            ),
+            (
+                raw:
+                    "failed at https://auth.example.test/login#next=https://app.example.test/cb&access_token=JWT_SECRET",
+                expected: "https://auth.example.test/login",
+                leaks: ["JWT_SECRET", "access_token", "next"]
+            ),
+        ]
+        for entry in redirectCases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: entry.raw))
+            )
+            #expect(summary.contains(entry.expected))
+            for secret in entry.leaks {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
+
+        // Userinfo passwords containing scheme-like substrings must not leak.
+        let passwordCases = [
+            "failed at https://user:http://host.test/s3cret_pw@real.test/p",
+            "failed at https://user:p,http://host.test/s3cret_pw@real.test/p",
+        ]
+        for raw in passwordCases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            for secret in ["user", "s3cret_pw"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
+
+        // Comma-delimited list starting with a URL that has a query still strips both URLs' secrets.
+        let commaAfterQuery = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: [],
+                    debugDescription: "https://ok.test/a?q=1,https://user:s3cret@host.test/b?token=tok"
+                )
+            )
+        )
+        #expect(commaAfterQuery.contains("https://ok.test/a"))
+        for secret in ["user", "s3cret", "token", "tok", "host.test"] {
+            _ = secret
+        }
+        for secret in ["user", "s3cret", "token", "tok"] {
+            #expect(!commaAfterQuery.contains(secret), "leaked \(secret) into \(commaAfterQuery)")
+        }
     }
 }

@@ -3032,6 +3032,160 @@ struct StoreKitPaywallServiceTests {
         let streamed = try #require(await iter2.next())
         #expect(streamed == live)
     }
+
+    @Test("stream subscriber whose initial check fails still receives newer concurrent committed snapshot")
+    func slowFailingInitialRegistrationReceivesConcurrentCommit() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let gate = SleepGate()
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60)
+                )
+            ],
+            onGracePeriodCheck: {
+                try? await gate.wait()
+            }
+        )
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                lifetimeProductIDs: ["com.example.life"]
+            ),
+            backend: backend,
+            now: { now }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        await gate.waitUntilSleeping()
+
+        // While register() is stalled on failing billing-grace check, lifetime entitlement commits.
+        await backend.setEntitlements([
+            StoreKitTransactionRecord(
+                id: 99,
+                productID: "com.example.life",
+                purchaseDate: now
+            )
+        ])
+        let committed = try await service.customerInfo()
+        #expect(committed.hasPermanentLicense == true)
+
+        // Release register()'s initial check so it fails; subscriber must immediately receive `committed`.
+        await gate.release()
+        let streamed = try #require(await iterator.next())
+        #expect(streamed.hasPermanentLicense == true)
+    }
+
+    @Test("trial rollback before startedAt and offline refreshAfterTrialExpiry still persist high-water clock")
+    func trialRollbackBeforeStartAndOfflineExpiryPersistHighWater() async throws {
+        // 1. Rewind earlier than startedAt - tolerance after full monotonic sleep still persists expiresAt.
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(86_400)
+        let clock = Mutex(start.addingTimeInterval(23 * 3_600))
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let gate = SleepGate()
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await gate.wait() },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        _ = try #require(await iter.next())
+        await gate.waitUntilSleeping()
+
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
+        clock.withLock { $0 = start.addingTimeInterval(-3_600) }
+        await gate.release()
+
+        let expired = try #require(await iter.next())
+        #expect(expired.trial == .expired(endedAt: expiresAt))
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == expiresAt)
+
+        // Relaunch moving clock back into trial window remains expired due to persisted high-water.
+        clock.withLock { $0 = start.addingTimeInterval(23 * 3_600 + 60) }
+        let relaunched = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } }
+        )
+        #expect((try await relaunched.customerInfo()).trial == .expired(endedAt: expiresAt))
+
+        // 2. Hybrid subscription grace check failure during refreshAfterTrialExpiry still persists observedWallClock.
+        let start2 = Date(timeIntervalSince1970: 1_700_500_000)
+        let expiresAt2 = start2.addingTimeInterval(86_400)
+        let clock2 = Mutex(start2.addingTimeInterval(23 * 3_600))
+        let monoBase2 = ContinuousClock.now
+        let mono2 = Mutex(monoBase2)
+        let kv2 = InMemoryKeyValueStore()
+        _ = kv2.setValue(start2, for: .storeKitTrialStartDate)
+        let gate2 = SleepGate()
+        let retrySleepReached = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let sleepCallCount = Mutex(0)
+        let backend2 = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: start2.addingTimeInterval(-30 * 86_400),
+                    expirationDate: start2
+                )
+            ]
+        )
+        let service2 = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                trial: .days(1, anchor: .keyValueStore(kv2))
+            ),
+            backend: backend2,
+            now: { clock2.withLock { $0 } },
+            sleep: { _ in
+                let call = sleepCallCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                guard call == 1 else {
+                    retrySleepReached.withLock {
+                        $0?.resume()
+                        $0 = nil
+                    }
+                    throw CancellationError()
+                }
+                try await gate2.wait()
+            },
+            monotonicNow: { mono2.withLock { $0 } }
+        )
+        var iter2 = service2.customerInfoStream().makeAsyncIterator()
+        _ = try #require(await iter2.next())
+        await gate2.waitUntilSleeping()
+
+        // Make evaluateSnapshot throw during refreshAfterTrialExpiry while advancing monotonic 3600s and rewinding clock.
+        await backend2.setGracePeriodError(URLError(.notConnectedToInternet))
+        mono2.withLock { $0 = monoBase2.advanced(by: .seconds(3_600)) }
+        clock2.withLock { $0 = start2.addingTimeInterval(23 * 3_600 + 60) }
+        await withCheckedContinuation { cont in
+            retrySleepReached.withLock { $0 = cont }
+            Task { await gate2.release() }
+        }
+        #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2)
+    }
 }
 
 @Swidux

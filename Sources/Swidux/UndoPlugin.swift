@@ -50,11 +50,24 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         package let state: State
         package let target: UndoStepTarget
         package let evicted: UndoStepTarget?
+        package let orphanedTarget: UndoStepTarget?
+
+        package init(
+            state: State,
+            target: UndoStepTarget,
+            evicted: UndoStepTarget?,
+            orphanedTarget: UndoStepTarget? = nil
+        ) {
+            self.state = state
+            self.target = target
+            self.evicted = evicted
+            self.orphanedTarget = orphanedTarget
+        }
     }
 
     private struct SnapshotEntry {
         let state: State
-        let target: UndoStepTarget
+        var target: UndoStepTarget
     }
 
     private var undoStack: [SnapshotEntry?] = []
@@ -184,7 +197,10 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     }
 
     /// Restores the previous state along with the step's `UndoStepTarget`.
-    package func undoStep(current: State) -> StepResult? {
+    package func undoStep(
+        current: State,
+        preferredTarget: UndoStepTarget? = nil
+    ) -> StepResult? {
         guard canUndo else { return nil }
         var popped: SnapshotEntry?
         while undoStack.count > undoHead {
@@ -198,17 +214,37 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
             undoHead = 0
             return nil
         }
+        var resultTarget = previous.target
+        var orphanedTarget: UndoStepTarget?
+        if let preferredTarget, preferredTarget !== previous.target {
+            var matchedIndex: Int?
+            for index in undoHead..<undoStack.count where undoStack[index]?.target === preferredTarget {
+                matchedIndex = index
+                break
+            }
+            if let matchedIndex {
+                undoStack[matchedIndex]?.target = previous.target
+            } else {
+                orphanedTarget = previous.target
+            }
+            resultTarget = preferredTarget
+        }
         if undoHead >= undoStack.count {
             undoStack.removeAll()
             undoHead = 0
         } else {
             compactUndoStackIfNeeded()
         }
-        redoStack.append(SnapshotEntry(state: current, target: previous.target))
+        redoStack.append(SnapshotEntry(state: current, target: resultTarget))
         lastWasCoalescing = false
         var restored = current
         State.applyRestore(from: previous.state, to: &restored)
-        return StepResult(state: restored, target: previous.target, evicted: nil)
+        return StepResult(
+            state: restored,
+            target: resultTarget,
+            evicted: nil,
+            orphanedTarget: orphanedTarget
+        )
     }
 
     /// Re-applies a previously undone state, honoring `SwiduxObservable.restoresOnUndo`.
@@ -224,11 +260,24 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
 
     /// Re-applies a previously undone state along with the step's
     /// `UndoStepTarget` and any step evicted past `maxDepth`.
-    package func redoStep(current: State) -> StepResult? {
+    package func redoStep(
+        current: State,
+        preferredTarget: UndoStepTarget? = nil
+    ) -> StepResult? {
         guard let next = redoStack.popLast() else { return nil }
+        var resultTarget = next.target
+        var orphanedTarget: UndoStepTarget?
+        if let preferredTarget, preferredTarget !== next.target {
+            if let matchedIndex = redoStack.firstIndex(where: { $0.target === preferredTarget }) {
+                redoStack[matchedIndex].target = next.target
+            } else {
+                orphanedTarget = next.target
+            }
+            resultTarget = preferredTarget
+        }
         var evicted: UndoStepTarget?
         if maxDepth > 0 {
-            undoStack.append(SnapshotEntry(state: current, target: next.target))
+            undoStack.append(SnapshotEntry(state: current, target: resultTarget))
             if (undoStack.count - undoHead) > maxDepth {
                 if let evictedEntry = undoStack[undoHead] {
                     evicted = evictedEntry.target
@@ -241,7 +290,12 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         lastWasCoalescing = false
         var restored = current
         State.applyRestore(from: next.state, to: &restored)
-        return StepResult(state: restored, target: next.target, evicted: evicted)
+        return StepResult(
+            state: restored,
+            target: resultTarget,
+            evicted: evicted,
+            orphanedTarget: orphanedTarget
+        )
     }
 
     private func compactUndoStackIfNeeded() {

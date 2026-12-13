@@ -583,7 +583,19 @@ public actor StoreKitPaywallService: PaywallService {
                 )
                 guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
                 continuations[id] = continuation
-                unseededContinuationIDs.insert(id)
+                if generation < committedGeneration,
+                    let newer = latestCommittedSnapshot
+                {
+                    if lastBroadcast == nil || newer != lastBroadcast {
+                        broadcast(newer)
+                    } else {
+                        continuation.yield(newer)
+                        deliverToUnseededContinuations(newer)
+                        scheduleTrialExpiryIfNeeded(for: newer)
+                    }
+                } else {
+                    unseededContinuationIDs.insert(id)
+                }
                 return
             }
             let endEpoch = reconcileCacheClearIfNeeded()
@@ -811,7 +823,7 @@ public actor StoreKitPaywallService: PaywallService {
         }
     }
 
-    private func recordObservedTrialClock(_ observed: Date) {
+    private func recordObservedTrialClock(_ observed: Date, throttled: Bool = true) {
         _ = reconcileCacheClearIfNeeded()
         highestObservedClock = highestObservedClock.map { max($0, observed) } ?? observed
         guard let trialConfig = configuration.trial else { return }
@@ -825,7 +837,11 @@ public actor StoreKitPaywallService: PaywallService {
         let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
         switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
         case .found(let persistedLastSeen):
-            if observed.timeIntervalSince(persistedLastSeen) >= writeInterval {
+            let shouldWrite =
+                throttled
+                ? observed.timeIntervalSince(persistedLastSeen) >= writeInterval
+                : observed > persistedLastSeen
+            if shouldWrite {
                 _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
             }
         case .missing:
@@ -845,10 +861,10 @@ public actor StoreKitPaywallService: PaywallService {
         trialExpiryTask = nil
         trialExpiryTaskID = nil
         scheduledTrialExpiryDate = nil
-        guard !continuations.isEmpty else { return }
         if let observedWallClock {
-            highestObservedClock = highestObservedClock.map { max($0, observedWallClock) } ?? observedWallClock
+            recordObservedTrialClock(observedWallClock, throttled: false)
         }
+        guard !continuations.isEmpty else { return }
         let startEpoch = reconcileCacheClearIfNeeded()
         let generation = beginEvaluation()
         do {
@@ -1117,9 +1133,6 @@ public actor StoreKitPaywallService: PaywallService {
             return .expired(endedAt: startedAt)
         }
         let expiresAt = startedAt.addingTimeInterval(trialConfig.durationInterval)
-        if currentTime < startedAt.addingTimeInterval(-trialConfig.clockSkewToleranceInterval) {
-            return .expired(endedAt: expiresAt)
-        }
 
         let anchorStore: any SecureKeyValueStore =
             switch trialConfig.anchor.storage {
@@ -1148,17 +1161,23 @@ public actor StoreKitPaywallService: PaywallService {
             break
         }
 
-        if let highWater,
-            currentTime < highWater.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
-        {
-            highestObservedClock = highWater
-            switch lastSeenLookup {
-            case .missing:
-                _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
-            case .found(let persistedLastSeen) where highWater > persistedLastSeen:
-                _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
-            case .found, .unreadable, .undecodable:
-                break
+        let rolledBackBeforeStart =
+            currentTime < startedAt.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+        let rolledBackBeforeHighWater =
+            highWater.map {
+                currentTime < $0.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+            } ?? false
+        if rolledBackBeforeStart || rolledBackBeforeHighWater {
+            if let highWater {
+                highestObservedClock = highWater
+                switch lastSeenLookup {
+                case .missing:
+                    _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
+                case .found(let persistedLastSeen) where highWater > persistedLastSeen:
+                    _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
+                case .found, .unreadable, .undecodable:
+                    break
+                }
             }
             return .expired(endedAt: expiresAt)
         }

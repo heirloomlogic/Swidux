@@ -165,7 +165,7 @@ public struct ParentalChallengeSource: Sendable {
 }
 ```
 
-- `ParentalChallengeSource.standard` — random two-digit and multiplication challenges suited for adults: addition adds two-digit operands (`15...49`) whose ones digits carry; subtraction borrows across two digits (`30...87` minus `11...<tens−1>9`, always yielding positive differences); multiplication pairs `6...12 × 7...12`.
+- `ParentalChallengeSource.standard` — random two-digit and multiplication challenges suited for adults: addition adds two-digit operands (`15...49` plus `11...49`) whose ones digits carry; subtraction borrows across two digits (`30...87` minus `11...<tens−1>9`, always yielding positive differences); multiplication pairs `6...12 × 7...12`.
 - `ParentalChallengeSource.fixed(_:)` — always returns the supplied challenge. Use this in tests.
 
 ## Action semantics

@@ -914,11 +914,12 @@ struct AnalyticsPluginTests {
     func cancellingFlushUnblocksPromptly() async throws {
         let service = HangingAnalyticsService()
         let plugin = makePlugin(service: service)
+        defer { plugin.cancel() }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
 
         let task = Task { await plugin.flush() }
-        try await Task.sleep(for: .milliseconds(20))
+        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
         let clock = ContinuousClock()
         let elapsed = await clock.measure {
             task.cancel()
@@ -932,11 +933,12 @@ struct AnalyticsPluginTests {
     func cancellingTimedFlushUnblocksPromptly() async throws {
         let service = HangingAnalyticsService()
         let plugin = makePlugin(service: service)
+        defer { plugin.cancel() }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
 
         let task = Task { await plugin.flush(timeout: .seconds(30)) }
-        try await Task.sleep(for: .milliseconds(20))
+        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
         let clock = ContinuousClock()
         let elapsed = await clock.measure {
             task.cancel()

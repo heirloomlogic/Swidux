@@ -121,18 +121,14 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         var slice = state[keyPath: stateKeyPath]
         let rehydration = retryHydrationIfNeeded(state: &slice)
         let before = makeLockout(for: slice)
-        var lifted = reduceLocal(state: &slice, action: local)
+        var armedExpiry = false
+        var lifted = reduceLocal(state: &slice, action: local, armedExpiry: &armedExpiry)
         if case .found(_, mergedNewCooldown: true) = rehydration,
-            slice.pendingReason != nil
+            !armedExpiry,
+            slice.pendingReason != nil,
+            let deadline = cooldownDeadline(&slice)
         {
-            switch local {
-            case .request, .cooldownExpired:
-                break
-            default:
-                if let deadline = cooldownDeadline(&slice) {
-                    lifted = .merge(lifted, expiry(at: deadline).map(toRootAction))
-                }
-            }
+            lifted = .merge(lifted, expiry(at: deadline).map(toRootAction))
         }
         state[keyPath: stateKeyPath] = slice
         let after = makeLockout(for: slice)
@@ -278,7 +274,8 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
 
     private func reduceLocal(
         state: inout ParentalGateState,
-        action: ParentalGateAction
+        action: ParentalGateAction,
+        armedExpiry: inout Bool
     ) -> Effect<RootAction>? {
         switch action {
         case .request(let reason):
@@ -305,6 +302,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             guard let deadline = cooldownDeadline(&state) else {
                 return wasPinned ? Effect.cancel(id: expiryID).map(toRootAction) : nil
             }
+            armedExpiry = true
             return expiry(at: deadline).map(toRootAction)
 
         case .dismiss:
@@ -376,6 +374,9 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                     deadline = cooldownClock.pin(until, remaining: cooldown)
                 }
             }
+            if deadline != nil {
+                armedExpiry = true
+            }
             return .merge(
                 deadline == nil ? cancelStaleExpiry : nil,
                 Effect.send(toRootAction(.answerRejected)),
@@ -393,6 +394,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 // Early — a stale expiry from an earlier cooldown, or a deadline
                 // re-pinned since this timer was armed. Wait out the rest rather
                 // than drop it: nothing else may be left to send it.
+                armedExpiry = true
                 return expiry(at: deadline).map(toRootAction)
             }
             clearCooldownState(&state)
@@ -443,40 +445,64 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             return pinned
         }
         let now = self.now()
-        guard until > now else {
-            clearCooldownState(&state)
-            return nil
-        }
-        let latest = now.addingTimeInterval(cooldown.timeInterval)
-        let clamped = until > latest
-        if clamped {
-            until = latest
-            state.cooldownUntil = latest
-        }
-        let rawRemaining = until.timeIntervalSince(now)
-        let boundedRemaining =
-            rawRemaining.isFinite
-            ? min(max(0, rawRemaining), Self.maxRemainingSeconds)
-            : Self.maxRemainingSeconds
-        let startedAt: TimeInterval
-        let duration: TimeInterval
-        if !clamped,
-            let storedStart = state.cooldownStartedAtUptime,
+        let maxAllowed = min(cooldown.timeInterval, Self.maxRemainingSeconds)
+        if let storedStart = state.cooldownStartedAtUptime,
             let storedDuration = state.cooldownDuration,
             storedStart.isFinite,
             storedStart >= 0,
             storedDuration.isFinite,
             storedDuration > 0
         {
-            startedAt = storedStart
-            duration = storedDuration
-        } else {
-            startedAt = uptime()
-            duration = clamped ? cooldown.timeInterval : boundedRemaining
+            let currentUptime = uptime()
+            if currentUptime.isFinite && currentUptime >= storedStart {
+                let monotonicRemaining = storedDuration - (currentUptime - storedStart)
+                guard monotonicRemaining > 0 else {
+                    clearCooldownState(&state)
+                    return nil
+                }
+                let wallRemaining = until.timeIntervalSince(now)
+                let startedAt: TimeInterval
+                let duration: TimeInterval
+                let remaining: TimeInterval
+                if monotonicRemaining > maxAllowed {
+                    remaining = maxAllowed
+                    until = now.addingTimeInterval(maxAllowed)
+                    state.cooldownUntil = until
+                    startedAt = currentUptime
+                    duration = maxAllowed
+                } else {
+                    remaining = min(monotonicRemaining, storedDuration)
+                    if !(wallRemaining > 0 && abs(wallRemaining - remaining) <= 1.0) {
+                        until = now.addingTimeInterval(remaining)
+                        state.cooldownUntil = until
+                    }
+                    startedAt = storedStart
+                    duration = storedDuration
+                }
+                state.cooldownStartedAtUptime = startedAt
+                state.cooldownDuration = duration
+                activeCooldownMeta = (until, startedAt, duration)
+                return cooldownClock.pin(until, remaining: .seconds(remaining))
+            }
         }
+        guard until > now else {
+            clearCooldownState(&state)
+            return nil
+        }
+        let latest = now.addingTimeInterval(maxAllowed)
+        if until > latest {
+            until = latest
+            state.cooldownUntil = latest
+        }
+        let rawRemaining = until.timeIntervalSince(now)
+        let boundedRemaining =
+            rawRemaining.isFinite
+            ? min(max(0, rawRemaining), maxAllowed)
+            : maxAllowed
+        let startedAt = uptime()
         state.cooldownStartedAtUptime = startedAt
-        state.cooldownDuration = duration
-        activeCooldownMeta = (until, startedAt, duration)
+        state.cooldownDuration = boundedRemaining
+        activeCooldownMeta = (until, startedAt, boundedRemaining)
         return cooldownClock.pin(until, remaining: .seconds(boundedRemaining))
     }
 
