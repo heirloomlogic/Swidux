@@ -58,6 +58,7 @@ public actor SimulatedPaywallService: PaywallService {
     public private(set) var artificialDelay: Duration = .zero
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     private let logger: Logger
 
     /// Creates a simulated paywall service with an initial entitlement.
@@ -97,11 +98,13 @@ public actor SimulatedPaywallService: PaywallService {
         sleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await ContinuousClock().sleep(for: $0)
         },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         subsystem: String = "swidux",
         category: String = "Paywall"
     ) {
         self.now = now
         self.sleep = sleep
+        self.monotonicNow = monotonicNow
         let seed = EntitlementSnapshot(
             isPro: isPro || isInBillingGracePeriod,
             hasPermanentLicense: hasPermanentLicense,
@@ -440,6 +443,7 @@ public actor SimulatedPaywallService: PaywallService {
         trialExpiryTaskID = taskID
         let now = self.now
         let sleep = self.sleep
+        let monotonicNow = self.monotonicNow
         trialExpiryTask = Task { [weak self] in
             let maxChunkSeconds: TimeInterval = 86_400
             var lastWallClock = now()
@@ -455,13 +459,17 @@ public actor SimulatedPaywallService: PaywallService {
                 let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
-                let monotonicStart = ContinuousClock.now
+                let monotonicStart = monotonicNow()
                 do {
                     try await sleep(.seconds(sleepSeconds))
                 } catch {
                     return
                 }
-                remainingBudget -= monotonicStart.duration(to: .now).timeInterval
+                let elapsed = max(0, monotonicStart.duration(to: monotonicNow()).timeInterval)
+                remainingBudget -= elapsed
+                if elapsed > 0 {
+                    lastWallClock = lastWallClock.addingTimeInterval(elapsed)
+                }
             }
             guard !Task.isCancelled, let self else { return }
             await self.refreshAfterTrialExpiry(

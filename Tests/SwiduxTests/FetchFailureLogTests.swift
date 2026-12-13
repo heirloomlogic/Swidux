@@ -200,4 +200,50 @@ struct FetchFailureLogTests {
         #expect(capped.hasSuffix("\u{2026}"))
         #expect(String(capped.dropLast()) == String(repeating: "x", count: 512))
     }
+
+    @Test("embedded URL scrubbing stays linear on 64 KB payloads, preserves IPv6, and strips multi-URL secrets")
+    func embeddedURLScrubbingHandlesLargePayloadsAndNonWhitespaceDelimiters() {
+        let cases = [
+            "https://ok.test/a,https://user:s3cret@host.test/b?token=tok",
+            #"["https://ok.test/a","https://user:s3cret@host.test/b?token=tok"]"#,
+            #"https://ok.test/a"https://user:s3cret@host.test/b"#,
+        ]
+        for raw in cases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            for secret in ["user", "s3cret", "token", "tok"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+            #expect(summary.contains("https://ok.test/a"))
+            #expect(summary.contains("https://host.test/b"))
+        }
+
+        let ipv6WithPort = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: [],
+                    debugDescription: "failed at http://[::1]:8080/flags?token=s3cret"
+                )
+            )
+        )
+        #expect(ipv6WithPort.contains("http://[::1]:8080/flags"))
+        #expect(!ipv6WithPort.contains("s3cret"))
+
+        let ipv6Bare = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: [], debugDescription: "failed at http://[::1]")
+            )
+        )
+        #expect(ipv6Bare.contains("http://[::1]"))
+
+        let hugePayload = String(repeating: "http://a ", count: 8_000)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let hugeSummary = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: hugePayload))
+        )
+        #expect(clock.now - start < .seconds(1))
+        #expect(hugeSummary.unicodeScalars.count <= 513)
+    }
 }

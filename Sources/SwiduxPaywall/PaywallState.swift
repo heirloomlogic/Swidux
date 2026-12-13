@@ -92,7 +92,16 @@ public nonisolated struct PaywallState: Sendable, Equatable {
             }
         let currentTime = now()
         let maxCacheAgeInterval = max(0, maxCacheAge.timeInterval)
-        guard let cached,
+        guard let cached else {
+            return PaywallState()
+        }
+        if let updated = cached.advancedForReadIfNeeded(
+            maxCacheAgeInterval: maxCacheAgeInterval,
+            currentTime: currentTime
+        ) {
+            _ = store.setValue(updated, for: .lastKnownEntitlement)
+        }
+        guard
             let snapshot = cached.usableSnapshot(
                 maxCacheAgeInterval: maxCacheAgeInterval,
                 currentTime: currentTime,
@@ -101,12 +110,6 @@ public nonisolated struct PaywallState: Sendable, Equatable {
             )
         else {
             return PaywallState()
-        }
-        if let updated = cached.advancedForReadIfNeeded(
-            maxCacheAgeInterval: maxCacheAgeInterval,
-            currentTime: currentTime
-        ) {
-            _ = store.setValue(updated, for: .lastKnownEntitlement)
         }
         return PaywallState(
             isPro: snapshot.isPro,

@@ -103,7 +103,18 @@ func enclosingContainerAccessCap(in lexicalContext: [Syntax]) -> AccessLevel? {
             cap = min(cap, effective)
             continue
         }
-        let declared = AccessLevel(container.modifiers) ?? .internal
+        let declared: AccessLevel
+        if let explicit = AccessLevel(container.modifiers) {
+            declared = explicit
+        } else if index + 1 < containers.count,
+            containers[index + 1].is(ExtensionDeclSyntax.self),
+            let extAccess = AccessLevel(containers[index + 1].modifiers)
+        {
+            let isExtensionOutermost = index + 1 == containers.count - 1
+            declared = (isExtensionOutermost && extAccess == .private) ? .fileprivate : extAccess
+        } else {
+            declared = .internal
+        }
         let effective: AccessLevel = (isOutermost && declared == .private) ? .fileprivate : declared
         cap = min(cap, effective)
     }

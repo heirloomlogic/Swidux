@@ -643,23 +643,20 @@ struct StoreUndoManagerTests {
     }
 
     @Test("deallocating a store off the main thread still removes its steps from UndoManager")
-    func offMainThreadStoreDeinitRemovesSteps() async {
+    func offMainThreadStoreDeinitRemovesSteps() async throws {
         let undoManager = UndoManager()
-        do {
+        let boxed: UncheckedStoreBox<TestState, TestAction> = {
             let a = TestEntity(name: "a")
             let store = Self.makeStore(a)
             store.undoManager = undoManager
             event(undoManager) { store.send(.rename(a.id, "b")) }
             #expect(undoManager.canUndo)
-
-            let boxed = UncheckedStoreBox(store: store)
-            await Task.detached {
-                _ = boxed.take()
-            }.value
-        }
-        for _ in 0..<100 where undoManager.canUndo {
-            await Task.yield()
-        }
+            return UncheckedStoreBox(store: store)
+        }()
+        await Task.detached {
+            _ = boxed.take()
+        }.value
+        try await poll(until: { !undoManager.canUndo })
         #expect(!undoManager.canUndo)
     }
 
@@ -1002,6 +999,68 @@ struct StoreUndoManagerTests {
             #expect(store.items.first { $0.id == a.id }?.name == "v1")
             #expect(!undoA.canUndo, "v1 step must have been evicted from undoA")
         }
+
+        // 4. Re-entrant undoA.undo()/redo() while dispatching after switching to undoB
+        // preserves stepManagers ownership for clearUndoHistory() and eviction.
+        do {
+            let holder = StoreHolder()
+            var didReentrantUndo = false
+            var didReentrantRedo = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    switch action {
+                    case .rename(let id, let name):
+                        if name == "trigger-undo", !didReentrantUndo {
+                            didReentrantUndo = true
+                            undoA.undo()
+                        } else if name == "trigger-redo", !didReentrantRedo {
+                            didReentrantRedo = true
+                            undoA.redo()
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                        return nil
+                    default:
+                        return nil
+                    }
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action {
+                        return name != "trigger-undo" && name != "trigger-redo"
+                    }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+            store.undoManager = undoB
+
+            store.send(.rename(a.id, "trigger-undo"))
+            #expect(undoA.canRedo)
+            #expect(!undoB.canRedo)
+            store.clearUndoHistory()
+            #expect(!undoA.canRedo, "re-entrant undo inverse on undoA must be tracked for clearUndoHistory")
+
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v2"))
+            undoA.endUndoGrouping()
+            undoA.undo()
+            store.undoManager = nil
+
+            store.send(.rename(a.id, "trigger-redo"))
+            #expect(undoA.canUndo)
+            store.clearUndoHistory()
+            #expect(!undoA.canUndo, "re-entrant redo inverse on undoA must be tracked for clearUndoHistory")
+            _ = holder
+        }
     }
 }
 
@@ -1114,9 +1173,7 @@ extension StoreTests {
         waiter?.cancel()
         _ = await waiter?.result
         waiter = nil
-        for _ in 0..<20 where weakStore != nil {
-            await Task.yield()
-        }
+        try await poll(until: { weakStore == nil })
         #expect(weakStore == nil)
     }
 }

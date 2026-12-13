@@ -57,6 +57,7 @@ struct StoreKitPaywallServiceTests {
         #expect(expired.trial == .expired(endedAt: installDate.addingTimeInterval(14 * 86_400)))
 
         // User purchases the one-time lifetime unlock.
+        #if !os(visionOS)
         let finishTracker = FinishTracker()
         let tx = StoreKitTransactionRecord(
             id: 101,
@@ -84,6 +85,7 @@ struct StoreKitPaywallServiceTests {
         // Stream subscriber receives the unlocked snapshot immediately.
         let streamedUnlocked = await iterator.next()
         #expect(streamedUnlocked == unlocked)
+        #endif
     }
 
     @Test("active trial automatically emits .expired on customerInfoStream when deadline arrives")
@@ -515,6 +517,7 @@ struct StoreKitPaywallServiceTests {
 
     @Test("purchase handles pending, userCancelled, unconfigured, unverified, and unknown outcomes")
     func purchaseOutcomes() async throws {
+        #if !os(visionOS)
         let backend = FakeStoreKitBackend()
         let service = StoreKitPaywallService(
             configuration: .lifetime(productID: "com.example.life"),
@@ -555,6 +558,7 @@ struct StoreKitPaywallServiceTests {
             _ = try await service.purchase("com.example.life")
         }
         #expect(finishTracker.finishedIDs.isEmpty, "unverified transactions must never be finished")
+        #endif
     }
 
     // MARK: - Transaction.updates & Restore
@@ -719,6 +723,7 @@ struct StoreKitPaywallServiceTests {
         #expect(state.paywall.trial.isActive == true)
 
         // 2. Purchase lifetime unlock through StoreKitPaywallService.
+        #if !os(visionOS)
         let tx = StoreKitTransactionRecord(
             id: 500,
             productID: "com.heirloomlogic.gibbous.lifetime",
@@ -741,6 +746,7 @@ struct StoreKitPaywallServiceTests {
         #expect(state.paywall.isPaid == true)
         #expect(state.paywall.trial == .none)
         #expect(kvStore.value(.lastKnownEntitlement)?.hasPermanentLicense == true)
+        #endif
     }
 
     // MARK: - Hardening coverage
@@ -2383,6 +2389,7 @@ struct StoreKitPaywallServiceTests {
 
         // Concurrent purchase recorded after clock jumped forward +120s during currentEntitlements()
         // is retained by postFetchTime (and negative clock skew >= -60s stays valid).
+        #if !os(visionOS)
         let clock2 = Mutex(baseTime)
         let gate2 = SleepGate()
         let calls2 = Mutex(0)
@@ -2426,10 +2433,12 @@ struct StoreKitPaywallServiceTests {
         clock2.withLock { $0 = baseTime.addingTimeInterval(90) }
         let skewedSnapshot = try await service2.customerInfo()
         #expect(skewedSnapshot.hasPermanentLicense == true)
+        #endif
     }
 
     @Test("unconfigured verified transaction in same subscriptionGroupID supersedes in-flight purchase")
     func unconfiguredGroupTransactionSupersedesInFlight() async throws {
+        #if !os(visionOS)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let monthlyInFlight = StoreKitTransactionRecord(
             id: 1,
@@ -2460,10 +2469,12 @@ struct StoreKitPaywallServiceTests {
         await backend.setEntitlements([unconfiguredAnnual])
         let refreshed = try await service.customerInfo()
         #expect(refreshed.isPro == false)
+        #endif
     }
 
     @Test("completePurchase returns verified purchase snapshot when concurrent restore advances generation")
     func completePurchaseRaceReturnsVerifiedSnapshot() async throws {
+        #if !os(visionOS)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let purchaseRecord = StoreKitTransactionRecord(
             id: 77,
@@ -2508,6 +2519,7 @@ struct StoreKitPaywallServiceTests {
             return
         }
         #expect(purchasedSnapshot.isPro == true)
+        #endif
     }
 
     @Test("Transaction.updates listener stays active across subscriber disconnects without explicit startListening")
@@ -2839,6 +2851,186 @@ struct StoreKitPaywallServiceTests {
         let rolledBack = try #require(await iter.next())
         #expect(rolledBack.trial == .expired(endedAt: start.addingTimeInterval(7 * 86_400)))
         #expect(rolledBack.isPro == false)
+    }
+
+    #if canImport(UIKit) && !os(watchOS)
+    @Test("purchase(_:confirmIn:) overloads type-check for product ID and StoreKitProduct")
+    func purchaseConfirmInOverloadsTypeCheck() {
+        let byID: (StoreKitPaywallService) -> (String, UIScene) async throws -> StoreKitPurchaseResult =
+            { service in { try await service.purchase($0, confirmIn: $1) } }
+        let byProduct: (StoreKitPaywallService) -> (StoreKitProduct, UIScene) async throws -> StoreKitPurchaseResult =
+            { service in { try await service.purchase($0, confirmIn: $1) } }
+        _ = (byID, byProduct)
+    }
+    #endif
+
+    @Test("trial expiry advances lastWallClock monotonically across sleep and persists rollback high-water")
+    func trialExpirySleepAdvancesLastWallClockAndPersistsRollbackHighWater() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(86_400)
+        // Start in the final hour of a 1-day trial so sleep is 3600s.
+        let clock = Mutex(start.addingTimeInterval(23 * 3_600))
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let gate = SleepGate()
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await gate.wait() },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        let initial = try #require(await iter.next())
+        #expect(initial.trial.isActive == true)
+        await gate.waitUntilSleeping()
+
+        // After 3600s real monotonic time, rewind wall clock 59m back to start + 23h + 60s.
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
+        clock.withLock { $0 = start.addingTimeInterval(23 * 3_600 + 60) }
+        await gate.release()
+
+        let expired = try #require(await iter.next())
+        #expect(expired.trial == .expired(endedAt: expiresAt))
+        #expect(expired.isPro == false)
+        // Both persisted high-water and clearCache/relaunch preserve expiration at the rewound clock.
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == expiresAt)
+        #expect(service.clearCache() == true)
+        let afterClear = try await service.customerInfo()
+        #expect(afterClear.trial == .expired(endedAt: expiresAt))
+        #expect(afterClear.isGateSatisfied == false)
+
+        let relaunched = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } }
+        )
+        let afterRelaunch = try await relaunched.customerInfo()
+        #expect(afterRelaunch.trial == .expired(endedAt: expiresAt))
+        #expect(afterRelaunch.isGateSatisfied == false)
+    }
+
+    @Test("trial expiry persists chunk wakeup clock and resists clearCache and relaunch rollback")
+    func trialHighWaterPersistedAcrossWakeupsAndClearCache() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(7 * 86_400)
+        let clock = Mutex(start)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let chunk1Gate = SleepGate()
+        let chunk2Gate = SleepGate()
+        let chunkIndex = Mutex(0)
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(7, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                let index = chunkIndex.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if index == 1 {
+                    try await chunk1Gate.wait()
+                } else {
+                    try await chunk2Gate.wait()
+                }
+            }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        _ = try #require(await iter.next())
+        await chunk1Gate.waitUntilSleeping()
+
+        // Wake after advancing to Day 3; chunk 2 wakeup records Day 3 to persistent storage.
+        let day3 = start.addingTimeInterval(3 * 86_400)
+        clock.withLock { $0 = day3 }
+        await chunk1Gate.release()
+        await chunk2Gate.waitUntilSleeping()
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == day3)
+
+        // Roll back to Day 1, release chunk 2, then test clearCache() and relaunch at Day 1.
+        let day1 = start.addingTimeInterval(86_400)
+        clock.withLock { $0 = day1 }
+        await chunk2Gate.release()
+
+        let rolledBack = try #require(await iter.next())
+        #expect(rolledBack.trial == .expired(endedAt: expiresAt))
+
+        #expect(service.clearCache() == true)
+        let afterClear = try await service.customerInfo()
+        #expect(afterClear.trial == .expired(endedAt: expiresAt))
+
+        let relaunched = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(7, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } }
+        )
+        let afterRelaunch = try await relaunched.customerInfo()
+        #expect(afterRelaunch.trial == .expired(endedAt: expiresAt))
+    }
+
+    @Test("offline-attached subscriber receives matching live snapshot equal to prior lastBroadcast")
+    func offlineSubscriberReceivesMatchingLiveSnapshotAfterDisconnect() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 1,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "g1",
+                    purchaseDate: now.addingTimeInterval(-31 * 86_400),
+                    expirationDate: now.addingTimeInterval(-60)
+                )
+            ],
+            gracePeriodProductIDs: ["com.example.monthly"]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { now }
+        )
+
+        // 1. Online subscriber populates lastBroadcast with billing-grace Pro snapshot, then disconnects.
+        do {
+            var iter1 = service.customerInfoStream().makeAsyncIterator()
+            let first = try #require(await iter1.next())
+            #expect(first.isInBillingGracePeriod == true)
+            #expect(first.isPro == true)
+        }
+        while await service.activeContinuationCount > 0 {
+            await Task.yield()
+        }
+
+        // 2. While offline, a new subscriber attaches without receiving an initial value.
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        var iter2 = service.customerInfoStream().makeAsyncIterator()
+        while await service.activeContinuationCount == 0 {
+            await Task.yield()
+        }
+
+        // 3. Recovery produces the exact same snapshot (== lastBroadcast); iter2 must still receive it.
+        await backend.setGracePeriodError(nil)
+        let live = try await service.customerInfo()
+        #expect(live.isInBillingGracePeriod == true)
+        #expect(live.isPro == true)
+
+        let streamed = try #require(await iter2.next())
+        #expect(streamed == live)
     }
 }
 

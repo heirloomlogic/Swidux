@@ -88,4 +88,12 @@ struct ObserverAccessTests {
         #expect(observer.secret == "a")
         #expect(observer.subtitle == nil)
     }
+
+    @Test("Public and package extensions propagate visibility through unmarked nested namespaces")
+    func extensionNestedNamespacesCompile() {
+        let publicObserver = ExtendedFixture.Middle.NestedState.makeObserver(from: .init())
+        let packageObserver = PackageExtendedFixture.Middle.NestedState.makeObserver(from: .init())
+        #expect(publicObserver.count == 4)
+        #expect(packageObserver.count == 8)
+    }
 }

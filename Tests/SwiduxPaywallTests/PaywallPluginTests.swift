@@ -609,6 +609,25 @@ struct PaywallPluginTests {
         #expect(staleLifetime.hasPermanentLicense == true)
         #expect(staleLifetime.isPro == false)
 
+        // Stale cache drop still advances lastSeenAt so an offline clock rollback cannot revive it.
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: start),
+            for: .lastKnownEntitlement
+        )
+        let expiredSub = PaywallState.hydrated(
+            from: store,
+            maxCacheAge: .seconds(60),
+            now: { start.addingTimeInterval(120) }
+        )
+        #expect(expiredSub == PaywallState())
+        #expect(store.value(.lastKnownEntitlement)?.lastSeenAt == start.addingTimeInterval(120))
+        let rolledBackAfterExpiry = PaywallState.hydrated(
+            from: store,
+            maxCacheAge: .seconds(60),
+            now: { start.addingTimeInterval(30) }
+        )
+        #expect(rolledBackAfterExpiry == PaywallState())
+
         // Expired offline trial clears both isPro and isInBillingGracePeriod.
         store.setValue(
             CachedEntitlement(

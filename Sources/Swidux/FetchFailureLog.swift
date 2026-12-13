@@ -126,52 +126,128 @@ package final class FetchFailureLog: Sendable {
     /// inside an error description (for example `LocalizedError` or `URLError`
     /// strings built by custom URL protocols or proxies).
     private static func scrubEmbeddedURLs(in text: String) -> String {
-        var result = ""
-        result.reserveCapacity(text.count)
-        var cursor = text.startIndex
-        while cursor < text.endIndex {
-            let remaining = text[cursor...]
-            let httpRange = remaining.range(of: "http://", options: .caseInsensitive)
-            let httpsRange = remaining.range(of: "https://", options: .caseInsensitive)
-            let nextScheme: Range<String.Index>?
-            switch (httpRange, httpsRange) {
-            case (let a?, let b?):
-                nextScheme = a.lowerBound <= b.lowerBound ? a : b
-            case (let a?, nil):
-                nextScheme = a
-            case (nil, let b?):
-                nextScheme = b
-            case (nil, nil):
-                nextScheme = nil
-            }
-            guard let schemeRange = nextScheme else {
-                result.append(contentsOf: remaining)
+        let scalars = text.unicodeScalars
+        var result = String.UnicodeScalarView()
+        result.reserveCapacity(min(scalars.count, maxSanitizedScalars + 1))
+        var cursor = scalars.startIndex
+        while cursor < scalars.endIndex, result.count <= maxSanitizedScalars {
+            let remainingBudget = (maxSanitizedScalars + 1) - result.count
+            guard
+                let scheme = nextHTTPOrHTTPSScheme(
+                    in: scalars,
+                    from: cursor,
+                    maxPrefixScalars: remainingBudget
+                )
+            else {
+                let tailPrefix = scalars[cursor...].prefix(remainingBudget)
+                result.append(contentsOf: tailPrefix)
                 break
             }
-            result.append(contentsOf: text[cursor..<schemeRange.lowerBound])
-            var urlEnd = schemeRange.upperBound
-            while urlEnd < text.endIndex, !text[urlEnd].isWhitespace {
-                urlEnd = text.index(after: urlEnd)
+            result.append(contentsOf: scalars[cursor..<scheme.lowerBound])
+            if result.count > maxSanitizedScalars {
+                break
+            }
+            var urlEnd = scheme.upperBound
+            var openBrackets = 0
+            var closeBrackets = 0
+            while urlEnd < scalars.endIndex {
+                let scalar = scalars[urlEnd]
+                if scalar.properties.isWhitespace || Self.hardURLDelimiters.contains(scalar) {
+                    break
+                }
+                if urlEnd > scheme.upperBound,
+                    scalar.value == 0x68 || scalar.value == 0x48,
+                    matchesHTTPOrHTTPSScheme(in: scalars, at: urlEnd) != nil
+                {
+                    break
+                }
+                if scalar == "[" {
+                    openBrackets += 1
+                } else if scalar == "]" {
+                    closeBrackets += 1
+                }
+                urlEnd = scalars.index(after: urlEnd)
             }
             var candidateEnd = urlEnd
-            while candidateEnd > schemeRange.upperBound {
-                let prev = text.index(before: candidateEnd)
-                guard Self.trailingURLPunctuation.contains(text[prev]) else { break }
+            var candidateOpenBrackets = openBrackets
+            var candidateCloseBrackets = closeBrackets
+            while candidateEnd > scheme.upperBound {
+                let prev = scalars.index(before: candidateEnd)
+                let prevScalar = scalars[prev]
+                guard Self.trailingURLPunctuation.contains(prevScalar) else { break }
+                if prevScalar == "]" {
+                    guard candidateCloseBrackets > candidateOpenBrackets else { break }
+                    candidateCloseBrackets -= 1
+                } else if prevScalar == "[" {
+                    candidateOpenBrackets -= 1
+                }
                 candidateEnd = prev
             }
-            let rawCandidate = String(text[schemeRange.lowerBound..<candidateEnd])
-            if let parsed = URL(string: rawCandidate) {
-                result.append(loggable(parsed))
+            let rawCandidate = String(scalars[scheme.lowerBound..<candidateEnd])
+            if let parsed = URL(string: rawCandidate, encodingInvalidCharacters: false) {
+                result.append(contentsOf: loggable(parsed).unicodeScalars)
             } else {
-                result.append("(redacted URL)")
+                result.append(contentsOf: "(redacted URL)".unicodeScalars)
             }
-            result.append(contentsOf: text[candidateEnd..<urlEnd])
+            result.append(contentsOf: scalars[candidateEnd..<urlEnd])
             cursor = urlEnd
         }
-        return result
+        return String(result)
     }
 
-    private static let trailingURLPunctuation: Set<Character> = [".", ",", ";", ")", "]", "'", "\""]
+    private static func nextHTTPOrHTTPSScheme(
+        in scalars: String.UnicodeScalarView,
+        from start: String.Index,
+        maxPrefixScalars: Int
+    ) -> Range<String.Index>? {
+        var index = start
+        var scanned = 0
+        while index < scalars.endIndex, scanned <= maxPrefixScalars {
+            let code = scalars[index].value
+            if code == 0x68 || code == 0x48,
+                let schemeEnd = matchesHTTPOrHTTPSScheme(in: scalars, at: index)
+            {
+                return index..<schemeEnd
+            }
+            index = scalars.index(after: index)
+            scanned += 1
+        }
+        return nil
+    }
+
+    private static func matchesHTTPOrHTTPSScheme(
+        in scalars: String.UnicodeScalarView,
+        at start: String.Index
+    ) -> String.Index? {
+        var idx = start
+        @inline(__always)
+        func consume(_ lower: UInt32, _ upper: UInt32) -> Bool {
+            guard idx < scalars.endIndex else { return false }
+            let code = scalars[idx].value
+            guard code == lower || code == upper else { return false }
+            idx = scalars.index(after: idx)
+            return true
+        }
+        guard consume(0x68, 0x48),  // h / H
+            consume(0x74, 0x54),  // t / T
+            consume(0x74, 0x54),  // t / T
+            consume(0x70, 0x50)  // p / P
+        else { return nil }
+        if idx < scalars.endIndex {
+            let code = scalars[idx].value
+            if code == 0x73 || code == 0x53 {  // optional s / S
+                idx = scalars.index(after: idx)
+            }
+        }
+        guard consume(0x3A, 0x3A),  // :
+            consume(0x2F, 0x2F),  // /
+            consume(0x2F, 0x2F)  // /
+        else { return nil }
+        return idx
+    }
+
+    private static let trailingURLPunctuation: Set<UnicodeScalar> = [".", ",", ";", ")", "]", "'", "\""]
+    private static let hardURLDelimiters: Set<UnicodeScalar> = ["\"", "'", "<", ">", "{", "}", "|", "\\", "`"]
     private static let forbiddenLogScalars = CharacterSet.controlCharacters.union(.newlines)
     private static let maxSanitizedScalars = 512
 

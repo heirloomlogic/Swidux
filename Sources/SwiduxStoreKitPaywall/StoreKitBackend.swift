@@ -398,6 +398,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
     private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
         var lastFetchedByID: [String: Product] = [:]
         var latestSameStorefrontFetch: [String: Product] = [:]
+        var lastStorefrontID: String? = cachedStorefrontID
         var lastEpoch: UInt64 = productCacheEpoch
         for _ in 0..<4 {
             try Task.checkCancellation()
@@ -410,6 +411,10 @@ actor LiveStoreKitBackend: StoreKitBackend {
                 cachedStorefrontID = storefrontID
                 productCacheEpoch &+= 1
             }
+            if storefrontID != lastStorefrontID {
+                latestSameStorefrontFetch.removeAll()
+                lastStorefrontID = storefrontID
+            }
             if productCacheEpoch != lastEpoch {
                 lastFetchedByID.removeAll()
                 lastEpoch = productCacheEpoch
@@ -419,6 +424,13 @@ actor LiveStoreKitBackend: StoreKitBackend {
                 let fetchEpoch = productCacheEpoch
                 let fetched = try await Product.products(for: missing)
                 try Task.checkCancellation()
+                guard cachedStorefrontID == storefrontID else {
+                    lastFetchedByID.removeAll()
+                    latestSameStorefrontFetch.removeAll()
+                    lastStorefrontID = cachedStorefrontID
+                    lastEpoch = productCacheEpoch
+                    continue
+                }
                 for product in fetched {
                     latestSameStorefrontFetch[product.id] = product
                 }

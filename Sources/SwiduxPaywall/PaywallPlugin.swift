@@ -93,7 +93,8 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         case .dismiss:
             guard state.requestedReason != nil else { return nil }
             state.requestedReason = nil
-            return .send(.refreshCustomerInfo)
+            return Effect.send(.refreshCustomerInfo)
+                .cancellable(id: PaywallDismissEffectID(pluginID: pluginID), cancelInFlight: true)
 
         case .observeCustomerInfo:
             // A second dispatch must not create another live subscription.
@@ -197,7 +198,8 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             requests.reset()
             _ = service.clearCache()
             var cancellations: [Effect<PaywallAction>] = [
-                .cancel(id: PaywallRefreshEffectID(pluginID: pluginID))
+                .cancel(id: PaywallRefreshEffectID(pluginID: pluginID)),
+                .cancel(id: PaywallDismissEffectID(pluginID: pluginID)),
             ]
             cancellations.append(
                 contentsOf: restoreIDs.map {
@@ -277,6 +279,11 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
 
 /// Effect cancellation identifier for a plugin instance's in-flight reads.
 private struct PaywallRefreshEffectID: Hashable, Sendable {
+    let pluginID: UUID
+}
+
+/// Effect cancellation identifier for a dismiss-triggered customer-info refresh.
+private struct PaywallDismissEffectID: Hashable, Sendable {
     let pluginID: UUID
 }
 
