@@ -27,24 +27,23 @@ struct FeatureFlagsReadTests {
 
     // MARK: - Boolean
 
-    @Test("isEnabled returns BoolFlag defaultValue or per-call override when flag missing")
+    @Test("isEnabled returns BoolFlag defaultValue when flag missing")
     func boolMissing() {
         let state = makeState(flags: [:])
         #expect(state.isEnabled(BoolFlag("nope")) == false)
         #expect(state.isEnabled(BoolFlag("nope", default: true)) == true)
-        #expect(state.isEnabled(BoolFlag("nope", default: false), default: true) == true)
     }
 
     @Test("isEnabled rollout=100 always true")
     func boolFullRollout() {
         let state = makeState(flags: ["f": .boolean(rollout: 100)])
-        #expect(state.isEnabled(BoolFlag("f"), default: false) == true)
+        #expect(state.isEnabled(BoolFlag("f")) == true)
     }
 
     @Test("isEnabled rollout=0 always false")
     func boolNoRollout() {
         let state = makeState(flags: ["f": .boolean(rollout: 0)])
-        #expect(state.isEnabled(BoolFlag("f"), default: true) == false)
+        #expect(state.isEnabled(BoolFlag("f")) == false)
     }
 
     @Test("local override beats remote rollout")
@@ -53,7 +52,7 @@ struct FeatureFlagsReadTests {
             flags: ["f": .boolean(rollout: 0)],
             overrides: ["f": .bool(true)]
         )
-        #expect(state.isEnabled(BoolFlag("f"), default: false) == true)
+        #expect(state.isEnabled(BoolFlag("f")) == true)
     }
 
     // MARK: - Variant

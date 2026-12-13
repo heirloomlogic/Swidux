@@ -181,7 +181,15 @@ struct KillswitchVerdictTests {
         )
         _ = Text("App").killswitchBlocker(verdict: blocked, onUpdate: {})
         _ = Text("App").killswitchBlocker(verdict: .allowed, onUpdate: {})
+        _ = Text("App").killswitchBlocker(
+            verdict: blocked,
+            onUpdate: {},
+            blocker: { _, _, onUpdate in
+                Button("Update") { onUpdate?() }
+            }
+        )
         _ = KillswitchBlockerView(title: "Update", message: "Please update.", onUpdate: {})
+        _ = KillswitchBlockerView(title: "   ", message: "", onUpdate: nil)
     }
 
     @Test("openableUpdateURL rejects URLs containing embedded user credentials")
@@ -224,16 +232,50 @@ struct KillswitchVerdictTests {
             updateURL: URL(static: "https://example.com/update")
         )
         _ = Text("App").modifier(
-            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: false) { title, message, hasUpdateURL in
-                #expect(hasUpdateURL == false)
-                return KillswitchBlockerView(title: title, message: message, onUpdate: nil)
+            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: false, onUpdate: {}) {
+                title, message, onUpdate in
+                #expect(onUpdate == nil)
+                return KillswitchBlockerView(title: title, message: message, onUpdate: onUpdate)
             }
         )
         _ = Text("App").modifier(
-            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: true) { title, message, hasUpdateURL in
-                #expect(hasUpdateURL == true)
-                return KillswitchBlockerView(title: title, message: message, onUpdate: {})
+            KillswitchBlockerModifier(verdict: blocked, canOpenUpdateURL: true, onUpdate: {}) {
+                title, message, onUpdate in
+                #expect(onUpdate != nil)
+                return KillswitchBlockerView(title: title, message: message, onUpdate: onUpdate)
             }
         )
+    }
+
+    @Test("malformed rule logging sanitizes control sequences and handles large rule lists")
+    func malformedRulesSanitizationAndCap() {
+        let noisyVersions = (0..<12).map { "bad\n\($0)\u{202E}value" }
+        let config = KillswitchConfig(blockedVersions: noisyVersions)
+        #expect(KillswitchVerdict.evaluate(config, against: "1.0.0") == .allowed)
+
+        let sanitized = KillswitchVerdict.sanitizeDiagnostic("bad\n\r\t\u{202E}x")
+        #expect(!sanitized.contains("\n"))
+        #expect(!sanitized.contains("\u{202E}"))
+        #expect(sanitized.contains(#"\n"#))
+    }
+
+    @Test("defaultPlatformOpenableUpdateURL enforces platform opener schemes")
+    func defaultPlatformURLFiltering() {
+        let httpsBlocked = KillswitchVerdict.blocked(
+            title: nil, message: nil, updateURL: URL(string: "https://example.com/update")
+        )
+        let itmsBlocked = KillswitchVerdict.blocked(
+            title: nil, message: nil, updateURL: URL(string: "itms-apps://apps.apple.com/app/id1")
+        )
+        #if os(watchOS)
+        #expect(httpsBlocked.defaultPlatformOpenableUpdateURL == nil)
+        #expect(itmsBlocked.defaultPlatformOpenableUpdateURL == nil)
+        #elseif os(tvOS)
+        #expect(httpsBlocked.defaultPlatformOpenableUpdateURL == nil)
+        #expect(itmsBlocked.defaultPlatformOpenableUpdateURL != nil)
+        #else
+        #expect(httpsBlocked.defaultPlatformOpenableUpdateURL != nil)
+        #expect(itmsBlocked.defaultPlatformOpenableUpdateURL != nil)
+        #endif
     }
 }

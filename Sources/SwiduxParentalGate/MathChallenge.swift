@@ -4,7 +4,7 @@
 //
 
 /// A simple arithmetic problem used as a parental gate challenge.
-public struct MathChallenge: Sendable, Equatable, Hashable {
+public struct MathChallenge: Sendable, Equatable, Hashable, Codable {
     /// Left-hand operand.
     public let left: Int
     /// Right-hand operand.
@@ -24,17 +24,24 @@ public struct MathChallenge: Sendable, Equatable, Hashable {
         "\(left) \(op.symbol) \(right)"
     }
 
-    /// The correct answer for this challenge.
+    /// The correct answer for this challenge, saturating on `Int` overflow
+    /// instead of trapping on extreme operands.
     public var expected: Int {
         switch op {
-        case .plus: left + right
-        case .minus: left - right
-        case .times: left * right
+        case .plus:
+            let (sum, overflow) = left.addingReportingOverflow(right)
+            return overflow ? (left >= 0 ? .max : .min) : sum
+        case .minus:
+            let (difference, overflow) = left.subtractingReportingOverflow(right)
+            return overflow ? (left >= 0 ? .max : .min) : difference
+        case .times:
+            let (product, overflow) = left.multipliedReportingOverflow(by: right)
+            return overflow ? ((left >= 0) == (right >= 0) ? .max : .min) : product
         }
     }
 
     /// Supported operators for parental-gate challenges.
-    public enum Op: String, Sendable, CaseIterable {
+    public enum Op: String, Sendable, CaseIterable, Codable {
         case plus, minus, times
 
         /// A display-friendly symbol for the operation.

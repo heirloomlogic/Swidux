@@ -9,7 +9,8 @@
 public enum KillswitchAction: Sendable, Equatable, Hashable {
     /// Fetch config, using cache when fresh.
     case fetch
-    /// Fetch config from the network, bypassing the cache freshness check.
+    /// Fetch config from the network, bypassing the cache freshness check and
+    /// superseding any in-flight fetch.
     case forceFetch
     /// A verdict was received from evaluating fetched config.
     ///

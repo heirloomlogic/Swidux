@@ -63,12 +63,11 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
 
     /// URL of the JSON config endpoint.
     public let url: URL
+    /// Endpoint digest isolating cached configs per endpoint URL.
+    public let cacheScope: String?
     private let session: URLSession
     private let decoder: JSONDecoder
     private let fetchTimeout: Duration
-
-    /// Endpoint digest isolating cached configs per endpoint URL.
-    public var cacheScope: String? { FeatureFlagsState.endpointDigest(for: url) }
 
     /// Creates a service that fetches the feature-flags JSON from `url`.
     ///
@@ -99,6 +98,7 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
         )
         BoundedResponse.warnIfLoopbackInRelease(url, channel: "Feature flags")
         self.url = url
+        self.cacheScope = FeatureFlagsState.endpointDigest(for: url)
         self.session = session ?? BoundedResponse.ephemeralSession
         self.decoder = decoder
         self.fetchTimeout = fetchTimeout

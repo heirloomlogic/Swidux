@@ -24,10 +24,11 @@ struct FeatureFlagsActionTests {
             .clearLocalOverride(key: "k"),
             .clearAllLocalOverrides,
             .recordExposure(of: BoolFlag("k")),
+            .resetExposures,
         ]
         #expect(FeatureFlagsAction.refresh == FeatureFlagsAction.refresh)
         #expect(FeatureFlagsAction.refresh != .forceRefresh)
-        #expect(cases.count == 8)
+        #expect(cases.count == 9)
     }
 
     @Test("exposures are equal exactly when they name the same key, flag type, and bucketing ID")
@@ -95,5 +96,13 @@ struct FeatureFlagsActionTests {
         #expect(desc.contains("k"))
         #expect(!desc.contains("user-secret-123"))
         #expect(desc.contains("<redacted>"))
+
+        let blankID = FeatureFlagsAction.recordExposure(of: BoolFlag("k"), bucketingID: "  \n ")
+        guard case .recordFlagExposure(let blankExposure) = blankID else {
+            Issue.record("Expected recordFlagExposure")
+            return
+        }
+        #expect(blankExposure.bucketingID == nil)
+        #expect(blankID == .recordExposure(of: BoolFlag("k")))
     }
 }

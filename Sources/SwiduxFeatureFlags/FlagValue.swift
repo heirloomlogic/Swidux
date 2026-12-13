@@ -184,7 +184,32 @@ public enum FlagValue: Sendable, Hashable, Codable {
 
     /// Extracts a supported scalar flag value, coercing whole-number `.int`
     /// values to `Double` when reading as `Double`.
-    package func scalar<Value: FlagScalar>(as type: Value.Type = Value.self) -> Value? {
+    public func scalar<Value: FlagScalar>(as type: Value.Type = Value.self) -> Value? {
         Value(flagValue: self)
     }
+
+    /// Underlying `Bool` if this value is `.bool`, otherwise `nil`.
+    public var boolValue: Bool? { scalar() }
+    /// Underlying `Int` if this value is `.int`, otherwise `nil`.
+    public var intValue: Int? { scalar() }
+    /// Underlying `Double` if this value is `.double` or `.int` (finite), otherwise `nil`.
+    public var doubleValue: Double? { scalar() }
+    /// Underlying `String` if this value is `.string`, otherwise `nil`.
+    public var stringValue: String? { scalar() }
+}
+
+extension FlagValue:
+    ExpressibleByBooleanLiteral,
+    ExpressibleByIntegerLiteral,
+    ExpressibleByFloatLiteral,
+    ExpressibleByStringLiteral
+{
+    /// Creates a `.bool` flag value from a boolean literal.
+    public init(booleanLiteral value: Bool) { self = .bool(value) }
+    /// Creates an `.int` flag value from an integer literal.
+    public init(integerLiteral value: Int) { self = .int(value) }
+    /// Creates a `.double` flag value from a floating-point literal.
+    public init(floatLiteral value: Double) { self = .double(value) }
+    /// Creates a `.string` flag value from a string literal.
+    public init(stringLiteral value: String) { self = .string(value) }
 }

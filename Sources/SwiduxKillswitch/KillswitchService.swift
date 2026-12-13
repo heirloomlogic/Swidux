@@ -52,7 +52,7 @@ public struct KillswitchService: Sendable {
         fetch: @escaping @Sendable () async throws -> KillswitchConfig,
         loadCached: @escaping @Sendable () -> KillswitchConfig?,
         saveCached: @escaping @Sendable (KillswitchConfig) -> Void,
-        cacheLifetime: Duration,
+        cacheLifetime: Duration = .seconds(3600),
         fetchTimeout: Duration = .seconds(10)
     ) {
         self.fetch = fetch
@@ -66,7 +66,7 @@ public struct KillswitchService: Sendable {
 
     /// Maximum accepted config payload. Config JSON is a few KB; anything
     /// approaching this is a misconfigured or hostile endpoint.
-    private static let maxResponseBytes = 1_000_000
+    private static let maxResponseBytes = 65_536
 
     /// Production factory that fetches from a URL endpoint and caches to
     /// the system Caches directory.
@@ -75,7 +75,7 @@ public struct KillswitchService: Sendable {
     /// `127.0.0.1` development servers) — the killswitch is a remote control
     /// channel and must not be tamperable in transit, regardless of the host
     /// app's ATS configuration. The transfer is aborted the moment the response
-    /// body exceeds 1 MB (it is streamed, never fully buffered past the cap),
+    /// body exceeds 64 KB (it is streamed, never fully buffered past the cap),
     /// and non-2xx statuses are treated as fetch failures (the plugin then
     /// falls back to its cache).
     ///
@@ -119,6 +119,8 @@ public struct KillswitchService: Sendable {
         let origin = Self.endpointDigest(for: endpoint)
         let freshCache = InMemoryFreshCache()
         let resolvedSession = session ?? BoundedResponse.ephemeralSession
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
 
         var service = KillswitchService(
             fetch: {
@@ -132,14 +134,21 @@ public struct KillswitchService: Sendable {
                     for: request, session: resolvedSession, limit: Self.maxResponseBytes,
                     deadline: deadline
                 )
-                let config = try JSONDecoder().decode(KillswitchConfig.self, from: data)
+                let config = try decoder.decode(KillswitchConfig.self, from: data)
                 #if DEBUG
-                for key in KillswitchConfig.unknownKeys(in: data) {
+                let unknown = KillswitchConfig.unknownKeys(in: data)
+                for key in unknown.prefix(5) {
+                    let safeKey = KillswitchVerdict.sanitizeDiagnostic(key)
                     logger.warning(
                         """
-                        Killswitch config key \(key, privacy: .public) is not one this build \
+                        Killswitch config key \(safeKey, privacy: .public) is not one this build \
                         reads, so it has no effect. Check the spelling.
                         """
+                    )
+                }
+                if unknown.count > 5 {
+                    logger.warning(
+                        "Found \(unknown.count - 5) additional unrecognized killswitch config key(s)."
                     )
                 }
                 #endif
@@ -150,7 +159,7 @@ public struct KillswitchService: Sendable {
                     return inMemory
                 }
                 guard let data = try? Data(contentsOf: cacheURL),
-                    let cached = try? JSONDecoder().decode(CachedConfig.self, from: data),
+                    let cached = try? decoder.decode(CachedConfig.self, from: data),
                     cached.endpoint == origin
                 else { return nil }
                 freshCache.save(cached.config)
@@ -159,7 +168,7 @@ public struct KillswitchService: Sendable {
             saveCached: { config in
                 guard config.version == 1 else { return }
                 freshCache.save(config)
-                guard let data = try? JSONEncoder().encode(CachedConfig(endpoint: origin, config: config))
+                guard let data = try? encoder.encode(CachedConfig(endpoint: origin, config: config))
                 else { return }
                 try? FileManager.default.createDirectory(
                     at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)

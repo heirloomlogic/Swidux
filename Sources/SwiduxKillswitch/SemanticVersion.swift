@@ -80,7 +80,8 @@ public struct SemanticVersion: Sendable, Hashable, Comparable, CustomStringConve
     /// Use the strict ``init(_:)`` for server-authored config versions, which
     /// should be exact.
     public init?(tolerant string: String) {
-        self.init(string, padPartialCore: true)
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(trimmed, padPartialCore: true)
     }
 
     private init?(_ string: String, padPartialCore: Bool) {

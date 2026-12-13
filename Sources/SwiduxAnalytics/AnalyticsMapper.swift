@@ -78,4 +78,12 @@ public struct AnalyticsMapper<State, Action>: Sendable {
     public static var none: AnalyticsMapper {
         AnalyticsMapper(representation: .none)
     }
+
+    var isNone: Bool {
+        if case .none = representation {
+            true
+        } else {
+            false
+        }
+    }
 }

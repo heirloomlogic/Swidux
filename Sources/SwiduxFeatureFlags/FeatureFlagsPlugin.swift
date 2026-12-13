@@ -33,10 +33,11 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     private let userIDKeyPath: KeyPath<RootState, String?>?
     private let refreshPolicy: RefreshPolicy
     private let configWriter: ConfigWriter
-    private let onExposure: (@MainActor (String, FlagValue) -> RootAction?)?
+    private let onExposure: (@MainActor (RootState, String, FlagValue) -> RootAction?)?
     private let fetchTimeout: Duration
     private let now: @MainActor () -> Date
     private let refreshID = UUID()
+    private let refreshGeneration = RefreshGeneration()
     private var exposedByIdentity: Set<ExposureKey> = []
     private var pendingExposureTokens: [UUID: ExposureDispatchToken<RootAction>] = [:]
     /// Logs failed refreshes. Internal so a test can read what it logged.
@@ -60,13 +61,13 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// (``HTTPFeatureFlagsService`` defaults to 10 seconds) so the service's
     /// error is the one reported.
     ///
-    /// Pass `onExposure` to map each newly recorded exposure into an optional
-    /// `RootAction` dispatched back through the `Store` (for example
-    /// `.analytics(.track(...))`). Routing through the store eliminates the
-    /// initialization cycle between `FeatureFlagsPlugin` and `Store`, and
-    /// ensures exposures pass through `AnalyticsPlugin`'s opt-out consent gate,
-    /// auto-identify ordering, and screen enrichment instead of calling an
-    /// `AnalyticsService` directly.
+    /// Pass `onExposure` to map each newly recorded exposure (given the current
+    /// root state, flag key, and rendered value) into an optional `RootAction`
+    /// dispatched back through the `Store` (for example `.analytics(.track(...))`).
+    /// Routing through the store eliminates the initialization cycle between
+    /// `FeatureFlagsPlugin` and `Store`, and ensures exposures pass through
+    /// `AnalyticsPlugin`'s opt-out consent gate, auto-identify ordering, and
+    /// screen enrichment instead of calling an `AnalyticsService` directly.
     public init(
         state: WritableKeyPath<RootState, FeatureFlagsState>,
         action toRootAction: @escaping @MainActor (FeatureFlagsAction) -> RootAction,
@@ -77,7 +78,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         userIDKeyPath: KeyPath<RootState, String?>? = nil,
         refreshPolicy: RefreshPolicy = .automatic,
         fetchTimeout: Duration = .seconds(30),
-        onExposure: (@MainActor (String, FlagValue) -> RootAction?)? = nil,
+        onExposure: (@MainActor (RootState, String, FlagValue) -> RootAction?)? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.stateKeyPath = state
@@ -100,12 +101,23 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// ``HTTPFeatureFlagsService``; any other service is logged without one.
     var endpoint: URL? { (service as? HTTPFeatureFlagsService)?.url }
 
+    /// Seeds initial bucketing identities from `deviceIDKeyPath` and
+    /// `userIDKeyPath` before the store constructs its initial observer.
+    public func prepare(state: inout RootState) {
+        syncIdentity(into: &state)
+    }
+
     /// Routes feature-flags actions and returns effects for service fetches,
     /// cache writes, and exposure callbacks.
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
         guard let local = extractAction(action) else { return nil }
         syncIdentity(into: &state)
-        return reduceLocal(state: &state[keyPath: stateKeyPath], action: local)
+        let rootSnapshot = state
+        return reduceLocal(
+            state: &state[keyPath: stateKeyPath],
+            action: local,
+            rootSnapshot: rootSnapshot
+        )
     }
 
     /// Keeps the resolved bucketing identity in sync with the host's keypaths
@@ -120,28 +132,22 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     }
 
     private func syncIdentity(into state: inout RootState) {
-        sync(deviceIDKeyPath, into: \.resolvedDeviceID, of: &state)
-        if let userIDKeyPath {
-            sync(userIDKeyPath, into: \.resolvedUserID, of: &state)
+        let deviceID = state[keyPath: deviceIDKeyPath]
+        if state[keyPath: stateKeyPath].resolvedDeviceID != deviceID {
+            state[keyPath: stateKeyPath].resolvedDeviceID = deviceID
         }
-    }
-
-    /// Copies a host-state value into the flags slice, writing only on change so
-    /// `@Observable` doesn't fire a spurious notification when it's unchanged.
-    private func sync<Value: Equatable>(
-        _ source: KeyPath<RootState, Value>,
-        into target: WritableKeyPath<FeatureFlagsState, Value>,
-        of state: inout RootState
-    ) {
-        let resolved = state[keyPath: source]
-        if state[keyPath: stateKeyPath][keyPath: target] != resolved {
-            state[keyPath: stateKeyPath][keyPath: target] = resolved
+        if let userIDKeyPath {
+            let userID = FeatureFlagsState.normalizedIdentity(state[keyPath: userIDKeyPath])
+            if state[keyPath: stateKeyPath].resolvedUserID != userID {
+                state[keyPath: stateKeyPath].resolvedUserID = userID
+            }
         }
     }
 
     private func reduceLocal(
         state: inout FeatureFlagsState,
-        action: FeatureFlagsAction
+        action: FeatureFlagsAction,
+        rootSnapshot: RootState
     ) -> Effect<RootAction>? {
         switch action {
         case .refresh:
@@ -149,16 +155,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             return startRefresh(state: &state)
 
         case .forceRefresh:
-            if state.isFetching { return nil }
             return startRefresh(state: &state)
 
         case .refreshSucceeded(let config, let fetchedAt):
-            if let errorMessage = config.validationErrorMessage() {
+            if !config.isValid, let errorMessage = config.validationErrorMessage() {
                 logger.error("\(errorMessage, privacy: .public)")
                 state.isFetching = false
                 state.lastFetchError = errorMessage
                 return nil
             }
+            failureLog.succeeded()
             let isRedundant =
                 state.lastFetchedAt != nil
                 && state.config == config
@@ -202,12 +208,25 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         case .recordFlagExposure(let exposure):
             let bucketingID = exposure.bucketingID ?? state.defaultBucketingID
             let value = exposure.evaluate(state.config, state.localOverrides, bucketingID)
-            return fireExposure(key: exposure.key, bucketingID: bucketingID, value: value)
+            return fireExposure(
+                rootState: rootSnapshot,
+                key: exposure.key,
+                bucketingID: bucketingID,
+                value: value
+            )
+
+        case .resetExposures:
+            rollbackPendingExposures()
+            exposedByIdentity.removeAll()
+            return nil
         }
     }
 
     private func startRefresh(state: inout FeatureFlagsState) -> Effect<RootAction> {
         state.isFetching = true
+        refreshGeneration.active &+= 1
+        let token = refreshGeneration.active
+        let refreshGeneration = self.refreshGeneration
         let service = self.service
         let timeout = self.fetchTimeout
         let failureLog = self.failureLog
@@ -218,23 +237,35 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             cancelInFlight: true,
             onCancel: .refreshCancelled
         ) { send in
+            let guardedSend: @Sendable (FeatureFlagsAction) async -> Void = { action in
+                let isCancellationReport: Bool =
+                    if case .refreshCancelled = action { true } else { false }
+                await MainActor.run {
+                    guard isCancellationReport || !Task.isCancelled,
+                        refreshGeneration.active == token
+                    else { return }
+                    send(action)
+                }
+            }
             do {
                 let config = try await Self.fetch(from: service, timeout: timeout)
-                if let errorMessage = config.validationErrorMessage() {
+                if !config.isValid, let errorMessage = config.validationErrorMessage() {
                     throw InvalidFeatureFlagsConfig(message: errorMessage)
                 }
-                failureLog.succeeded()
                 let fetchedAt = await now()
-                await send(.refreshSucceeded(config, fetchedAt: fetchedAt))
+                await guardedSend(.refreshSucceeded(config, fetchedAt: fetchedAt))
             } catch let error
                 where error is CancellationError
                 || (error as? URLError)?.code == .cancelled
                 || Task.isCancelled
             {
-                await send(.refreshCancelled)
+                await guardedSend(.refreshCancelled)
             } catch {
-                failureLog.failed(error, endpoint: endpoint)
-                await send(.refreshFailed(FetchFailureLog.summary(of: error)))
+                await MainActor.run {
+                    guard refreshGeneration.active == token else { return }
+                    failureLog.failed(error, endpoint: endpoint)
+                }
+                await guardedSend(.refreshFailed(FetchFailureLog.summary(of: error)))
             }
         }
         .map(toRootAction)
@@ -245,9 +276,15 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         await configWriter.flush()
     }
 
-    /// Rolls back any unsettled exposure-deduplication tokens synchronously so
-    /// re-dispatches after `Store.cancelEffects()` still fire `onExposure`.
+    /// Rolls back unsettled exposure-deduplication tokens synchronously and
+    /// retires any active refresh token so superseded fetches cannot land after
+    /// `Store.cancelEffects()`.
     public func cancel() {
+        refreshGeneration.active &+= 1
+        rollbackPendingExposures()
+    }
+
+    private func rollbackPendingExposures() {
         let pending = Array(pendingExposureTokens.values)
         pendingExposureTokens.removeAll()
         for token in pending {
@@ -262,6 +299,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// when it lands in the same arm, while alternating between already-exposed
     /// identities does not re-fire.
     private func fireExposure(
+        rootState: RootState,
         key: String,
         bucketingID: String,
         value: FlagValue?
@@ -276,7 +314,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         let token = ExposureDispatchToken<RootAction>(
             fire: { [weak self] in
                 self?.pendingExposureTokens.removeValue(forKey: tokenID)
-                return onExposure(key, value)
+                return onExposure(rootState, key, value)
             },
             rollback: { [weak self] in
                 self?.pendingExposureTokens.removeValue(forKey: tokenID)
@@ -368,6 +406,11 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     }
 }
 
+@MainActor
+private final class RefreshGeneration {
+    var active: UInt64 = 0
+}
+
 private struct FeatureFlagsRefreshID: Hashable, Sendable {
     let id: UUID
 }
@@ -437,7 +480,6 @@ private actor ConfigWriter {
         let envelope = CachedFeatureFlagsConfig(cacheScope: cacheScope, config: config)
         if store.setValue(envelope, for: .featureFlagsConfigV3) {
             state.withLock { $0.lastPersisted = config }
-            FeatureFlagsState.clearLegacyCaches(in: store)
         } else {
             state.withLock {
                 if $0.staged == nil {

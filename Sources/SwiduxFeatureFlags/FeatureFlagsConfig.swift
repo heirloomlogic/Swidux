@@ -15,6 +15,9 @@ private let logger = Logger(subsystem: "swidux", category: "featureflags")
 /// point the ``HTTPFeatureFlagsService`` at the URL. The plugin caches the
 /// last successful fetch in `KeyValueStore` and falls back to it on failure.
 public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
+    /// Maximum number of flag definitions accepted in a single config.
+    static let maxFlagCount = 2_048
+
     /// Schema version. Currently `1`. Plugin rejects unknown versions.
     public let version: Int
 
@@ -49,18 +52,61 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
         }
         self.version = version
         let entries = try container.decode([String: Entry].self, forKey: .flags)
-        for (key, entry) in entries where entry.definition == nil {
-            logger.error(
-                """
-                Feature flag \(key, privacy: .public) has unknown type \
-                \(entry.type, privacy: .public) and is skipped.
-                """
+        guard entries.count <= Self.maxFlagCount else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .flags,
+                in: container,
+                debugDescription: "feature-flags config exceeds \(Self.maxFlagCount) flags"
             )
+        }
+        var unknownEntries: [(key: String, type: String)] = []
+        for (key, entry) in entries where entry.definition == nil {
+            unknownEntries.append((key: key, type: entry.type))
+        }
+        if !unknownEntries.isEmpty {
+            unknownEntries.sort { $0.key < $1.key }
+            for entry in unknownEntries.prefix(5) {
+                let safeKey = Self.sanitizeDiagnostic(entry.key)
+                let safeType = Self.sanitizeDiagnostic(entry.type)
+                logger.error(
+                    """
+                    Feature flag \(safeKey, privacy: .public) has unknown type \
+                    \(safeType, privacy: .public) and is skipped.
+                    """
+                )
+            }
+            if unknownEntries.count > 5 {
+                let extra = unknownEntries.count - 5
+                logger.error(
+                    "Feature-flags config skipped \(extra, privacy: .public) additional flag(s) with unknown type."
+                )
+            }
         }
         self.flags = entries.compactMapValues(\.definition)
     }
 
     private enum CodingKeys: String, CodingKey { case version, flags }
+
+    private static func sanitizeDiagnostic(_ raw: String, maxLength: Int = 128) -> String {
+        var result = ""
+        result.reserveCapacity(min(raw.count, maxLength))
+        var count = 0
+        for scalar in raw.unicodeScalars {
+            guard count < maxLength else {
+                result.append("\u{2026}")
+                break
+            }
+            switch scalar.value {
+            case 0x0A, 0x0D, 0x09, 0x00..<0x20, 0x7F, 0x80...0x9F, 0x061C,
+                0x200E, 0x200F, 0x2028, 0x2029, 0x202A...0x202E, 0x2066...0x2069:
+                result.append(" ")
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+            count += 1
+        }
+        return result
+    }
 
     /// Returns all diagnostic messages for unsupported config versions or invalid
     /// programmatic flag definitions, sorted deterministically by flag key.
@@ -69,6 +115,9 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
             return ["Unsupported feature-flags config version \(version)."]
         }
         var errors: [String] = []
+        if flags.count > Self.maxFlagCount {
+            errors.append("Feature-flags config exceeds \(Self.maxFlagCount) flags (got \(flags.count)).")
+        }
         for key in flags.keys.sorted() {
             guard let definition = flags[key] else { continue }
             switch definition {
@@ -109,11 +158,36 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
     /// Returns a diagnostic message when the config has an unsupported version
     /// or contains an invalid programmatic flag definition, or `nil` when valid.
     func validationErrorMessage() -> String? {
-        validationErrors().first
+        guard !isValid else { return nil }
+        return validationErrors().first
     }
 
     /// `true` when the config passes structural and semantic validation.
-    var isValid: Bool { validationErrorMessage() == nil }
+    var isValid: Bool {
+        guard version == 1, flags.count <= Self.maxFlagCount else { return false }
+        for definition in flags.values where !Self.isValidDefinition(definition) {
+            return false
+        }
+        return true
+    }
+
+    private static func isValidDefinition(_ definition: FlagDefinition) -> Bool {
+        switch definition {
+        case .boolean(let rollout):
+            return (0...100).contains(rollout)
+        case .variant(let variants):
+            guard !variants.isEmpty, variants.count <= 256 else { return false }
+            var total = 0
+            for variant in variants {
+                guard (0...100).contains(variant.weight) else { return false }
+                total += variant.weight
+                if total > 100 { return false }
+            }
+            return total == 100
+        case .value(let value):
+            return value.isFinite
+        }
+    }
 
     /// One `flags` entry, decoded as a ``FlagDefinition`` only when this build
     /// knows its `type`.
@@ -248,6 +322,15 @@ public enum FlagDefinition: Sendable, Equatable, Hashable, Codable {
                 )
             }
             self = .value(value)
+        }
+    }
+
+    /// Human-readable kind name for governance diagnostics.
+    var kindDescription: String {
+        switch self {
+        case .boolean: "boolean"
+        case .variant: "variant"
+        case .value: "value"
         }
     }
 

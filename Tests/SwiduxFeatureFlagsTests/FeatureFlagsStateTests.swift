@@ -115,82 +115,62 @@ struct FeatureFlagsStateTests {
         #expect(Set([service, StaticFeatureFlagsService(config: expected)]).count == 1)
     }
 
-    @Test("hydrated falls back one-way to legacy v2 and v1 caches while enforcing scope and validity")
-    func hydratedLegacyV2AndV1Fallback() {
-        let endpointA = URL(static: "https://a.example.test/flags.json")
-        let serviceA = HTTPFeatureFlagsService(url: endpointA)
-        let serviceB = HTTPFeatureFlagsService(url: URL(static: "https://b.example.test/flags.json"))
-        let legacyConfig = FeatureFlagsConfig(version: 1, flags: ["legacy": .boolean(rollout: 100)])
-
-        // Legacy v2 cache with matching endpointDigest hydrates scoped HTTP service.
-        let v2Store = InMemoryKeyValueStore()
-        struct V2Envelope: Codable {
-            let endpointDigest: String
-            let config: FeatureFlagsConfig
-        }
-        v2Store.setValue(
-            V2Envelope(
-                endpointDigest: FeatureFlagsState.endpointDigest(for: endpointA),
-                config: legacyConfig
-            ),
-            for: KVKey<V2Envelope>("swidux.featureFlags.config.v2")
+    @Test("hydrated purges undecodable v3 cache, preserves unreadable v3 cache, and normalizes blank identities")
+    func hydratedUndecodableUnreadableAndIdentityNormalization() {
+        let store = InMemoryKeyValueStore([
+            KVKey<CachedFeatureFlagsConfig>.featureFlagsConfigV3.name: Data("corrupt-json".utf8)
+        ])
+        let fallback = FeatureFlagsConfig(version: 1, flags: ["fb": .boolean(rollout: 100)])
+        let fromCorrupt = FeatureFlagsState.hydrated(
+            from: store,
+            deviceID: "device-1",
+            userID: "  \n\t ",
+            service: StaticFeatureFlagsService(),
+            defaultConfig: fallback
         )
-        #expect(FeatureFlagsState.hydrated(from: v2Store, deviceID: "d", service: serviceA).config == legacyConfig)
-        #expect(FeatureFlagsState.hydrated(from: v2Store, deviceID: "d", service: serviceB).config == .empty)
-        #expect(
-            FeatureFlagsState.hydrated(
-                from: v2Store,
-                deviceID: "d",
-                service: StaticFeatureFlagsService()
-            ).config == .empty
-        )
+        #expect(fromCorrupt.config == fallback)
+        #expect(fromCorrupt.resolvedUserID == nil)
+        #expect(fromCorrupt.defaultBucketingID == "device-1")
+        #expect(!store.contains(.featureFlagsConfigV3))
 
-        // Legacy v1 cache hydrates unscoped services only, and invalid version is ignored.
-        let v1Store = InMemoryKeyValueStore()
-        v1Store.setValue(legacyConfig, for: KVKey<FeatureFlagsConfig>("swidux.featureFlags.config"))
-        #expect(
-            FeatureFlagsState.hydrated(
-                from: v1Store,
-                deviceID: "d",
-                service: StaticFeatureFlagsService()
-            ).config == legacyConfig
-        )
-        #expect(FeatureFlagsState.hydrated(from: v1Store, deviceID: "d", service: serviceA).config == .empty)
-    }
-
-    @Test("hydrated never resurrects legacy v2/v1 caches when a v3 cache already exists")
-    func hydratedDoesNotResurrectLegacyCachesOnceV3Exists() {
-        let endpointA = URL(static: "https://a.example.test/flags.json")
-        let endpointB = URL(static: "https://b.example.test/flags.json")
-        let serviceA = HTTPFeatureFlagsService(url: endpointA)
-        let serviceB = HTTPFeatureFlagsService(url: endpointB)
-        let staticService = StaticFeatureFlagsService()
-
-        let legacyAConfig = FeatureFlagsConfig(version: 1, flags: ["ancient_a": .boolean(rollout: 100)])
-        let legacyV1Config = FeatureFlagsConfig(version: 1, flags: ["ancient_v1": .boolean(rollout: 100)])
-        let currentBConfig = FeatureFlagsConfig(version: 1, flags: ["current_b": .boolean(rollout: 100)])
-
-        struct V2Envelope: Codable {
-            let endpointDigest: String
-            let config: FeatureFlagsConfig
-        }
-        let store = InMemoryKeyValueStore()
+        // Unreadable store falls back without deleting stored cache bytes.
+        let validConfig = FeatureFlagsConfig(version: 1, flags: ["ok": .boolean(rollout: 100)])
+        let service = StaticFeatureFlagsService()
         store.setValue(
-            V2Envelope(
-                endpointDigest: FeatureFlagsState.endpointDigest(for: endpointA),
-                config: legacyAConfig
-            ),
-            for: KVKey<V2Envelope>("swidux.featureFlags.config.v2")
-        )
-        store.setValue(legacyV1Config, for: KVKey<FeatureFlagsConfig>("swidux.featureFlags.config"))
-        store.setValue(
-            CachedFeatureFlagsConfig(cacheScope: serviceB.cacheScope, config: currentBConfig),
+            CachedFeatureFlagsConfig(cacheScope: service.cacheScope, config: validConfig),
             for: .featureFlagsConfigV3
         )
+        store.setUnreadable(true, for: .featureFlagsConfigV3)
+        let whileUnreadable = FeatureFlagsState.hydrated(
+            from: store,
+            deviceID: "device-1",
+            service: service
+        )
+        #expect(whileUnreadable.config == .empty)
+        store.setUnreadable(false, for: .featureFlagsConfigV3)
+        let afterUnlock = FeatureFlagsState.hydrated(from: store, deviceID: "device-1", service: service)
+        #expect(afterUnlock.config == validConfig)
 
-        #expect(FeatureFlagsState.hydrated(from: store, deviceID: "d", service: serviceA).config == .empty)
-        #expect(FeatureFlagsState.hydrated(from: store, deviceID: "d", service: staticService).config == .empty)
-        #expect(FeatureFlagsState.hydrated(from: store, deviceID: "d", service: serviceB).config == currentBConfig)
+        // Whitespace-only bucketingID falls back to defaultBucketingID.
+        enum Checkout: String { case control, treatment }
+        let mixed = FeatureFlagsState(
+            config: FeatureFlagsConfig(
+                version: 1,
+                flags: [
+                    "b": .boolean(rollout: 50),
+                    "v": .variant(variants: [
+                        .init(value: "control", weight: 50),
+                        .init(value: "treatment", weight: 50),
+                    ]),
+                ]
+            ),
+            resolvedDeviceID: "device-99",
+            resolvedUserID: "   "
+        )
+        #expect(mixed.resolvedUserID == nil)
+        #expect(mixed.isEnabled(BoolFlag("b"), bucketingID: " \t ") == mixed.isEnabled(BoolFlag("b")))
+        let vFlag = VariantFlag<Checkout>("v", default: .control)
+        #expect(mixed.variant(of: vFlag, bucketingID: "\n") == mixed.variant(of: vFlag))
     }
 
     @Test("hydrated rejects invalid defaultConfig with non-finite double or unsupported version")
@@ -248,56 +228,6 @@ struct FeatureFlagsStateTests {
                 deviceID: "d",
                 service: StaticFeatureFlagsService(),
                 defaultConfig: emptyVariantsDefault
-            ).config == .empty
-        )
-    }
-
-    @Test("hydrated refuses legacy v2/v1 fallback when v3 is unreadable or undecodable, and v2 blocks v1")
-    func hydratedLegacyFallbackGuards() {
-        struct V2Envelope: Codable {
-            let endpointDigest: String
-            let config: FeatureFlagsConfig
-        }
-        let v2Key = KVKey<V2Envelope>("swidux.featureFlags.config.v2")
-        let v1Key = KVKey<FeatureFlagsConfig>("swidux.featureFlags.config")
-        let legacyConfig = FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
-
-        // 1. Unreadable v3 refuses legacy v1/v2 fallback.
-        let unreadableStore = InMemoryKeyValueStore()
-        unreadableStore.setValue(V2Envelope(endpointDigest: "scope", config: legacyConfig), for: v2Key)
-        unreadableStore.setValue(legacyConfig, for: v1Key)
-        unreadableStore.setUnreadable(true, for: .featureFlagsConfigV3)
-        #expect(
-            FeatureFlagsState.hydrated(
-                from: unreadableStore,
-                deviceID: "d",
-                service: StaticFeatureFlagsService()
-            ).config == .empty
-        )
-
-        // 2. Undecodable v3 refuses legacy v1/v2 fallback.
-        let undecodableStore = InMemoryKeyValueStore([
-            KVKey<CachedFeatureFlagsConfig>.featureFlagsConfigV3.name: Data("corrupt-json".utf8)
-        ])
-        undecodableStore.setValue(V2Envelope(endpointDigest: "scope", config: legacyConfig), for: v2Key)
-        undecodableStore.setValue(legacyConfig, for: v1Key)
-        #expect(
-            FeatureFlagsState.hydrated(
-                from: undecodableStore,
-                deviceID: "d",
-                service: StaticFeatureFlagsService()
-            ).config == .empty
-        )
-
-        // 3. Unscoped service (v3 missing) refuses v1 fallback when a v2 cache exists.
-        let blockedV1Store = InMemoryKeyValueStore()
-        blockedV1Store.setValue(V2Envelope(endpointDigest: "https://example.test", config: legacyConfig), for: v2Key)
-        blockedV1Store.setValue(legacyConfig, for: v1Key)
-        #expect(
-            FeatureFlagsState.hydrated(
-                from: blockedV1Store,
-                deviceID: "d",
-                service: StaticFeatureFlagsService()
             ).config == .empty
         )
     }

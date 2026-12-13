@@ -90,11 +90,11 @@ let store = Store(
 
 Domain plugins use only `reduce`, so order within `plugins` rarely matters relative to other domain plugins; `undoPlugin` is always passed in `undo:` so it frames all plugin mutations automatically.
 
-After three wrong answers in a row (`attemptLimit:`) the gate refuses every answer for 30 seconds (`cooldown:`). As wired above, that limit lives in memory, so it is **per process**: a child who force-quits the app from the switcher gets a fresh set of guesses on relaunch. To make it survive, give the plugin a `KeyValueStore` and hydrate the slice from the same store:
+After three wrong answers in a row (`attemptLimit:`) the gate refuses every answer for 30 seconds (`cooldown:`). As wired above, that limit lives in memory, so it is **per process**: a child who force-quits the app from the switcher gets a fresh set of guesses on relaunch. To make it survive, give the plugin a `SecureKeyValueStore` (`KeychainKeyValueStore` in production) and hydrate the slice from the same store:
 
 ```swift
 // AppStore.swift
-let kv = UserDefaultsKeyValueStore()
+let kv = KeychainKeyValueStore(service: "com.example.app")
 let parentalGatePlugin = ParentalGatePlugin<AppState, AppAction>(
     state: \.parentalGate,
     action: AppAction.parentalGate,
@@ -183,7 +183,7 @@ struct CustomParentalGateSheet: View {
                         store.send(.parentalGate(.regenerateChallenge))
                         answer = ""
                     }
-                    .disabled(store.parentalGate.isInCooldown)
+                    .disabled(!store.parentalGate.canRegenerate)
 
                     Button("Submit") {
                         if let value = Int(answer) {

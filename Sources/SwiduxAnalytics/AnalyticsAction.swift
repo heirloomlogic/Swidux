@@ -3,6 +3,8 @@
 //  SwiduxAnalytics
 //
 
+public import Foundation
+
 /// Explicit analytics actions for cases the passive mapper can't cover.
 ///
 /// Mapper-driven tracking handles "action happened → emit event"
@@ -13,8 +15,17 @@ public enum AnalyticsAction: Sendable, Equatable, Hashable {
     case track(AnalyticsEvent)
 
     /// Record a screen view. Updates ``AnalyticsState/currentScreen`` and
-    /// emits a `"screen_view"` event with `name` plus any extra properties.
+    /// emits a `"screen_view"` event with `"screen"` set to `name` plus any
+    /// extra properties.
     case screenView(String, properties: [String: AnalyticsValue])
+
+    /// Record that a mounted screen view appeared or updated while visible.
+    /// Maintains an active screen stack so dismissing a modal sheet restores
+    /// the previous screen.
+    case screenEntered(id: UUID, String, properties: [String: AnalyticsValue])
+
+    /// Record that a previously entered screen view disappeared.
+    case screenExited(id: UUID)
 
     /// Explicitly identify the user.
     ///
@@ -52,6 +63,11 @@ extension AnalyticsAction {
     /// Convenience: screen view with no extra properties.
     public static func screenView(_ name: String) -> AnalyticsAction {
         .screenView(name, properties: [:])
+    }
+
+    /// Convenience: screen entered with no extra properties.
+    public static func screenEntered(id: UUID, _ name: String) -> AnalyticsAction {
+        .screenEntered(id: id, name, properties: [:])
     }
 
     /// Convenience: identify with no extra properties.

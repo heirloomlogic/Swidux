@@ -46,8 +46,8 @@ struct FeatureFlagsPluginTests {
         userIDKeyPath: KeyPath<TestState, String?>? = nil,
         refreshPolicy: RefreshPolicy = .manual,
         fetchTimeout: Duration = .seconds(30),
-        onExposure: (@Sendable (String, FlagValue) -> TestAction?)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        onExposure: (@MainActor (TestState, String, FlagValue) -> TestAction?)? = nil,
+        now: @escaping @MainActor () -> Date = { Date() }
     ) -> FeatureFlagsPlugin<TestState, TestAction> {
         FeatureFlagsPlugin(
             state: \.featureFlags,
@@ -171,7 +171,7 @@ struct FeatureFlagsPluginTests {
 
         let effect = try #require(plugin.reduce(state: &state, action: .featureFlags(.forceRefresh)))
         #expect(state.featureFlags.isFetching)
-        #expect(plugin.reduce(state: &state, action: .featureFlags(.forceRefresh)) == nil)
+        #expect(plugin.reduce(state: &state, action: .featureFlags(.refresh)) == nil)
 
         var dispatched: [TestAction] = []
         try await effect({ dispatched.append($0) })
@@ -305,7 +305,7 @@ struct FeatureFlagsPluginTests {
     @Test("recordExposure records the value and fires onExposure once")
     func recordExposureFiresOnce() async throws {
         let counter = ExposureCounter()
-        let plugin = makePlugin(onExposure: { key, value in
+        let plugin = makePlugin(onExposure: { _, key, value in
             counter.record(key: key, value: value)
             return .exposed(key, value)
         })
@@ -367,7 +367,7 @@ struct FeatureFlagsPluginTests {
         let counter = ExposureCounter()
         let plugin = makePlugin(
             userIDKeyPath: \.userID,
-            onExposure: { key, value in
+            onExposure: { _, key, value in
                 counter.record(key: key, value: value)
                 return .exposed(key, value)
             }
@@ -390,7 +390,7 @@ struct FeatureFlagsPluginTests {
     @Test("recordExposure with a programmatically-built empty variant set does not trap")
     func recordExposureEmptyVariants() async throws {
         let counter = ExposureCounter()
-        let plugin = makePlugin(onExposure: { key, value in
+        let plugin = makePlugin(onExposure: { _, key, value in
             counter.record(key: key, value: value)
             return .exposed(key, value)
         })
@@ -411,7 +411,7 @@ struct FeatureFlagsPluginTests {
     @Test("recordExposure for unknown key does not fire callback")
     func recordExposureUnknownKey() async throws {
         let counter = ExposureCounter()
-        let plugin = makePlugin(onExposure: { key, value in
+        let plugin = makePlugin(onExposure: { _, key, value in
             counter.record(key: key, value: value)
             return .exposed(key, value)
         })
@@ -436,7 +436,7 @@ struct FeatureFlagsPluginTests {
     ) -> FeatureFlagsPlugin<TestState, TestAction> {
         makePlugin(
             userIDKeyPath: userIDKeyPath,
-            onExposure: { key, value in
+            onExposure: { _, key, value in
                 log.append(key, value)
                 return nil
             }
@@ -724,7 +724,7 @@ struct FeatureFlagsPluginTests {
 
     @Test("onExposure dispatches returned action once per (bucketingID, key, value)")
     func onExposureDispatchesOnceAndDedupes() async throws {
-        let plugin = makePlugin(onExposure: { key, value in .exposed(key, value) })
+        let plugin = makePlugin(onExposure: { _, key, value in .exposed(key, value) })
         var state = TestState()
         state.featureFlags.config = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 100)])
 
@@ -743,7 +743,7 @@ struct FeatureFlagsPluginTests {
     @Test("onExposure returning nil dispatches nothing while recording exposure")
     func onExposureNilSuppressesDispatchAndStillDedupes() async throws {
         let builderCalls = AtomicCounter()
-        let plugin = makePlugin(onExposure: { _, _ in
+        let plugin = makePlugin(onExposure: { _, _, _ in
             builderCalls.increment()
             return nil
         })
@@ -768,7 +768,7 @@ struct FeatureFlagsPluginTests {
     func onExposureFollowsIdentitySwitches() async throws {
         let plugin = makePlugin(
             userIDKeyPath: \.userID,
-            onExposure: { key, value in .exposed(key, value) }
+            onExposure: { _, key, value in .exposed(key, value) }
         )
         var state = TestState()
         plugin.afterReduce(state: &state, action: .unrelated)
@@ -810,7 +810,7 @@ struct FeatureFlagsPluginTests {
 
     @Test("cancelling exposure effect before execution suppresses onExposure")
     func cancelledExposureEffectSuppressesAction() async throws {
-        let plugin = makePlugin(onExposure: { key, value in .exposed(key, value) })
+        let plugin = makePlugin(onExposure: { _, key, value in .exposed(key, value) })
         var state = TestState()
         state.featureFlags.config = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 100)])
 
@@ -852,7 +852,7 @@ struct FeatureFlagsPluginTests {
             deviceIDKeyPath: \.deviceID,
             keyValueStore: InMemoryKeyValueStore(),
             userIDKeyPath: \.userID,
-            onExposure: { key, value in
+            onExposure: { _, key, value in
                 .trackExposure(key, value)
             }
         )
@@ -1284,18 +1284,9 @@ struct FeatureFlagsPluginTests {
         #expect(actions.count == 4)
     }
 
-    @Test("ConfigWriter flush removes legacy v2/v1 keys and URLError(.cancelled) dispatches .refreshCancelled")
-    func flushRemovesLegacyKeysAndURLErrorCancelledMapsToRefreshCancelled() async throws {
+    @Test("URLError(.cancelled) dispatches .refreshCancelled cleanly")
+    func urlErrorCancelledMapsToRefreshCancelled() async throws {
         let store = InMemoryKeyValueStore()
-        struct V2Envelope: Codable {
-            let endpointDigest: String
-            let config: FeatureFlagsConfig
-        }
-        let v2Key = KVKey<V2Envelope>("swidux.featureFlags.config.v2")
-        let v1Key = KVKey<FeatureFlagsConfig>("swidux.featureFlags.config")
-        store.setValue(V2Envelope(endpointDigest: "old", config: .empty), for: v2Key)
-        store.setValue(.empty, for: v1Key)
-
         let service = MockFeatureFlagsService(
             outcome: .success(FeatureFlagsConfig(version: 1, flags: ["a": .boolean(rollout: 100)]))
         )
@@ -1310,8 +1301,6 @@ struct FeatureFlagsPluginTests {
             }
         }
         #expect(store.contains(.featureFlagsConfigV3))
-        #expect(!store.contains(v2Key))
-        #expect(!store.contains(v1Key))
 
         let cancelledService = MockFeatureFlagsService(outcome: .failure(URLError(.cancelled)))
         let cancelledPlugin = makePlugin(service: cancelledService, fetchTimeout: .zero)
@@ -1431,7 +1420,7 @@ struct FeatureFlagsPluginTests {
     func cancelledExposureRollsBackDeduplication() async throws {
         let log = ExposureLog()
         let plugin = makePlugin(
-            onExposure: { key, value in
+            onExposure: { _, key, value in
                 log.append(key, value)
                 return .exposed(key, value)
             }
@@ -1473,7 +1462,7 @@ struct FeatureFlagsPluginTests {
             service: MockFeatureFlagsService(outcome: .success(.empty)),
             deviceIDKeyPath: \.deviceID,
             keyValueStore: InMemoryKeyValueStore(),
-            onExposure: { key, value in
+            onExposure: { _, key, value in
                 log.append(key, value)
                 return nil
             }
@@ -1525,6 +1514,156 @@ struct FeatureFlagsPluginTests {
         )
         #expect(triggerA != triggerB)
     }
+
+    @Test("forceRefresh supersedes an in-flight refresh and ignores stale completions")
+    func forceRefreshSupersedesInFlightRefresh() async throws {
+        let firstGate = GatedFeatureFlagsService(
+            returning: FeatureFlagsConfig(version: 1, flags: ["stale": .boolean(rollout: 100)])
+        )
+        defer { firstGate.release() }
+        let fetchCount = Mutex(0)
+        let service = SequencedFeatureFlagsService {
+            let call = fetchCount.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            if call == 1 {
+                return try await firstGate.fetch()
+            }
+            return FeatureFlagsConfig(version: 1, flags: ["fresh": .boolean(rollout: 100)])
+        }
+        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: {
+                guard case .featureFlags(let a) = $0 else { return nil }
+                return a
+            },
+            service: service,
+            deviceIDKeyPath: \.deviceID,
+            keyValueStore: InMemoryKeyValueStore(),
+            refreshPolicy: .manual
+        )
+        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+        defer { store.cancelEffects() }
+
+        store.send(.featureFlags(.refresh))
+        await firstGate.waitUntilParked()
+        #expect(store.featureFlags.isFetching)
+
+        store.send(.featureFlags(.forceRefresh))
+        for _ in 0..<200 where store.featureFlags.isFetching {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.featureFlags.isBlockedOrFresh(flagKey: "fresh"))
+        #expect(store.featureFlags.config.flags["stale"] == nil)
+
+        firstGate.release()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(store.featureFlags.config.flags["fresh"] != nil)
+        #expect(store.featureFlags.config.flags["stale"] == nil)
+    }
+
+    @Test(
+        "prepare syncs identity, onExposure reads RootState, .resetExposures clears dedup, and ExposureVisibilityGate deduplicates"
+    )
+    func prepareOnExposureStateResetAndVisibilityGate() async throws {
+        let config = FeatureFlagsConfig(version: 1, flags: ["banner": .boolean(rollout: 100)])
+        let recordedSiblings = Mutex<[Int]>([])
+        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: {
+                guard case .featureFlags(let a) = $0 else { return nil }
+                return a
+            },
+            service: StaticFeatureFlagsService(config: config),
+            deviceIDKeyPath: \.deviceID,
+            keyValueStore: InMemoryKeyValueStore(),
+            userIDKeyPath: \.userID,
+            onExposure: { rootState, _, _ in
+                recordedSiblings.withLock { $0.append(rootState.sibling) }
+                return nil
+            }
+        )
+
+        var initial = ExposureModifierRoot(
+            featureFlags: FeatureFlagsState(config: config),
+            deviceID: "prepared-device",
+            userID: "  \n ",
+            sibling: 7
+        )
+        plugin.prepare(state: &initial)
+        #expect(initial.featureFlags.resolvedDeviceID == "prepared-device")
+        #expect(initial.featureFlags.resolvedUserID == nil)
+
+        let store = Store(
+            initialState: initial,
+            reducer: { state, action in
+                if case .bumpSibling = action { state.sibling += 1 }
+                return nil
+            },
+            plugins: [plugin]
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
+        try await store.waitForEffects()
+        store.send(.bumpSibling)
+        store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
+        try await store.waitForEffects()
+        #expect(recordedSiblings.withLock { $0 } == [7])
+
+        store.send(.featureFlags(.resetExposures))
+        store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
+        try await store.waitForEffects()
+        #expect(recordedSiblings.withLock { $0 } == [7, 8])
+
+        // ValueFlag trigger ignores user identity transitions, and ExposureVisibilityGate deduplicates identical triggers.
+        let valueTriggerBefore = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "max_cap",
+            bucketingID: nil,
+            tracksIdentity: false
+        )
+        store.send(.bumpSibling)
+        let valueTriggerAfter = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "max_cap",
+            bucketingID: nil,
+            tracksIdentity: false
+        )
+        #expect(valueTriggerBefore == valueTriggerAfter)
+        #expect(valueTriggerBefore.slice.effectiveBucketingID == nil)
+
+        var gate = ExposureVisibilityGate()
+        let changeBeforeAppear = gate.onChange(trigger: valueTriggerBefore)
+        #expect(!changeBeforeAppear)
+        let firstAppear = gate.onAppear(trigger: valueTriggerBefore)
+        #expect(firstAppear)
+        let redundantChange = gate.onChange(trigger: valueTriggerBefore)
+        #expect(!redundantChange)
+        let redundantAppear = gate.onAppear(trigger: valueTriggerBefore)
+        #expect(!redundantAppear)
+        gate.onDisappear()
+        let changeWhileHidden = gate.onChange(trigger: valueTriggerBefore)
+        #expect(!changeWhileHidden)
+        let reappear = gate.onAppear(trigger: valueTriggerBefore)
+        #expect(reappear)
+    }
+}
+
+extension FeatureFlagsStateObserver {
+    fileprivate func isBlockedOrFresh(flagKey: String) -> Bool {
+        config.flags[flagKey] != nil
+    }
+}
+
+private struct SequencedFeatureFlagsService: FeatureFlagsService {
+    let handler: @Sendable () async throws -> FeatureFlagsConfig
+    func fetch() async throws -> FeatureFlagsConfig { try await handler() }
 }
 
 @Swidux

@@ -23,7 +23,7 @@ private enum GateHostAction: Sendable, Equatable {
     case parentalGate(ParentalGateAction)
 }
 
-private final class RecordingKeyValueStore: KeyValueStore, Sendable {
+private final class RecordingKeyValueStore: SecureKeyValueStore, Sendable {
     private let inner = InMemoryKeyValueStore()
     private let writesLock = Mutex(0)
 
@@ -104,18 +104,38 @@ struct ParentalGateHardeningTests {
         #expect(ParentalGatePassPolicy.everyRequest != .perSession)
     }
 
-    @Test("MathChallenge.prompt formats operators cleanly and standard minus stays at least 5 apart")
-    func challengePromptAndMinusMargin() {
+    @Test(
+        "MathChallenge.prompt formats operators cleanly and standard challenges require carrying, borrowing, or upper multiplication"
+    )
+    func challengePromptAndMinusMargin() throws {
         #expect(MathChallenge(left: 14, right: 9, op: .plus).prompt == "14 + 9")
         #expect(MathChallenge(left: 42, right: 17, op: .minus).prompt == "42 − 17")
         #expect(MathChallenge(left: 7, right: 6, op: .times).prompt == "7 × 6")
 
+        // MathChallenge Codable round-trip and overflow-safe expected saturation.
+        let sample = MathChallenge(left: 28, right: 19, op: .minus)
+        let data = try JSONEncoder().encode(sample)
+        #expect(try JSONDecoder().decode(MathChallenge.self, from: data) == sample)
+        #expect(MathChallenge(left: Int.max, right: 1, op: .plus).expected == Int.max)
+        #expect(MathChallenge(left: Int.min, right: 1, op: .minus).expected == Int.min)
+        #expect(MathChallenge(left: Int.max, right: 2, op: .times).expected == Int.max)
+        #expect(MathChallenge(left: Int.max, right: -2, op: .times).expected == Int.min)
+
         for _ in 0..<200 {
             let challenge = ParentalChallengeSource.standard.generate()
-            if challenge.op == .minus {
-                #expect(challenge.right >= 5)
-                #expect(challenge.right <= challenge.left - 5)
-                #expect(challenge.expected >= 5)
+            switch challenge.op {
+            case .plus:
+                #expect((15...49).contains(challenge.left))
+                #expect((11...49).contains(challenge.right))
+                #expect((challenge.left % 10) + (challenge.right % 10) >= 10)
+            case .minus:
+                #expect((30...87).contains(challenge.left))
+                #expect((11...79).contains(challenge.right))
+                #expect((challenge.left % 10) < (challenge.right % 10))
+                #expect(challenge.expected >= 1)
+            case .times:
+                #expect((6...12).contains(challenge.left))
+                #expect((7...12).contains(challenge.right))
             }
         }
     }
@@ -325,10 +345,13 @@ struct ParentalGateHardeningTests {
         #expect(store.parentalGate.cooldownUntil == nil)
     }
 
-    @Test("parseParentalAnswer normalizes Unicode decimal digits and rejects non-decimal strings")
+    @Test("parseParentalAnswer normalizes Unicode decimal digits, strips bidi marks, and rejects invalid input")
     func parseParentalAnswerUnicodeAndValidation() {
         #expect(parseParentalAnswer("25") == 25)
         #expect(parseParentalAnswer("  25 \n") == 25)
+        #expect(parseParentalAnswer("\u{202E}25\u{202C}") == 25)
+        #expect(parseParentalAnswer("\u{200E}42\u{200F}") == 42)
+        #expect(parseParentalAnswer("\u{061C}\u{2066}-12\u{2069}") == -12)
         #expect(parseParentalAnswer("٢٥") == 25)
         #expect(parseParentalAnswer("۲۵") == 25)
         #expect(parseParentalAnswer("२५") == 25)
@@ -446,6 +469,70 @@ struct ParentalGateHardeningTests {
             $0.parentalGate.pendingReason = "export"
             $0.parentalGate.cooldownUntil = nil
         }
+        try await testStore.finish()
+    }
+
+    @Test("maxRegenerations caps challenge cycling across dismiss/request and resets on accept or cooldown")
+    func maxRegenerationsCapsAcrossDismissAndResets() async throws {
+        let index = Mutex(0)
+        let rotatingSource = ParentalChallengeSource {
+            let n = index.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            return MathChallenge(left: 10 + n, right: n, op: .plus)
+        }
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let a) = $0 { a } else { nil } },
+            challengeSource: rotatingSource,
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            maxRegenerations: 1,
+            now: { fixedNow }
+        )
+        let testStore = TestStore(
+            initialState: GateHostState(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        #expect(testStore.store.observer.parentalGate.canRegenerate)
+        try testStore.send(.parentalGate(.request(reason: "buy"))) {
+            $0.parentalGate.pendingReason = "buy"
+            $0.parentalGate.challenge = MathChallenge(left: 11, right: 1, op: .plus)
+        }
+        try testStore.send(.parentalGate(.regenerateChallenge)) {
+            $0.parentalGate.regenerations = 1
+            $0.parentalGate.challenge = MathChallenge(left: 12, right: 2, op: .plus)
+        }
+        #expect(!testStore.store.observer.parentalGate.canRegenerate)
+
+        // Second regenerate hits cap and keeps challenge unchanged.
+        try testStore.send(.parentalGate(.regenerateChallenge))
+
+        // Dismiss + re-request must not reset regenerations!
+        try testStore.send(.parentalGate(.dismiss)) {
+            $0.parentalGate.pendingReason = nil
+            $0.parentalGate.challenge = nil
+        }
+        try testStore.send(.parentalGate(.request(reason: "buy"))) {
+            $0.parentalGate.pendingReason = "buy"
+            $0.parentalGate.challenge = MathChallenge(left: 13, right: 3, op: .plus)
+        }
+        #expect(!testStore.store.observer.parentalGate.canRegenerate)
+        try testStore.send(.parentalGate(.regenerateChallenge))
+
+        // Answering correctly resets regenerations back to 0.
+        try testStore.send(.parentalGate(.submitAnswer(16))) {
+            $0.parentalGate.pendingReason = nil
+            $0.parentalGate.challenge = nil
+            $0.parentalGate.regenerations = 0
+        }
+        try await testStore.receive(.parentalGate(.answerAccepted(reason: "buy")))
+        #expect(testStore.store.observer.parentalGate.canRegenerate)
         try await testStore.finish()
     }
 }

@@ -85,4 +85,42 @@ struct ConsoleAnalyticsServiceTests {
         #expect(sanitizedZalgo.count == 2)
         #expect(sanitizedZalgo.unicodeScalars.count == 33)
     }
+
+    @Test("sanitizeConsoleText preserves clean printable ASCII on fast path and caps depth/items")
+    func consoleCapsDepthItemsAndAsciiFastPath() async {
+        let ascii = "Screen_View-123:/profile?tab=overview"
+        #expect(sanitizeConsoleText(ascii) == ascii)
+
+        // Nesting past maxConsoleNestingDepth (8) truncates to "<max-depth>".
+        var nested: AnalyticsValue = .string("leaf")
+        for _ in 0..<10 {
+            nested = .array([nested])
+        }
+        let renderedNested = consoleAnalyticsDescription(nested)
+        #expect(renderedNested.contains("<max-depth>"))
+        #expect(!renderedNested.contains("leaf"))
+
+        // Collection items past 32 emit a remainder summary.
+        let largeArray = AnalyticsValue.array((0..<40).map { .int($0) })
+        let renderedArray = consoleAnalyticsDescription(largeArray)
+        #expect(renderedArray.contains("\u{2026}(+8 more)"))
+
+        var largeBag: [String: AnalyticsValue] = [:]
+        for idx in 0..<35 {
+            largeBag["k\(String(format: "%02d", idx))"] = .int(idx)
+        }
+        let renderedBag = consoleAnalyticsPropertiesDescription(largeBag)
+        #expect(renderedBag.contains("\u{2026}(+3 more)"))
+
+        // Deep nesting checks non-finite doubles iteratively without overflowing the stack.
+        var deepFinite: AnalyticsValue = .double(1.5)
+        var deepNaN: AnalyticsValue = .double(.nan)
+        for _ in 0..<250 {
+            deepFinite = .array([deepFinite])
+            deepNaN = .dict(["next": deepNaN])
+        }
+        let console = ConsoleAnalyticsService()
+        await console.track(AnalyticsEvent("deep_finite", ["v": deepFinite]))
+        await console.track(AnalyticsEvent("deep_nan", ["v": deepNaN]))
+    }
 }

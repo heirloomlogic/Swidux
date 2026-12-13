@@ -103,12 +103,35 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     private var runningGrant: Task<Void, Never>?
     /// Monotonic sequence numbers for queued calls and consent hooks so
     /// ``flush()`` waits only for work queued when it began.
+    private struct ActiveScreen {
+        let id: UUID
+        var name: String
+    }
+
     private var enqueuedCallSeq: UInt64 = 0
     private var runningCallSeq: UInt64?
     private var enqueuedConsentSeq: UInt64 = 0
     private var completedConsentSeq: UInt64 = 0
-    /// Incremented by ``cancel()`` so retired worker or consent tasks cannot
-    /// mutate post-cancel state.
+    /// Sequence number of the latest ``AnalyticsService/identify(userID:properties:)``
+    /// call queued or in flight that has not yet completed. If ``cancel()``
+    /// interrupts it, auto-identify resynchronizes on the next dispatch.
+    private var unconfirmedIdentifySeq: UInt64?
+    /// True after ``cancel()`` interrupts an unconfirmed `identify`, forcing the
+    /// next auto-identify pass to re-emit even if state already matches.
+    private var needsIdentityResync = false
+    /// Screen presentation stack populated by `.screenEntered` / `.screenExited`
+    /// so dismissing a modal sheet restores the previous screen.
+    private var screenStack: [ActiveScreen] = []
+    /// Baseline screen set by `.screenView` or seeded from initial state when
+    /// `.screenEntered` / `.screenExited` first runs.
+    private var unstackedScreen: String?
+    private var didSeedUnstackedScreen = false
+    /// Cached result of `extractAction(action)` captured once in `willReduce`
+    /// and cleared in `didReduce` so `reduce`/`afterReduce`/`didReduce` avoid
+    /// re-running the closure during `Store` dispatches.
+    private var cachedExtractedAction: AnalyticsAction??
+    /// Incremented by ``cancel()`` so retired worker tasks cannot mutate
+    /// post-cancel state.
     private var generation: UInt64 = 0
     /// Continuations parked in ``flush()`` waiting for their barrier
     /// sequence numbers, keyed so a timed-out or cancelled waiter can be
@@ -166,17 +189,23 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         self.onConsentChange = onConsentChange
     }
 
-    // MARK: - Reduce (explicit AnalyticsAction handling)
+    // MARK: - WillReduce & Reduce (explicit AnalyticsAction handling)
+
+    /// Caches `extractAction(action)` once per `Store` dispatch cycle so
+    /// `reduce`, `afterReduce`, and `didReduce` do not re-evaluate it.
+    public func willReduce(state: RootState, action: RootAction) {
+        cachedExtractedAction = .some(extractAction(action))
+    }
 
     /// Routes ``AnalyticsAction`` cases and queues their service calls.
     /// Always returns `nil`: the calls run on the plugin's worker, and
     /// ``flush()`` is the way to wait for them. Non-analytics actions are
     /// handled by `afterReduce` (auto-identify) and `didReduce` (mapper).
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
-        guard let local = extractAction(action) else { return nil }
+        guard let local = cachedExtractedAction ?? extractAction(action) else { return nil }
         pinExplicitIdentity(state: state, action: local)
         switch local {
-        case .track, .screenView:
+        case .track, .screenView, .screenEntered:
             runAutoIdentify(state: &state)
         default:
             break
@@ -217,11 +246,45 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
             enqueueTrack(enrich(event, currentScreen: state.currentScreen))
 
         case .screenView(let name, let extraProperties):
+            didSeedUnstackedScreen = true
+            unstackedScreen = name
             state.currentScreen = name
             guard !state.isOptedOut else { return }
             var properties = extraProperties
-            properties["screen_name"] = .string(name)
+            properties["screen"] = .string(name)
             enqueueTrack(AnalyticsEvent("screen_view", properties))
+
+        case .screenEntered(let id, let name, let extraProperties):
+            if !didSeedUnstackedScreen {
+                didSeedUnstackedScreen = true
+                unstackedScreen = state.currentScreen
+            }
+            let isTopmost: Bool
+            if let existingIndex = screenStack.lastIndex(where: { $0.id == id }) {
+                screenStack[existingIndex].name = name
+                isTopmost = existingIndex == screenStack.count - 1
+            } else {
+                screenStack.append(ActiveScreen(id: id, name: name))
+                isTopmost = true
+            }
+            guard isTopmost else { return }
+            state.currentScreen = name
+            guard !state.isOptedOut else { return }
+            var properties = extraProperties
+            properties["screen"] = .string(name)
+            enqueueTrack(AnalyticsEvent("screen_view", properties))
+
+        case .screenExited(let id):
+            if !didSeedUnstackedScreen {
+                didSeedUnstackedScreen = true
+                unstackedScreen = state.currentScreen
+            }
+            guard let index = screenStack.lastIndex(where: { $0.id == id }) else { return }
+            let wasTopmost = index == screenStack.count - 1
+            screenStack.remove(at: index)
+            if wasTopmost {
+                state.currentScreen = screenStack.last?.name ?? unstackedScreen
+            }
 
         case .identify(let userID, let properties):
             // Record only when the identify actually reaches the service —
@@ -229,7 +292,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
             // equal and silently skip ever identifying the user.
             guard !state.isOptedOut, Self.normalizedUserID(userID) != nil else { return }
             state.recordIdentified(userID: userID, properties: properties)
-            enqueue(.identity) { await service.identify(userID: userID, properties: properties) }
+            enqueueIdentify(userID: userID, properties: properties)
 
         case .alias(let newID, let previousID):
             guard !state.isOptedOut, Self.normalizedUserID(newID) != nil else { return }
@@ -238,12 +301,16 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
 
         case .reset:
             state.clearIdentified()
+            unconfirmedIdentifySeq = nil
+            needsIdentityResync = false
             enqueue(.reset) { await service.reset() }
 
         case .setOptedOut(let optedOut):
             state.isOptedOut = optedOut
             if optedOut {
                 state.clearIdentified()
+                unconfirmedIdentifySeq = nil
+                needsIdentityResync = false
                 pending.removeAll { !$0.kind.survivesOptOut }
             }
             guard let onConsentChange else {
@@ -269,17 +336,23 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     // MARK: - AfterReduce (auto-identify) & DidReduce (passive mapper)
 
     /// Synchronizes auto-identify state for every non-analytics action.
-    /// Skipped entirely when the action is an ``AnalyticsAction`` (handled by
-    /// `reduce`) or when the user is opted out.
+    /// Skipped entirely when no ``AnalyticsIdentity`` is configured or when the
+    /// action is an ``AnalyticsAction``.
     public func afterReduce(state: inout RootState, action: RootAction) {
-        if extractAction(action) != nil { return }
+        guard identity != nil else { return }
+        let local = cachedExtractedAction ?? extractAction(action)
+        if local != nil { return }
         runAutoIdentify(state: &state)
     }
 
     /// Evaluates the passive mapper after reducers and `afterReduce` complete
     /// for every non-analytics action while the user is opted in.
     public func didReduce(before: RootState, after: RootState, action: RootAction) {
-        if extractAction(action) != nil { return }
+        let cached = cachedExtractedAction
+        cachedExtractedAction = nil
+        guard !mapper.isNone, !after[keyPath: stateKeyPath].isOptedOut else { return }
+        let local = cached ?? extractAction(action)
+        if local != nil { return }
         runMapper(oldState: before, state: after, action: action)
     }
 
@@ -288,7 +361,6 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         let analyticsState = state[keyPath: stateKeyPath]
         guard !analyticsState.isOptedOut else { return }
 
-        let service = self.service
         let derivedUserID = Self.normalizedUserID(identity.userID(state))
 
         if let pinned = explicitIdentityPin {
@@ -297,7 +369,10 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         }
 
         guard let userID = derivedUserID else {
+            needsIdentityResync = false
+            unconfirmedIdentifySeq = nil
             guard analyticsState.lastIdentifiedUserID != nil else { return }
+            let service = self.service
             state[keyPath: stateKeyPath].clearIdentified()
             enqueue(.reset) { await service.reset() }
             return
@@ -305,12 +380,13 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
 
         let nextProperties = identity.userProperties(state)
         guard
-            userID != analyticsState.lastIdentifiedUserID
+            needsIdentityResync
+                || userID != analyticsState.lastIdentifiedUserID
                 || nextProperties != analyticsState.lastIdentifiedProperties
         else { return }
 
         state[keyPath: stateKeyPath].recordIdentified(userID: userID, properties: nextProperties)
-        enqueue(.identity) { await service.identify(userID: userID, properties: nextProperties) }
+        enqueueIdentify(userID: userID, properties: nextProperties)
     }
 
     private func runMapper(oldState: RootState, state: RootState, action: RootAction) {
@@ -370,23 +446,28 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         return await runServiceFlush(timeout: remaining, expectedGeneration: startGeneration)
     }
 
-    /// Cancels any running worker and consent tasks, drops pending queued calls,
-    /// aborts any trailing `service.flush()` calls, and resumes any callers
-    /// waiting in ``flush()`` or ``flush(timeout:)``.
+    /// Cancels running worker and consent-grant tasks, drops pending droppable
+    /// and identity calls, aborts any trailing `service.flush()` calls, and
+    /// resumes callers waiting in ``flush()`` or ``flush(timeout:)``.
+    ///
+    /// Privacy-preserving consent withdrawals (`onConsentChange(true)`) and
+    /// queued `reset` calls survive cancellation and finish in order so an
+    /// opt-out signal never drops mid-teardown.
     public func cancel() {
         generation &+= 1
+        cachedExtractedAction = nil
         workerTask?.cancel()
         workerTask = nil
-        for task in consentTasks.values { task.cancel() }
-        consentTasks.removeAll()
-        lastConsentTask = nil
         runningGrant?.cancel()
         runningGrant = nil
         isDraining = false
-        consentInflight = 0
         runningCallSeq = nil
-        completedConsentSeq = enqueuedConsentSeq
-        pending.removeAll { _ in true }
+        if unconfirmedIdentifySeq != nil {
+            unconfirmedIdentifySeq = nil
+            needsIdentityResync = true
+            explicitIdentityPin = nil
+        }
+        pending.removeAll { !$0.kind.survivesOptOut }
         for task in timeoutTasks.values { task.cancel() }
         timeoutTasks.removeAll()
         for task in serviceFlushTasks.values { task.cancel() }
@@ -398,12 +479,23 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         for waiter in waiters.values {
             waiter.continuation.resume()
         }
+        if !pending.isEmpty {
+            startWorkerIfIdle()
+        }
     }
 
     // MARK: - Helpers
 
     private static func normalizedUserID(_ raw: String?) -> String? {
-        guard let raw else { return nil }
+        guard let raw, !raw.isEmpty else { return nil }
+        for byte in raw.utf8 {
+            if byte > 0x20 && byte < 0x7F {
+                return raw
+            }
+            if byte >= 0x80 {
+                return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : raw
+            }
+        }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : raw
     }
 
@@ -421,12 +513,42 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         enqueue(.track) { await service.track(event) }
     }
 
-    /// Queues a service call and makes sure a worker is draining.
-    private func enqueue(_ kind: ServiceCallKind, _ work: @escaping @Sendable () async -> Void) {
+    private func enqueueIdentify(userID: String, properties: [String: AnalyticsValue]) {
+        let service = self.service
         enqueuedCallSeq &+= 1
-        pending.append(QueuedServiceCall(kind: kind, sequence: enqueuedCallSeq, work: work))
+        let seq = enqueuedCallSeq
+        unconfirmedIdentifySeq = seq
+        needsIdentityResync = false
+        enqueue(.identity, sequence: seq) { [weak self] in
+            await service.identify(userID: userID, properties: properties)
+            guard !Task.isCancelled else { return }
+            await self?.confirmIdentify(sequence: seq)
+        }
+    }
+
+    private func confirmIdentify(sequence seq: UInt64) {
+        if unconfirmedIdentifySeq == seq {
+            unconfirmedIdentifySeq = nil
+        }
+    }
+
+    /// Queues a service call and makes sure a worker is draining.
+    @discardableResult
+    private func enqueue(
+        _ kind: ServiceCallKind,
+        sequence: UInt64? = nil,
+        _ work: @escaping @Sendable () async -> Void
+    ) -> UInt64 {
+        let seq =
+            sequence
+            ?? {
+                enqueuedCallSeq &+= 1
+                return enqueuedCallSeq
+            }()
+        pending.append(QueuedServiceCall(kind: kind, sequence: seq, work: work))
         resumeSatisfiedFlushWaiters()
         startWorkerIfIdle()
+        return seq
     }
 
     /// Runs queued calls one at a time, in queue order, off the main actor.
@@ -492,22 +614,19 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         consentInflight += 1
         enqueuedConsentSeq &+= 1
         let seq = enqueuedConsentSeq
-        let expectedGeneration = generation
         let previous = lastConsentTask
         let grant = runningGrant
         let task = Task { @concurrent [weak self] in
             await previous?.value
             await grant?.value
-            guard !Task.isCancelled else { return }
             await hook(true)
-            await self?.consentCompleted(seq: seq, generation: expectedGeneration)
+            await self?.consentCompleted(seq: seq)
         }
         consentTasks[seq] = task
         lastConsentTask = task
     }
 
-    private func consentCompleted(seq: UInt64, generation expectedGeneration: UInt64) {
-        guard expectedGeneration == generation else { return }
+    private func consentCompleted(seq: UInt64) {
         consentTasks.removeValue(forKey: seq)
         completedConsentSeq = max(completedConsentSeq, seq)
         consentInflight -= 1
@@ -696,18 +815,25 @@ struct ServiceCallQueue {
     var count: Int { liveCount }
     var isEmpty: Bool { liveCount == 0 }
     var firstSequence: UInt64? {
-        var index = head
-        while index < storage.count {
-            if let call = storage[index] { return call.sequence }
-            index += 1
-        }
-        return nil
+        head < storage.count ? storage[head]?.sequence : nil
     }
 
-    /// Appends `call`, first dropping the oldest queued call of its kind when
-    /// it reaches ``droppableCapacity`` (tracks) or ``identityCapacity``
-    /// (`identify`/`alias`).
+    /// Appends `call`, coalescing consecutive `.reset` calls and dropping the
+    /// oldest queued call of its kind past ``droppableCapacity`` /
+    /// ``identityCapacity``.
     mutating func append(_ call: QueuedServiceCall) {
+        if call.kind == .reset,
+            let tailIndex = lastLiveIndex(),
+            let previous = storage[tailIndex],
+            previous.kind == .reset
+        {
+            storage[tailIndex] = QueuedServiceCall(
+                kind: .reset,
+                sequence: previous.sequence,
+                work: call.work
+            )
+            return
+        }
         if call.kind.isDroppable {
             if droppableCount >= Self.droppableCapacity {
                 dropOldest(.track)
@@ -735,9 +861,19 @@ struct ServiceCallQueue {
                 } else if call.kind.isIdentity {
                     identityCount -= 1
                 }
-                droppableSearchStart = max(droppableSearchStart, head)
-                identitySearchStart = max(identitySearchStart, head)
-                compactIfNeeded()
+                while head < storage.count, storage[head] == nil {
+                    head += 1
+                }
+                if head == storage.count {
+                    storage.removeAll()
+                    head = 0
+                    droppableSearchStart = 0
+                    identitySearchStart = 0
+                } else {
+                    droppableSearchStart = max(droppableSearchStart, head)
+                    identitySearchStart = max(identitySearchStart, head)
+                    compactIfNeeded()
+                }
                 return call
             }
         }
@@ -753,6 +889,14 @@ struct ServiceCallQueue {
         var nextDroppableCount = 0
         var nextIdentityCount = 0
         for case .some(let call) in storage[head...] where !shouldRemove(call) {
+            if call.kind == .reset, let previous = compacted.last ?? nil, previous.kind == .reset {
+                compacted[compacted.count - 1] = QueuedServiceCall(
+                    kind: .reset,
+                    sequence: previous.sequence,
+                    work: call.work
+                )
+                continue
+            }
             compacted.append(call)
             if call.kind.isDroppable {
                 nextDroppableCount += 1
@@ -809,5 +953,16 @@ struct ServiceCallQueue {
         head = 0
         droppableSearchStart = 0
         identitySearchStart = 0
+    }
+
+    private func lastLiveIndex() -> Int? {
+        var index = storage.count - 1
+        while index >= head {
+            if storage[index] != nil {
+                return index
+            }
+            index -= 1
+        }
+        return nil
     }
 }

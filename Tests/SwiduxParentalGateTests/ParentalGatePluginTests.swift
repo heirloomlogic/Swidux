@@ -28,10 +28,12 @@ struct ParentalGatePluginTests {
     func makePlugin(
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
+        maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
-        now: @escaping @Sendable () -> Date = { Date() },
-        keyValueStore: (any KeyValueStore)? = nil,
-        onAccepted: (@Sendable (String) -> TestAction?)? = nil
+        now: @escaping @MainActor () -> Date = { Date() },
+        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        keyValueStore: (any SecureKeyValueStore)? = nil,
+        onAccepted: (@MainActor (String) -> TestAction?)? = nil
     ) -> ParentalGatePlugin<TestState, TestAction> {
         ParentalGatePlugin(
             state: \.parental,
@@ -43,8 +45,10 @@ struct ParentalGatePluginTests {
             challengeSource: .fixed(fixedChallenge),
             attemptLimit: attemptLimit,
             cooldown: cooldown,
+            maxRegenerations: maxRegenerations,
             passPolicy: passPolicy,
             now: now,
+            uptime: uptime,
             keyValueStore: keyValueStore,
             onAccepted: onAccepted
         )

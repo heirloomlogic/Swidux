@@ -518,15 +518,15 @@ struct KillswitchPluginTests {
         var state = TestState()
 
         let first = plugin.reduce(state: &state, action: .killswitch(.fetch))
-        let overlapping = plugin.reduce(state: &state, action: .killswitch(.forceFetch))
+        let overlapping = plugin.reduce(state: &state, action: .killswitch(.fetch))
 
-        // Two concurrent requests apply in completion order, not issue order —
-        // a slow stale response could overwrite a newer verdict and its cache.
+        // Two concurrent `.fetch` requests are collapsed by the in-flight guard;
+        // `.forceFetch` explicitly supersedes an in-flight request instead.
         #expect(first != nil)
         #expect(overlapping == nil)
 
         _ = plugin.reduce(state: &state, action: .killswitch(.verdictReceived(.allowed, fromNetwork: true)))
-        #expect(plugin.reduce(state: &state, action: .killswitch(.forceFetch)) != nil)
+        #expect(plugin.reduce(state: &state, action: .killswitch(.fetch)) != nil)
     }
 
     @Test("a failed fetch releases the in-flight guard; a cache-served verdict does not")
@@ -836,6 +836,82 @@ struct KillswitchPluginTests {
         gate.release()
         let cancelledActions = try await fetchTask.value
         #expect(cancelledActions == [.fetchCancelled])
+    }
+
+    @Test("forceFetch supersedes a stalled fetch and ignores late stale results")
+    func forceFetchSupersedesStalledFetch() async throws {
+        let stalledGate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { stalledGate.release() }
+        let fetchCount = Mutex(0)
+        let service = KillswitchService(
+            fetch: {
+                let n = fetchCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if n == 1 {
+                    return try await stalledGate.fetch()
+                }
+                return KillswitchConfig(minimumSupportedVersion: "99.0.0")
+            },
+            loadCached: { nil },
+            saveCached: { _ in },
+            cacheLifetime: .seconds(3600),
+            fetchTimeout: .seconds(30)
+        )
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: service,
+            appVersion: { "1.0.0" },
+            openURL: { _ in }
+        )
+        let store = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+        defer { store.cancelEffects() }
+
+        store.send(.killswitch(.fetch))
+        for await _ in stalledGate.started { break }
+        #expect(store.killswitch.isFetching == true)
+
+        // Dispatching forceFetch cancels the stalled fetch and runs the new request.
+        store.send(.killswitch(.forceFetch))
+        for _ in 0..<200 where store.killswitch.isFetching {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.killswitch.isBlocked == true)
+        #expect(store.killswitch.isFetching == false)
+
+        // Even if the superseded fetch finishes later, it cannot overwrite the newer verdict.
+        stalledGate.release()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(store.killswitch.isBlocked == true)
+    }
+
+    @Test("TestStore equality ignores internal custom URL opener state")
+    func testStoreIgnoresHasCustomURLOpener() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_000_000)
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: .mock(),
+            appVersion: { "1.0.0" },
+            openURL: { _ in },
+            now: { fixedNow }
+        )
+        let testStore = TestStore(
+            initialState: KillswitchSliceRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        #expect(testStore.store.observer.killswitch.hasCustomURLOpener == true)
+        let blocked = KillswitchVerdict.blocked(title: nil, message: "Update", updateURL: nil)
+        try testStore.send(.killswitch(.verdictReceived(blocked, fromNetwork: true))) {
+            $0.killswitch = KillswitchState(verdict: blocked, lastFetchedAt: fixedNow)
+        }
+        try await testStore.finish()
     }
 }
 

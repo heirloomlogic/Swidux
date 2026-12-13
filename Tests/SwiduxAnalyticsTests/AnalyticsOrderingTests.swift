@@ -26,9 +26,9 @@ extension AnalyticsPluginTests {
         #expect(plugin.reduce(state: &state, action: .analytics(.alias(newID: "u"))) == nil)
         #expect(plugin.reduce(state: &state, action: .analytics(.reset)) == nil)
         #expect(plugin.reduce(state: &state, action: .analytics(.setOptedOut(true))) == nil)
-        #expect(plugin.queuedCallCount == 2, "opting out leaves only the explicit reset and its own queued")
+        #expect(plugin.queuedCallCount == 1, "opting out coalesces consecutive resets to one")
         await plugin.flush()
-        #expect(await service.log == ["reset", "reset", "flush"])
+        #expect(await service.log == ["reset", "flush"])
     }
 
     @Test("Opt-out discards queued explicit and mapped events, including across opt-in")
@@ -123,12 +123,12 @@ extension AnalyticsPluginTests {
         state.userID = nil
         plugin.afterReduce(state: &state, action: .setUserID(nil))
         _ = plugin.reduce(state: &state, action: .analytics(.reset))
-        #expect(plugin.queuedCallCount == capacity + 4)
+        #expect(plugin.queuedCallCount == capacity + 3)
 
         await service.release()
         await plugin.flush()
         let log = await service.log
-        #expect(log.filter { $0 != "track" } == ["identify", "alias", "reset", "reset", "flush"])
+        #expect(log.filter { $0 != "track" } == ["identify", "alias", "reset", "flush"])
         let tracked = await service.trackedEvents.map(\.name)
         #expect(tracked.count == capacity + 1)
         #expect(tracked.prefix(2) == ["stalled", "2"])
@@ -182,7 +182,7 @@ extension AnalyticsPluginTests {
         await plugin.flush()
         // The SDK must end opted out, matching the plugin's state.
         let log = await service.log
-        #expect(log == ["track", "consent(true)", "consent(true)", "reset", "reset", "flush"])
+        #expect(log == ["track", "consent(true)", "consent(true)", "reset", "flush"])
     }
 
     @Test("An opt-out waits for an opt-in hook that is still running")

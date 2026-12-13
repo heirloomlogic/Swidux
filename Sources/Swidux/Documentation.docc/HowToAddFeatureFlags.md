@@ -93,7 +93,7 @@ let store = Store(
 )
 ```
 
-> Tip: To forward feature-flag exposures into `SwiduxAnalytics` while respecting user opt-out consent, pass `onExposure:` to `FeatureFlagsPlugin.init` and return `.analytics(.track(...))` so exposures route through `Store` and pass `AnalyticsPlugin`'s consent gate. See <doc:PluginFeatureFlagsReference#Exposure-tracking>.
+> Tip: To forward feature-flag exposures into `SwiduxAnalytics` while respecting user opt-out consent, pass `onExposure: { state, key, value in ... }` to `FeatureFlagsPlugin.init` and return `.analytics(.track(...))` so exposures route through `Store` and pass `AnalyticsPlugin`'s consent gate. Dispatch `.featureFlags(.resetExposures)` on sign-out if you want re-exposures recorded for the new session. See <doc:PluginFeatureFlagsReference#Exposure-tracking>.
 
 ## Step 4: Declare typed flag keys
 
@@ -152,8 +152,9 @@ enum FlagManifest {
     ]
 }
 
-@Test func noForeverFlags() {
-    let issues = FlagGovernance.audit(FlagManifest.all)
+@Test func noForeverFlags() async throws {
+    let bundled = try await BundledFeatureFlagsService().fetch()
+    let issues = FlagGovernance.audit(FlagManifest.all, knownConfig: bundled)
     #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
 }
 ```

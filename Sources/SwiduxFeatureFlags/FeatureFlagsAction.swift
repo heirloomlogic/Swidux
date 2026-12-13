@@ -12,7 +12,7 @@ public enum FeatureFlagsAction: Sendable, Equatable, Hashable {
     case refresh
 
     /// Trigger a fetch unconditionally, bypassing `.automatic` refresh debouncing
-    /// (still no-ops if a fetch is already in flight).
+    /// and superseding any in-flight refresh.
     case forceRefresh
 
     /// Service returned a fresh config. Plugin updates state and persists
@@ -40,6 +40,10 @@ public enum FeatureFlagsAction: Sendable, Equatable, Hashable {
     /// optional `onExposure` callback once per session for each distinct
     /// `(bucketingID, flag, value)`.
     case recordFlagExposure(FlagExposure)
+
+    /// Clears session-scoped exposure deduplication so subsequent
+    /// `.recordExposure` dispatches record again (for example after sign-out).
+    case resetExposures
 
     /// Sets a typed local override for a boolean flag.
     public static func setLocalOverride(_ flag: BoolFlag, to value: Bool) -> FeatureFlagsAction {

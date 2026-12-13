@@ -31,9 +31,10 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     private let service: KillswitchService
     private let appVersion: @MainActor () -> String
     private let openURL: @MainActor (URL) async -> Void
-    let canOpenUpdateURL: Bool
+    private let hasCustomURLOpener: Bool
     private let now: @MainActor () -> Date
     private let fetchID = UUID()
+    private let fetchGeneration = FetchGeneration()
     /// Logs failed network fetches. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Killswitch", category: "killswitch")
 
@@ -79,17 +80,13 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         self.service = service
         self.appVersion = appVersion
         self.openURL = openURL ?? Self.defaultOpenURL
-        #if os(watchOS)
-        self.canOpenUpdateURL = openURL != nil
-        #else
-        self.canOpenUpdateURL = true
-        #endif
+        self.hasCustomURLOpener = openURL != nil
         self.now = now
     }
 
     private static func defaultOpenURL(_ url: URL) async {
         #if os(watchOS)
-        Logger(subsystem: "Swidux", category: "killswitch").notice(
+        Logger(subsystem: "swidux", category: "killswitch").notice(
             "Ignoring update URL \(url.absoluteString, privacy: .private): watchOS cannot open external web or App Store URLs without a custom openURL handler."
         )
         #elseif canImport(UIKit)
@@ -104,11 +101,17 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         #endif
     }
 
+    /// Seeds initial ``KillswitchState/canOpenUpdateURL`` capability into the slice.
+    public func prepare(state: inout RootState) {
+        syncURLOpener(into: &state)
+    }
+
     /// Routes killswitch actions and returns effects for async work.
     public func reduce(
         state: inout RootState,
         action: RootAction
     ) -> Effect<RootAction>? {
+        syncURLOpener(into: &state)
         guard let local = extractAction(action) else { return nil }
         let localEffect = reduceLocal(
             state: &state[keyPath: stateKeyPath],
@@ -116,6 +119,22 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         )
         guard let localEffect else { return nil }
         return localEffect.map(toRootAction)
+    }
+
+    /// Re-synchronizes custom URL opener capability after external slice mutations.
+    public func afterReduce(state: inout RootState, action: RootAction) {
+        syncURLOpener(into: &state)
+    }
+
+    /// Clears active fetch generation tracking when effects are cancelled externally.
+    public func cancel() {
+        fetchGeneration.active = nil
+    }
+
+    private func syncURLOpener(into state: inout RootState) {
+        if state[keyPath: stateKeyPath].hasCustomURLOpener != hasCustomURLOpener {
+            state[keyPath: stateKeyPath].hasCustomURLOpener = hasCustomURLOpener
+        }
     }
 
     private func reduceLocal(
@@ -147,7 +166,6 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             state.lastFetchError = nil
 
         case .forceFetch:
-            guard !state.isFetching else { return nil }
             return startNetworkFetch(state: &state)
 
         case .verdictReceived(let verdict, let fromNetwork):
@@ -159,19 +177,26 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             // does it end a fetch: the cold-launch preview lands while the
             // request is still in flight.
             if fromNetwork {
+                fetchGeneration.active = nil
                 state.lastFetchedAt = now()
                 state.isFetching = false
             }
 
         case .fetchFailed(let message):
+            fetchGeneration.active = nil
             state.lastFetchError = message
             state.isFetching = false
 
         case .fetchCancelled:
+            fetchGeneration.active = nil
             state.isFetching = false
 
         case .openUpdateURL:
-            guard let url = state.verdict.openableUpdateURL else { return nil }
+            let url =
+                hasCustomURLOpener
+                ? state.verdict.openableUpdateURL
+                : state.verdict.defaultPlatformOpenableUpdateURL
+            guard let url else { return nil }
             let openURL = self.openURL
             return Effect { _ in await openURL(url) }
         }
@@ -199,14 +224,27 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         } else {
             previewedCache = false
         }
+        let token = UUID()
+        fetchGeneration.active = token
+        let fetchGeneration = self.fetchGeneration
         return Effect.cancellable(
             id: KillswitchFetchID(id: fetchID),
             cancelInFlight: true,
             onCancel: .fetchCancelled
         ) { send in
             await Self.fetchFromNetwork(
-                service: service, appVersion: appVersion,
-                fallsBackToCache: !previewedCache, failureLog: failureLog, send: send
+                service: service,
+                appVersion: appVersion,
+                fallsBackToCache: !previewedCache,
+                failureLog: failureLog,
+                send: { action in
+                    let isCancellationReport =
+                        if case .fetchCancelled = action { true } else { false }
+                    guard isCancellationReport || !Task.isCancelled,
+                        fetchGeneration.active == token
+                    else { return }
+                    send(action)
+                }
             )
         }
     }
@@ -298,6 +336,11 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
 
 private struct KillswitchFetchID: Hashable, Sendable {
     let id: UUID
+}
+
+@MainActor
+private final class FetchGeneration {
+    var active: UUID?
 }
 
 private struct UnsupportedKillswitchConfigVersion: Error, LocalizedError {
