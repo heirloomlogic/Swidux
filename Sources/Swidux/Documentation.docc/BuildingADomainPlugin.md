@@ -46,7 +46,7 @@ Keep state minimal — only what the UI needs to render and the reducer needs to
 ## Step 2: Define Feature Actions
 
 ```swift
-public enum AnnouncementAction: Sendable, Equatable {
+public nonisolated enum AnnouncementAction: Sendable, Equatable {
     case fetch
     case messageReceived(String?)
     case fetchFailed(String)

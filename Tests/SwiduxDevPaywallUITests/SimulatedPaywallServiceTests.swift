@@ -418,7 +418,7 @@ struct SimulatedPaywallServiceIntegrationTests {
     @Test("live trialExpiryTask advances lastWallClock monotonically across sleep to catch rollback")
     func liveTrialExpiryTaskDetectsRollbackAcrossMonotonicSleep() async throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
-        let expiry = start.addingTimeInterval(3_600)
+        let expiry = start.addingTimeInterval(7_200)
         let clock = Mutex(start)
         let monotonicBase = ContinuousClock.now
         let monotonicClock = Mutex(monotonicBase)
@@ -435,16 +435,16 @@ struct SimulatedPaywallServiceIntegrationTests {
         await reader.start(service.customerInfoStream())
         _ = try await reader.next()
 
-        let grantTask = Task { await service.grantTrial(duration: .seconds(3_600)) }
+        let grantTask = Task { await service.grantTrial(duration: .seconds(7_200)) }
         defer { grantTask.cancel() }
         try await sleepGate.waitUntilSleeping()
         await grantTask.value
         let active = try await reader.next()
         #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
 
-        // During a 3600s monotonic sleep, user rewinds wall clock by 59m back to start + 60s.
-        // Without advancing lastWallClock by elapsed monotonic time, rollback detection would miss this
-        // and reset remainingBudget infinitely.
+        // During a 3600s monotonic sleep out of a 7200s budget, user rewinds wall clock back to
+        // start + 60s. remainingBudget is still positive (3600s), so expiry must come strictly
+        // from advancing lastWallClock by elapsed monotonic time before rollback comparison.
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
         clock.withLock { $0 = start.addingTimeInterval(60) }
         await sleepGate.release()

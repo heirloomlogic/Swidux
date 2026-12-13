@@ -1308,10 +1308,12 @@ private final class LockableTestKeyValueStore: SecureKeyValueStore, @unchecked S
 private struct PaywallTestTimeoutError: Error {}
 
 private actor CancellableSleepingReadPaywallService: PaywallService {
+    private var isReleased = false
     private var startedCount = 0
     private var waiters: [Int: [UUID: CheckedContinuation<Void, any Error>]] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot {
+        if isReleased { throw CancellationError() }
         startedCount += 1
         if let pendingWaiters = waiters.removeValue(forKey: startedCount) {
             for waiter in pendingWaiters.values {
@@ -1324,6 +1326,7 @@ private actor CancellableSleepingReadPaywallService: PaywallService {
 
     func waitForStarts(_ count: Int, timeout: Duration = .seconds(5)) async throws {
         if startedCount >= count { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitStarts(count, id: waiterID) }
@@ -1338,9 +1341,10 @@ private actor CancellableSleepingReadPaywallService: PaywallService {
 
     private func awaitStarts(_ count: Int, id waiterID: UUID) async throws {
         if startedCount >= count { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -1360,6 +1364,7 @@ private actor CancellableSleepingReadPaywallService: PaywallService {
     }
 
     func releaseAll() {
+        isReleased = true
         for countWaiters in waiters.values {
             for waiter in countWaiters.values {
                 waiter.resume(throwing: CancellationError())
@@ -1413,6 +1418,7 @@ private enum StreamLifecycleAction: Sendable {
 
 private actor MultiStreamPaywallService: PaywallService {
     private let createdContinuations = Mutex<[AsyncStream<EntitlementSnapshot>.Continuation]>([])
+    private var isReleased = false
     private var issuedContinuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
     private var streamWaiters: [UUID: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>] =
         [:]
@@ -1420,7 +1426,7 @@ private actor MultiStreamPaywallService: PaywallService {
     private var nextStreamIndex = 0
     private var terminatedIndices: Set<Int> = []
     private var terminationWaiters: [Int: [UUID: CheckedContinuation<Void, any Error>]] = [:]
-    private var pendingRestore: CheckedContinuation<EntitlementSnapshot, Never>?
+    private var pendingRestores: [CheckedContinuation<EntitlementSnapshot, any Error>] = []
     private var restoreWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
@@ -1432,6 +1438,10 @@ private actor MultiStreamPaywallService: PaywallService {
     }
 
     private func recordStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
+        if isReleased {
+            continuation.finish()
+            return
+        }
         let index = nextStreamIndex
         nextStreamIndex += 1
         issuedContinuations.append(continuation)
@@ -1459,6 +1469,7 @@ private actor MultiStreamPaywallService: PaywallService {
 
     func waitForTermination(ofStreamAt index: Int, timeout: Duration = .seconds(5)) async throws {
         if terminatedIndices.contains(index) { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitTermination(ofStreamAt: index, id: waiterID) }
@@ -1473,9 +1484,10 @@ private actor MultiStreamPaywallService: PaywallService {
 
     private func awaitTermination(ofStreamAt index: Int, id waiterID: UUID) async throws {
         if terminatedIndices.contains(index) { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -1498,6 +1510,7 @@ private actor MultiStreamPaywallService: PaywallService {
         if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
             return existing
         }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         return try await withThrowingTaskGroup(of: AsyncStream<EntitlementSnapshot>.Continuation.self) { group in
             group.addTask { try await self.awaitNextStream(id: waiterID) }
@@ -1517,10 +1530,11 @@ private actor MultiStreamPaywallService: PaywallService {
         if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
             return existing
         }
+        if isReleased { throw CancellationError() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -1542,8 +1556,14 @@ private actor MultiStreamPaywallService: PaywallService {
     }
 
     func restorePurchases() async throws -> EntitlementSnapshot {
-        await withCheckedContinuation { continuation in
-            pendingRestore = continuation
+        if isReleased { throw CancellationError() }
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<EntitlementSnapshot, any Error>) in
+            if isReleased {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            pendingRestores.append(continuation)
             for waiter in restoreWaiters.values {
                 waiter.resume()
             }
@@ -1552,7 +1572,8 @@ private actor MultiStreamPaywallService: PaywallService {
     }
 
     func waitForRestore(timeout: Duration = .seconds(5)) async throws {
-        if pendingRestore != nil { return }
+        if !pendingRestores.isEmpty { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitRestore(id: waiterID) }
@@ -1566,14 +1587,15 @@ private actor MultiStreamPaywallService: PaywallService {
     }
 
     private func awaitRestore(id waiterID: UUID) async throws {
-        if pendingRestore != nil { return }
+        if !pendingRestores.isEmpty { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if pendingRestore != nil {
+                if !pendingRestores.isEmpty {
                     continuation.resume()
                     return
                 }
@@ -1589,11 +1611,12 @@ private actor MultiStreamPaywallService: PaywallService {
     }
 
     func finishRestore(snapshot: EntitlementSnapshot) {
-        pendingRestore?.resume(returning: snapshot)
-        pendingRestore = nil
+        guard !pendingRestores.isEmpty else { return }
+        pendingRestores.removeFirst().resume(returning: snapshot)
     }
 
     func releaseAll() {
+        isReleased = true
         let unissued = createdContinuations.withLock { list -> [AsyncStream<EntitlementSnapshot>.Continuation] in
             let copy = list
             list.removeAll()
@@ -1617,8 +1640,10 @@ private actor MultiStreamPaywallService: PaywallService {
             }
         }
         terminationWaiters.removeAll()
-        pendingRestore?.resume(returning: EntitlementSnapshot())
-        pendingRestore = nil
+        for continuation in pendingRestores {
+            continuation.resume(throwing: CancellationError())
+        }
+        pendingRestores.removeAll()
         for waiter in restoreWaiters.values {
             waiter.resume(throwing: CancellationError())
         }
@@ -1637,14 +1662,21 @@ private func pollUntil(_ condition: () -> Bool, timeout: Duration = .seconds(2))
 }
 
 private actor ConcurrentPaywallService: PaywallService {
+    private var isReleased = false
     private var callCount = 0
     private var pending: [Int: CheckedContinuation<EntitlementSnapshot, any Error>] = [:]
     private var waiters: [Int: [UUID: CheckedContinuation<Void, any Error>]] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot {
+        if isReleased { throw CancellationError() }
         callCount += 1
         let index = callCount
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<EntitlementSnapshot, any Error>) in
+            if isReleased {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
             pending[index] = continuation
             if let indexWaiters = waiters.removeValue(forKey: index) {
                 for waiter in indexWaiters.values {
@@ -1656,6 +1688,7 @@ private actor ConcurrentPaywallService: PaywallService {
 
     func waitForReads(_ count: Int, timeout: Duration = .seconds(5)) async throws {
         if callCount >= count { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitReads(count, id: waiterID) }
@@ -1670,9 +1703,10 @@ private actor ConcurrentPaywallService: PaywallService {
 
     private func awaitReads(_ count: Int, id waiterID: UUID) async throws {
         if callCount >= count { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -1702,6 +1736,7 @@ private actor ConcurrentPaywallService: PaywallService {
     }
 
     func releaseAll() {
+        isReleased = true
         for continuation in pending.values {
             continuation.resume(throwing: CancellationError())
         }
@@ -1726,9 +1761,10 @@ private actor SuspendedPaywallService: PaywallService {
     nonisolated let updates: AsyncStream<EntitlementSnapshot>.Continuation
     private nonisolated let stream: AsyncStream<EntitlementSnapshot>
     private let suspendsRestore: Bool
-    private var pendingRead: CheckedContinuation<EntitlementSnapshot, any Error>?
+    private var isReleased = false
+    private var pendingReads: [CheckedContinuation<EntitlementSnapshot, any Error>] = []
     private var readWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
-    private var pendingRestore: CheckedContinuation<EntitlementSnapshot, any Error>?
+    private var pendingRestores: [CheckedContinuation<EntitlementSnapshot, any Error>] = []
     private var restoreWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     /// `suspendsRestore` holds `restorePurchases()` until ``finishRestore(fails:snapshot:)``;
@@ -1739,8 +1775,14 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     func customerInfo() async throws -> EntitlementSnapshot {
-        try await withCheckedThrowingContinuation { continuation in
-            pendingRead = continuation
+        if isReleased { throw CancellationError() }
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<EntitlementSnapshot, any Error>) in
+            if isReleased {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            pendingReads.append(continuation)
             for waiter in readWaiters.values {
                 waiter.resume()
             }
@@ -1749,7 +1791,8 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     func waitForRead(timeout: Duration = .seconds(5)) async throws {
-        if pendingRead != nil { return }
+        if !pendingReads.isEmpty { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitRead(id: waiterID) }
@@ -1763,14 +1806,15 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     private func awaitRead(id waiterID: UUID) async throws {
-        if pendingRead != nil { return }
+        if !pendingReads.isEmpty { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if pendingRead != nil {
+                if !pendingReads.isEmpty {
                     continuation.resume()
                     return
                 }
@@ -1786,20 +1830,27 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     func finishRead(fails: Bool = false, snapshot: EntitlementSnapshot = .init()) {
+        guard !pendingReads.isEmpty else { return }
+        let continuation = pendingReads.removeFirst()
         if fails {
-            pendingRead?.resume(throwing: ReadError.failed)
+            continuation.resume(throwing: ReadError.failed)
         } else {
-            pendingRead?.resume(returning: snapshot)
+            continuation.resume(returning: snapshot)
         }
-        pendingRead = nil
     }
 
     nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { stream }
 
     func restorePurchases() async throws -> EntitlementSnapshot {
+        if isReleased { throw CancellationError() }
         guard suspendsRestore else { return .init(isPro: true) }
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingRestore = continuation
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<EntitlementSnapshot, any Error>) in
+            if isReleased {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            pendingRestores.append(continuation)
             for waiter in restoreWaiters.values {
                 waiter.resume()
             }
@@ -1808,7 +1859,8 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     func waitForRestore(timeout: Duration = .seconds(5)) async throws {
-        if pendingRestore != nil { return }
+        if !pendingRestores.isEmpty { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitRestore(id: waiterID) }
@@ -1822,14 +1874,15 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     private func awaitRestore(id waiterID: UUID) async throws {
-        if pendingRestore != nil { return }
+        if !pendingRestores.isEmpty { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if pendingRestore != nil {
+                if !pendingRestores.isEmpty {
                     continuation.resume()
                     return
                 }
@@ -1845,24 +1898,30 @@ private actor SuspendedPaywallService: PaywallService {
     }
 
     func finishRestore(fails: Bool = false, snapshot: EntitlementSnapshot = .init(isPro: true)) {
+        guard !pendingRestores.isEmpty else { return }
+        let continuation = pendingRestores.removeFirst()
         if fails {
-            pendingRestore?.resume(throwing: ReadError.failed)
+            continuation.resume(throwing: ReadError.failed)
         } else {
-            pendingRestore?.resume(returning: snapshot)
+            continuation.resume(returning: snapshot)
         }
-        pendingRestore = nil
     }
 
     func releaseAll() {
+        isReleased = true
         updates.finish()
-        pendingRead?.resume(throwing: CancellationError())
-        pendingRead = nil
+        for continuation in pendingReads {
+            continuation.resume(throwing: CancellationError())
+        }
+        pendingReads.removeAll()
         for waiter in readWaiters.values {
             waiter.resume(throwing: CancellationError())
         }
         readWaiters.removeAll()
-        pendingRestore?.resume(throwing: CancellationError())
-        pendingRestore = nil
+        for continuation in pendingRestores {
+            continuation.resume(throwing: CancellationError())
+        }
+        pendingRestores.removeAll()
         for waiter in restoreWaiters.values {
             waiter.resume(throwing: CancellationError())
         }
@@ -1876,6 +1935,7 @@ private actor SuspendedPaywallService: PaywallService {
 }
 
 private actor StreamFenceBaseService: PaywallService {
+    private var isReleased = false
     private var nextReadSnapshot = EntitlementSnapshot()
     private var continuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
     private var issuedContinuations: [AsyncStream<EntitlementSnapshot>.Continuation] = []
@@ -1897,6 +1957,10 @@ private actor StreamFenceBaseService: PaywallService {
     }
 
     private func enqueueStream(_ continuation: AsyncStream<EntitlementSnapshot>.Continuation) {
+        if isReleased {
+            continuation.finish()
+            return
+        }
         issuedContinuations.append(continuation)
         while !waiterOrder.isEmpty {
             let id = waiterOrder.removeFirst()
@@ -1912,6 +1976,7 @@ private actor StreamFenceBaseService: PaywallService {
         if !continuations.isEmpty {
             return continuations.removeFirst()
         }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         return try await withThrowingTaskGroup(of: AsyncStream<EntitlementSnapshot>.Continuation.self) { group in
             group.addTask { try await self.awaitNextStream(id: waiterID) }
@@ -1931,10 +1996,11 @@ private actor StreamFenceBaseService: PaywallService {
         if !continuations.isEmpty {
             return continuations.removeFirst()
         }
+        if isReleased { throw CancellationError() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<AsyncStream<EntitlementSnapshot>.Continuation, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -1956,6 +2022,7 @@ private actor StreamFenceBaseService: PaywallService {
     }
 
     func releaseAll() {
+        isReleased = true
         for continuation in continuations {
             continuation.finish()
         }

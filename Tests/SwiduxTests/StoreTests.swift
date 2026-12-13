@@ -1954,6 +1954,149 @@ struct StoreUndoManagerTests {
         #expect(actionLog == ["cancel-job", "cancelled", "second-in-callback", "after-undo"])
         _ = holder
     }
+
+    @Test("Platform undo and redo inverse closures do not retain restored state")
+    @MainActor
+    func platformUndoAndRedoInverseClosuresDoNotRetainRestoredState() {
+        let makeWitnessStore: @MainActor (UndoManager) -> Store<PlatformUndoWitnessState, PlatformUndoWitnessAction> = {
+            undoManager in
+            let store = Store(
+                initialState: PlatformUndoWitnessState(),
+                reducer: { state, action in
+                    switch action {
+                    case .set(let version, let payload):
+                        state.version = version
+                        state.payload = payload
+                    case .clearPayloadNonUndoable:
+                        state.payload = nil
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<PlatformUndoWitnessState, PlatformUndoWitnessAction>(
+                    isUndoable: { action in
+                        if case .set = action { return true }
+                        return false
+                    }
+                )
+            )
+            store.undoManager = undoManager
+            return store
+        }
+
+        // 1. Platform undo (applyPlatformUndoStep) registers redo inverse without retaining step.state.
+        do {
+            weak var weakObj1: PlatformUndoWitnessObject?
+            let um1 = UndoManager()
+            let store1 = makeWitnessStore(um1)
+            do {
+                let obj1 = PlatformUndoWitnessObject()
+                weakObj1 = obj1
+                autoreleasepool {
+                    event(um1) { store1.send(.set(version: 1, payload: obj1)) }
+                    event(um1) { store1.send(.set(version: 2, payload: nil)) }
+                }
+            }
+            autoreleasepool { um1.undo() }
+            #expect(store1.state.version == 1)
+            #expect(store1.state.payload != nil)
+            autoreleasepool { store1.send(.clearPayloadNonUndoable) }
+            #expect(weakObj1 == nil)
+            #expect(um1.canRedo)
+        }
+
+        // 2. Platform redo (applyPlatformRedoStep) registers undo inverse without retaining step.state.
+        do {
+            weak var weakObj2: PlatformUndoWitnessObject?
+            let um2 = UndoManager()
+            let store2 = makeWitnessStore(um2)
+            do {
+                let obj2 = PlatformUndoWitnessObject()
+                weakObj2 = obj2
+                autoreleasepool {
+                    event(um2) { store2.send(.set(version: 1, payload: obj2)) }
+                }
+            }
+            autoreleasepool { um2.undo() }
+            #expect(store2.state.version == 0)
+            #expect(store2.state.payload == nil)
+            autoreleasepool { um2.redo() }
+            #expect(store2.state.version == 1)
+            #expect(store2.state.payload != nil)
+            autoreleasepool { store2.send(.clearPayloadNonUndoable) }
+            #expect(weakObj2 == nil)
+            #expect(um2.canUndo)
+        }
+
+        // 3. Direct store.undo() while manager.isUndoing registers redo inverse without retaining step.state.
+        do {
+            weak var weakObj3: PlatformUndoWitnessObject?
+            let um3 = UndoManager()
+            let store3 = makeWitnessStore(um3)
+            do {
+                let obj3 = PlatformUndoWitnessObject()
+                weakObj3 = obj3
+                autoreleasepool {
+                    event(um3) { store3.send(.set(version: 1, payload: obj3)) }
+                    event(um3) { store3.send(.set(version: 2, payload: nil)) }
+                }
+            }
+            let sentinel = NSObject()
+            autoreleasepool {
+                event(um3) {
+                    um3.registerUndo(withTarget: sentinel) { _ in
+                        store3.undo()
+                    }
+                }
+            }
+            autoreleasepool { um3.undo() }
+            #expect(store3.state.version == 1)
+            #expect(store3.state.payload != nil)
+            autoreleasepool { store3.send(.clearPayloadNonUndoable) }
+            #expect(weakObj3 == nil)
+            #expect(um3.canRedo)
+            _ = sentinel
+        }
+
+        // 4. Direct store.redo() while manager.isRedoing registers undo inverse without retaining step.state.
+        do {
+            weak var weakObj4: PlatformUndoWitnessObject?
+            let um4 = UndoManager()
+            let store4 = makeWitnessStore(um4)
+            do {
+                let obj4 = PlatformUndoWitnessObject()
+                weakObj4 = obj4
+                autoreleasepool {
+                    event(um4) { store4.send(.set(version: 1, payload: obj4)) }
+                }
+            }
+            store4.undoManager = nil
+            store4.undo()
+            #expect(store4.state.version == 0)
+            #expect(store4.state.payload == nil)
+            um4.removeAllActions()
+            store4.undoManager = um4
+
+            let sentinel = NSObject()
+            autoreleasepool {
+                event(um4) {
+                    um4.registerUndo(withTarget: sentinel) { _ in
+                        um4.registerUndo(withTarget: sentinel) { _ in
+                            store4.redo()
+                        }
+                    }
+                }
+            }
+            autoreleasepool { um4.undo() }
+            #expect(um4.canRedo)
+            autoreleasepool { um4.redo() }
+            #expect(store4.state.version == 1)
+            #expect(store4.state.payload != nil)
+            autoreleasepool { store4.send(.clearPayloadNonUndoable) }
+            #expect(weakObj4 == nil)
+            #expect(um4.canUndo)
+            _ = sentinel
+        }
+    }
 }
 
 extension StoreTests {
@@ -2160,4 +2303,23 @@ private final class UncheckedStoreBox<State: SwiduxObservable, Action: Sendable>
     func release() {
         store = nil
     }
+}
+
+private final class PlatformUndoWitnessObject: @unchecked Sendable, Equatable {
+    let id = UUID()
+
+    nonisolated static func == (lhs: PlatformUndoWitnessObject, rhs: PlatformUndoWitnessObject) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
+@Swidux
+private nonisolated struct PlatformUndoWitnessState: Equatable, Sendable {
+    var version: Int = 0
+    var payload: PlatformUndoWitnessObject? = nil
+}
+
+private nonisolated enum PlatformUndoWitnessAction: Sendable, Equatable {
+    case set(version: Int, payload: PlatformUndoWitnessObject?)
+    case clearPayloadNonUndoable
 }

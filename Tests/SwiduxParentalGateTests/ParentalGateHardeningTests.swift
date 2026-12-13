@@ -251,7 +251,7 @@ struct ParentalGateHardeningTests {
     }
 
     @Test("Persistence survives expiry cancelInFlight across repeated requests")
-    func persistenceSurvivesCancelledExpiry() async {
+    func persistenceSurvivesCancelledExpiry() async throws {
         let kv = RecordingKeyValueStore()
         let fixedNow = Date(timeIntervalSince1970: 10_000)
         let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
@@ -264,15 +264,24 @@ struct ParentalGateHardeningTests {
             keyValueStore: kv
         )
         let store = makeStore(plugin: plugin)
+        defer { store.cancelEffects() }
 
         store.send(.parentalGate(.request(reason: "purchase")))
         let wrong = (store.observer.parentalGate.challenge?.expected ?? 0) + 1
         store.send(.parentalGate(.submitAnswer(wrong)))
-        await plugin.flush()
+
+        // Wait for effect-driven persistence before flushing so cancelled expiry timers cannot hide dropped writes.
+        let deadline1 = ContinuousClock.now + .seconds(2)
+        while kv.value(.parentalGateLockout)?.cooldownUntil != fixedNow.addingTimeInterval(60),
+            ContinuousClock.now < deadline1
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
 
         let persisted = kv.value(.parentalGateLockout)
         #expect(persisted?.cooldownUntil == fixedNow.addingTimeInterval(60))
         let baselineWrites = kv.writeCount
+        await plugin.flush()
 
         // Dispatch an unrelated expired cooldown update and repeated `.request` back-to-back
         // with a pre-expired hydrated state so `cooldownUntil` transitions and cancels in-flight expiry.
@@ -295,14 +304,23 @@ struct ParentalGateHardeningTests {
             initialState: GateHostState(parentalGate: .hydrated(from: kv2, now: fixedNow)),
             plugin: plugin2
         )
+        defer { store2.cancelEffects() }
         let before2 = kv2.writeCount
         store2.send(.parentalGate(.request(reason: "a")))
         store2.send(.parentalGate(.request(reason: "a")))
-        await plugin2.flush()
+
+        let deadline2 = ContinuousClock.now + .seconds(2)
+        while kv2.writeCount <= before2
+            || kv2.value(.parentalGateLockout)?.cooldownUntil != fixedNow.addingTimeInterval(30),
+            ContinuousClock.now < deadline2
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
 
         #expect(baselineWrites >= 1)
         #expect(kv2.writeCount > before2)
         #expect(kv2.value(.parentalGateLockout)?.cooldownUntil == fixedNow.addingTimeInterval(30))
+        await plugin2.flush()
     }
 
     @Test("SwiftUI .parentalGate modifiers compile cleanly")
