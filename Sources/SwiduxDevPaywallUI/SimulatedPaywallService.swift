@@ -456,7 +456,7 @@ public actor SimulatedPaywallService: PaywallService {
                     break
                 }
                 lastWallClock = max(lastWallClock, current)
-                let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
+                let remaining = min(expiresAt.timeIntervalSince(lastWallClock), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
                 let monotonicStart = monotonicNow()
@@ -474,7 +474,7 @@ public actor SimulatedPaywallService: PaywallService {
             guard !Task.isCancelled, let self else { return }
             await self.refreshAfterTrialExpiry(
                 taskID: taskID,
-                forceExpire: clockRollbackDetected || remainingBudget <= 0
+                forceExpire: clockRollbackDetected || remainingBudget <= 0 || lastWallClock >= expiresAt
             )
         }
     }

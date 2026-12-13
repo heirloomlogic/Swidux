@@ -175,8 +175,7 @@ protocol StoreKitBackend: Sendable {
     func appTransaction() async -> StoreKitAppTransactionInfo?
     func isInBillingGracePeriod(
         for productIDs: Set<String>,
-        groupIDs: Set<String>,
-        now: Date
+        groupEffectiveTimes: [String: Date]
     ) async throws -> Bool
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata]
     #if !os(visionOS)
@@ -280,12 +279,11 @@ actor LiveStoreKitBackend: StoreKitBackend {
 
     func isInBillingGracePeriod(
         for productIDs: Set<String>,
-        groupIDs: Set<String>,
-        now: Date
+        groupEffectiveTimes: [String: Date]
     ) async throws -> Bool {
-        guard !productIDs.isEmpty, !groupIDs.isEmpty else { return false }
+        guard !productIDs.isEmpty, !groupEffectiveTimes.isEmpty else { return false }
         var firstError: (any Error)?
-        for groupID in groupIDs {
+        for (groupID, effectiveNow) in groupEffectiveTimes {
             do {
                 let statuses = try await Product.SubscriptionInfo.status(for: groupID)
                 for status in statuses where status.state == .inGracePeriod {
@@ -294,7 +292,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
                         productIDs.contains(transaction.productID),
                         transaction.revocationDate == nil,
                         !transaction.isUpgraded,
-                        renewalInfo.gracePeriodExpirationDate.map({ $0 > now }) ?? true
+                        renewalInfo.gracePeriodExpirationDate.map({ $0 > effectiveNow }) ?? true
                     {
                         return true
                     }

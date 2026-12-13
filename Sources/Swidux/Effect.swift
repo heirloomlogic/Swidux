@@ -265,9 +265,6 @@ public struct Effect<Action: Sendable>: Sendable {
                 try await inner.run(send, declaredNode: nil)
                 return
             }
-            guard context.registrar != nil else {
-                throw CancellationError()
-            }
             let token: UUID
             let scope: ActiveScope
             let childNode: DeclaredScopeNode?
@@ -289,19 +286,14 @@ public struct Effect<Action: Sendable>: Sendable {
                 isPreRegistered = false
             }
 
-            if isPreRegistered {
-                await context.registrar?.syncDispatch()
-            } else {
-                await context.registrar?.register(
+            do {
+                try await syncOrRegister(
                     scope,
                     token: token,
-                    in: context.taskID,
+                    isPreRegistered: isPreRegistered,
                     cancelInFlight: cancelInFlight,
-                    sparing: context.enclosingScopes
+                    in: context
                 )
-            }
-
-            do {
                 try Task.checkCancellation()
                 guard !scope.cancellation.isCancelled else { throw CancellationError() }
                 if context.rootScopeToken == token {
@@ -336,12 +328,12 @@ public struct Effect<Action: Sendable>: Sendable {
                 try await operation(send)
                 return
             }
-            guard context.registrar != nil else {
-                throw CancellationError()
-            }
             switch cancellation {
             case .cancel(let id):
-                await context.registrar?.cancelCancellable(id: id)
+                guard let registrar = context.registrar else {
+                    throw CancellationError()
+                }
+                await registrar.cancelCancellable(id: id)
             case .scope(let id, let cancelInFlight):
                 let token: UUID
                 let scope: ActiveScope
@@ -361,22 +353,14 @@ public struct Effect<Action: Sendable>: Sendable {
                     isPreRegistered = false
                 }
 
-                if isPreRegistered {
-                    // Synchronizes with the synchronous Store.dispatch cycle so any
-                    // sibling `cancel(id:)` returned in the same dispatch has cancelled
-                    // this scope before `operation` begins.
-                    await context.registrar?.syncDispatch()
-                } else {
-                    await context.registrar?.register(
+                do {
+                    try await syncOrRegister(
                         scope,
                         token: token,
-                        in: context.taskID,
+                        isPreRegistered: isPreRegistered,
                         cancelInFlight: cancelInFlight,
-                        sparing: context.enclosingScopes
+                        in: context
                     )
-                }
-
-                do {
                     try Task.checkCancellation()
                     guard !scope.cancellation.isCancelled else { throw CancellationError() }
                     if context.rootScopeToken == token {
@@ -400,6 +384,32 @@ public struct Effect<Action: Sendable>: Sendable {
                 }
                 await context.registrar?.unregister(context.taskID, scope: token)
             }
+        }
+    }
+
+    /// Strongly binds the weak registrar for the duration of dispatch
+    /// synchronization or scope registration so store teardown cannot leave a
+    /// cancellable scope unregistered and uncancelled before running its body.
+    private func syncOrRegister(
+        _ scope: ActiveScope,
+        token: UUID,
+        isPreRegistered: Bool,
+        cancelInFlight: Bool,
+        in context: EffectContext
+    ) async throws {
+        guard let registrar = context.registrar else {
+            throw CancellationError()
+        }
+        if isPreRegistered {
+            await registrar.syncDispatch()
+        } else {
+            await registrar.register(
+                scope,
+                token: token,
+                in: context.taskID,
+                cancelInFlight: cancelInFlight,
+                sparing: context.enclosingScopes
+            )
         }
     }
 

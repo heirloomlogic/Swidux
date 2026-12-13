@@ -73,6 +73,12 @@ public actor StoreKitPaywallService: PaywallService {
     private struct InFlightPurchase: Sendable {
         let transaction: StoreKitTransactionRecord
         let recordedAt: Date
+        let recordedMonotonic: ContinuousClock.Instant
+    }
+
+    private struct ObservedTrialClock: Sendable {
+        var lastWallClock: Date
+        var lastMonotonic: ContinuousClock.Instant
     }
 
     private struct ObservedSubscriptionClock: Sendable {
@@ -94,12 +100,16 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     private static let inFlightPurchaseTTL: TimeInterval = 30
+    private static let maxObservedSubscriptionClocks = 256
 
-    private var highestObservedClock: Date?
+    private var highestObservedTrialClock: ObservedTrialClock?
     private var observedSubscriptionClocks: [UInt64: ObservedSubscriptionClock] = [:]
     private var activeNativeTrialTransactionIDs: Set<UInt64> = []
     private var inFlightPurchasedTransactions: [UInt64: InFlightPurchase] = [:]
     private var invalidatedPurchasedTransactionIDs: Set<UInt64> = []
+
+    /// Number of tracked per-transaction clocks. Test hook.
+    var observedSubscriptionClocksCount: Int { observedSubscriptionClocks.count }
 
     /// Creates a StoreKit 2 paywall service with an explicit configuration.
     ///
@@ -575,12 +585,14 @@ public actor StoreKitPaywallService: PaywallService {
             await transaction.finish()
             let postFinishEpoch = reconcileCacheClearIfNeeded()
             let currentTime = now()
+            let currentMonotonic = monotonicNow()
             let alreadyInvalidated = invalidatedPurchasedTransactionIDs.contains(transaction.id)
             let shouldPreserveInFlight = postFinishEpoch == purchaseEpoch && !alreadyInvalidated
             if shouldPreserveInFlight {
                 inFlightPurchasedTransactions[transaction.id] = InFlightPurchase(
                     transaction: transaction,
-                    recordedAt: currentTime
+                    recordedAt: currentTime,
+                    recordedMonotonic: currentMonotonic
                 )
             }
             for attempt in 0..<8 {
@@ -738,6 +750,7 @@ public actor StoreKitPaywallService: PaywallService {
     }
 
     private func recordInvalidatedTransactionID(_ id: UInt64) {
+        observedSubscriptionClocks.removeValue(forKey: id)
         if invalidatedPurchasedTransactionIDs.insert(id).inserted {
             invalidationEpoch &+= 1
         }
@@ -873,16 +886,16 @@ public actor StoreKitPaywallService: PaywallService {
         let currentMonotonic = monotonicNow()
         let initialWallClock: Date
         if !snapshot.isPro {
-            initialWallClock = highestObservedClock.map { max($0, currentWall) } ?? currentWall
+            initialWallClock =
+                currentObservedTrialFloor(at: currentMonotonic).map { max($0, currentWall) }
+                ?? currentWall
         } else {
-            var nativeFloor = currentWall
-            for txID in trackedNativeTrialIDs {
-                if let entry = observedSubscriptionClocks[txID] {
-                    let elapsed = max(0, entry.lastMonotonic.duration(to: currentMonotonic).timeInterval)
-                    nativeFloor = max(nativeFloor, entry.lastWallClock.addingTimeInterval(elapsed))
-                }
+            let winningFloors = trackedNativeTrialIDs.compactMap { txID -> Date? in
+                guard let entry = observedSubscriptionClocks[txID] else { return nil }
+                let elapsed = max(0, entry.lastMonotonic.duration(to: currentMonotonic).timeInterval)
+                return max(currentWall, entry.lastWallClock.addingTimeInterval(elapsed))
             }
-            initialWallClock = nativeFloor
+            initialWallClock = winningFloors.min() ?? currentWall
         }
         let now = self.now
         let sleep = self.sleep
@@ -908,8 +921,10 @@ public actor StoreKitPaywallService: PaywallService {
                     lastReportedWallClock = lastWallClock
                     await self.recordObservedTrialClock(
                         lastWallClock,
+                        expectedTaskID: taskID,
                         nativeTrialTransactionIDs: trackedNativeTrialIDs
                     )
+                    guard !Task.isCancelled else { return }
                 }
                 let remaining = min(expiresAt.timeIntervalSince(lastWallClock), remainingBudget)
                 guard remaining > 0 else { break }
@@ -936,16 +951,68 @@ public actor StoreKitPaywallService: PaywallService {
         }
     }
 
+    private func currentObservedTrialFloor(at monotonic: ContinuousClock.Instant) -> Date? {
+        guard let prev = highestObservedTrialClock else { return nil }
+        let elapsed = max(0, prev.lastMonotonic.duration(to: monotonic).timeInterval)
+        return prev.lastWallClock.addingTimeInterval(elapsed)
+    }
+
+    private func advanceObservedTrialClock(
+        to observed: Date,
+        at monotonic: ContinuousClock.Instant
+    ) -> Date {
+        let floor = currentObservedTrialFloor(at: monotonic)
+        let advanced = floor.map { max($0, observed) } ?? observed
+        highestObservedTrialClock = ObservedTrialClock(
+            lastWallClock: advanced,
+            lastMonotonic: monotonic
+        )
+        return advanced
+    }
+
+    private func trialAnchorStore(for trialConfig: Trial) -> any SecureKeyValueStore {
+        switch trialConfig.anchor.storage {
+        case .appTransaction(let fallbackStore):
+            fallbackStore
+        case .keyValueStore(let store):
+            store
+        }
+    }
+
+    private func persistObservedTrialClockIfNeeded(_ observed: Date, throttled: Bool) {
+        guard let trialConfig = configuration.trial else { return }
+        let anchorStore = trialAnchorStore(for: trialConfig)
+        let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
+        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
+        case .found(let persistedLastSeen):
+            let shouldWrite =
+                throttled
+                ? observed.timeIntervalSince(persistedLastSeen) >= writeInterval
+                : observed > persistedLastSeen
+            if shouldWrite {
+                _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
+            }
+        case .missing:
+            _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
+        case .unreadable, .undecodable:
+            break
+        }
+    }
+
     private func recordObservedTrialClock(
         _ observed: Date,
         throttled: Bool = true,
+        expectedTaskID: UUID? = nil,
         nativeTrialTransactionIDs: Set<UInt64> = [],
         detectedRollback: Bool = false
     ) {
         _ = reconcileCacheClearIfNeeded()
-        highestObservedClock = highestObservedClock.map { max($0, observed) } ?? observed
+        if let expectedTaskID {
+            guard !Task.isCancelled, trialExpiryTaskID == expectedTaskID else { return }
+        }
+        let currentMonotonic = monotonicNow()
+        let advancedTrialClock = advanceObservedTrialClock(to: observed, at: currentMonotonic)
         if !nativeTrialTransactionIDs.isEmpty {
-            let currentMonotonic = monotonicNow()
             for txID in nativeTrialTransactionIDs {
                 if let prev = observedSubscriptionClocks[txID] {
                     let elapsed = max(0, prev.lastMonotonic.duration(to: currentMonotonic).timeInterval)
@@ -964,29 +1031,7 @@ public actor StoreKitPaywallService: PaywallService {
                 }
             }
         }
-        guard let trialConfig = configuration.trial else { return }
-        let anchorStore: any SecureKeyValueStore =
-            switch trialConfig.anchor.storage {
-            case .appTransaction(let fallbackStore):
-                fallbackStore
-            case .keyValueStore(let store):
-                store
-            }
-        let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
-        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
-        case .found(let persistedLastSeen):
-            let shouldWrite =
-                throttled
-                ? observed.timeIntervalSince(persistedLastSeen) >= writeInterval
-                : observed > persistedLastSeen
-            if shouldWrite {
-                _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
-            }
-        case .missing:
-            _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
-        case .unreadable, .undecodable:
-            break
-        }
+        persistObservedTrialClockIfNeeded(advancedTrialClock, throttled: throttled)
     }
 
     func refreshAfterTrialExpiry(
@@ -1074,17 +1119,19 @@ public actor StoreKitPaywallService: PaywallService {
     private func observeSubscriptionClock(
         for record: StoreKitTransactionRecord,
         wallClock: Date,
-        monotonic: ContinuousClock.Instant
+        monotonic: ContinuousClock.Instant,
+        persistedHighWater: Date? = nil
     ) -> (effectiveTime: Date, rolledBack: Bool) {
         let rollbackTolerance = configuration.trial?.clockSkewToleranceInterval ?? 60
         let updated: ObservedSubscriptionClock
         if let prev = observedSubscriptionClocks[record.id] {
             let elapsed = max(0, prev.lastMonotonic.duration(to: monotonic).timeInterval)
             let monotonicFloor = prev.lastWallClock.addingTimeInterval(elapsed)
-            let effectiveTime = max(wallClock, monotonicFloor)
+            let floor = persistedHighWater.map { max(monotonicFloor, $0) } ?? monotonicFloor
+            let effectiveTime = max(wallClock, floor)
             let detectedRollback =
                 prev.rolledBack
-                || wallClock < monotonicFloor.addingTimeInterval(-rollbackTolerance)
+                || wallClock < floor.addingTimeInterval(-rollbackTolerance)
                 || wallClock < record.purchaseDate.addingTimeInterval(-rollbackTolerance)
             updated = ObservedSubscriptionClock(
                 lastWallClock: effectiveTime,
@@ -1092,8 +1139,9 @@ public actor StoreKitPaywallService: PaywallService {
                 rolledBack: detectedRollback
             )
         } else {
-            let detectedRollback = wallClock < record.purchaseDate.addingTimeInterval(-rollbackTolerance)
-            let effectiveTime = max(wallClock, record.purchaseDate)
+            let baseline = persistedHighWater.map { max(record.purchaseDate, $0) } ?? record.purchaseDate
+            let detectedRollback = wallClock < baseline.addingTimeInterval(-rollbackTolerance)
+            let effectiveTime = max(wallClock, baseline)
             updated = ObservedSubscriptionClock(
                 lastWallClock: effectiveTime,
                 lastMonotonic: monotonic,
@@ -1102,6 +1150,18 @@ public actor StoreKitPaywallService: PaywallService {
         }
         observedSubscriptionClocks[record.id] = updated
         return (updated.lastWallClock, updated.rolledBack)
+    }
+
+    private func pruneObservedSubscriptionClocks(preserving protectedIDs: Set<UInt64>) {
+        guard observedSubscriptionClocks.count > Self.maxObservedSubscriptionClocks else { return }
+        let excess = observedSubscriptionClocks.count - Self.maxObservedSubscriptionClocks
+        let evictable =
+            observedSubscriptionClocks
+            .filter { !protectedIDs.contains($0.key) }
+            .sorted { $0.value.lastMonotonic < $1.value.lastMonotonic }
+        for (id, _) in evictable.prefix(excess) {
+            observedSubscriptionClocks.removeValue(forKey: id)
+        }
     }
 
     private func evaluateSnapshot(
@@ -1115,9 +1175,10 @@ public actor StoreKitPaywallService: PaywallService {
             )
         }
         let currentTime = now()
+        let initialMonotonic = monotonicNow()
         let startEpoch = reconcileCacheClearIfNeeded()
         let startSyncEpoch = syncEpoch
-        pruneInFlightPurchases(at: currentTime, liveRecords: [])
+        pruneInFlightPurchases(at: currentTime, monotonic: initialMonotonic, liveRecords: [])
         let preAwaitPending = Array(inFlightPurchasedTransactions.values)
         var records = await backend.currentEntitlements()
         let endEpoch = reconcileCacheClearIfNeeded()
@@ -1138,7 +1199,8 @@ public actor StoreKitPaywallService: PaywallService {
         }
         let evaluatedInvalidationEpoch = invalidationEpoch
         let liveRecords = records
-        pruneInFlightPurchases(at: postFetchTime, liveRecords: liveRecords)
+        let liveCount = liveRecords.count
+        pruneInFlightPurchases(at: postFetchTime, monotonic: currentMonotonic, liveRecords: liveRecords)
         var seenIDs = Set(records.lazy.filter(\.isVerified).map(\.id))
         if let justPurchased,
             !invalidatedPurchasedTransactionIDs.contains(justPurchased.id),
@@ -1151,14 +1213,14 @@ public actor StoreKitPaywallService: PaywallService {
             records.append(justPurchased)
         }
         for entry in inFlightPurchasedTransactions.values
-        where isInFlightValid(entry, at: postFetchTime, liveRecords: liveRecords)
+        where isInFlightValid(entry, at: postFetchTime, monotonic: currentMonotonic, liveRecords: liveRecords)
             && seenIDs.insert(entry.transaction.id).inserted
         {
             records.append(entry.transaction)
         }
         if syncEpoch == startSyncEpoch {
             for entry in preAwaitPending
-            where isInFlightValid(entry, at: postFetchTime, liveRecords: liveRecords)
+            where isInFlightValid(entry, at: postFetchTime, monotonic: currentMonotonic, liveRecords: liveRecords)
                 && seenIDs.insert(entry.transaction.id).inserted
             {
                 records.append(entry.transaction)
@@ -1169,12 +1231,15 @@ public actor StoreKitPaywallService: PaywallService {
         var hasPermanentLicense = false
         var isInBillingGracePeriod = false
         var hasPaidSubscription = false
-        var expiredSubscriptionGroupIDs: Set<String> = []
-        var maxExpiredEffectiveTime: Date?
+        var expiredGroupEffectiveTimes: [String: Date] = [:]
+        var maxObservedSubscriptionTime: Date?
+        var persistedTrialHighWater: Date??
+        var anySubscriptionRolledBack = false
         var nativeSubTrial: (startedAt: Date, expiresAt: Date)?
         var activeNativeTrialIDs: Set<UInt64> = []
 
-        for record in records {
+        for (index, record) in records.enumerated() {
+            let isLiveRecord = index < liveCount
             guard record.isVerified else {
                 logger.warning(
                     "Ignored unverified entitlement for \(record.productID, privacy: .public)"
@@ -1190,16 +1255,40 @@ public actor StoreKitPaywallService: PaywallService {
                 record.productType == nil || record.productType == .autoRenewable,
                 let expiration = record.expirationDate
             {
+                let persistedHighWater: Date?
+                if let cached = persistedTrialHighWater {
+                    persistedHighWater = cached
+                } else if let trialConfig = configuration.trial {
+                    let loaded: Date? =
+                        if case .found(let date) = trialAnchorStore(for: trialConfig).lookup(
+                            .storeKitTrialLastSeenDate
+                        ) {
+                            date
+                        } else {
+                            nil
+                        }
+                    persistedTrialHighWater = .some(loaded)
+                    persistedHighWater = loaded
+                } else {
+                    persistedTrialHighWater = .some(nil)
+                    persistedHighWater = nil
+                }
                 let (effectiveTime, rolledBack) = observeSubscriptionClock(
                     for: record,
                     wallClock: postFetchTime,
-                    monotonic: currentMonotonic
+                    monotonic: currentMonotonic,
+                    persistedHighWater: persistedHighWater
                 )
+                if rolledBack {
+                    anySubscriptionRolledBack = true
+                }
+                maxObservedSubscriptionTime =
+                    maxObservedSubscriptionTime.map { max($0, effectiveTime) } ?? effectiveTime
                 if expiration <= effectiveTime {
-                    maxExpiredEffectiveTime =
-                        maxExpiredEffectiveTime.map { max($0, effectiveTime) } ?? effectiveTime
-                    if let groupID = record.subscriptionGroupID {
-                        expiredSubscriptionGroupIDs.insert(groupID)
+                    if isLiveRecord, let groupID = record.subscriptionGroupID {
+                        expiredGroupEffectiveTimes[groupID] =
+                            expiredGroupEffectiveTimes[groupID].map { max($0, effectiveTime) }
+                            ?? effectiveTime
                     }
                     continue
                 }
@@ -1208,13 +1297,16 @@ public actor StoreKitPaywallService: PaywallService {
                 }
                 isPro = true
                 if record.isIntroductoryFreeTrial {
-                    activeNativeTrialIDs.insert(record.id)
                     if let existing = nativeSubTrial {
                         if expiration > existing.expiresAt {
                             nativeSubTrial = (record.purchaseDate, expiration)
+                            activeNativeTrialIDs = [record.id]
+                        } else if expiration == existing.expiresAt {
+                            activeNativeTrialIDs.insert(record.id)
                         }
                     } else {
                         nativeSubTrial = (record.purchaseDate, expiration)
+                        activeNativeTrialIDs = [record.id]
                     }
                 } else {
                     hasPaidSubscription = true
@@ -1267,14 +1359,12 @@ public actor StoreKitPaywallService: PaywallService {
         if !hasPermanentLicense,
             !hasPaidSubscription,
             !configuration.subscriptionProductIDs.isEmpty,
-            !expiredSubscriptionGroupIDs.isEmpty
+            !expiredGroupEffectiveTimes.isEmpty
         {
             do {
-                let graceNow = maxExpiredEffectiveTime.map { max(postFetchTime, $0) } ?? postFetchTime
                 if try await backend.isInBillingGracePeriod(
                     for: configuration.subscriptionProductIDs,
-                    groupIDs: expiredSubscriptionGroupIDs,
-                    now: graceNow
+                    groupEffectiveTimes: expiredGroupEffectiveTimes
                 ) {
                     isPro = true
                     isInBillingGracePeriod = true
@@ -1296,13 +1386,22 @@ public actor StoreKitPaywallService: PaywallService {
             )
         }
 
+        if configuration.trial != nil, let observedSubTime = maxObservedSubscriptionTime {
+            let advanced = advanceObservedTrialClock(to: observedSubTime, at: currentMonotonic)
+            persistObservedTrialClockIfNeeded(advanced, throttled: !anySubscriptionRolledBack)
+        }
+
+        let protectedIDs = seenIDs.union(activeNativeTrialTransactionIDs).union(activeNativeTrialIDs)
+        pruneObservedSubscriptionClocks(preserving: protectedIDs)
+
         let trial = await resolveTrialStatus(
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
             nativeSubTrial: hasPaidSubscription ? nil : nativeSubTrial,
             expectedEpoch: startEpoch,
             prefetchedAppTransaction: appTransactionMemo,
-            now: postFetchTime
+            now: postFetchTime,
+            monotonic: currentMonotonic
         )
 
         let snapshot = EntitlementSnapshot(
@@ -1326,7 +1425,8 @@ public actor StoreKitPaywallService: PaywallService {
         nativeSubTrial: (startedAt: Date, expiresAt: Date)?,
         expectedEpoch: UInt64,
         prefetchedAppTransaction: StoreKitAppTransactionInfo??,
-        now currentTime: Date
+        now currentTime: Date,
+        monotonic: ContinuousClock.Instant
     ) async -> TrialStatus {
         // Lifetime / grandfathered owners are permanently unlocked; suppress
         // any trial messaging.
@@ -1367,15 +1467,9 @@ public actor StoreKitPaywallService: PaywallService {
         }
         let expiresAt = startedAt.addingTimeInterval(trialConfig.durationInterval)
 
-        let anchorStore: any SecureKeyValueStore =
-            switch trialConfig.anchor.storage {
-            case .appTransaction(let fallbackStore):
-                fallbackStore
-            case .keyValueStore(let store):
-                store
-            }
+        let anchorStore = trialAnchorStore(for: trialConfig)
 
-        var highWater = highestObservedClock
+        var highWater = currentObservedTrialFloor(at: monotonic)
         let lastSeenLookup = anchorStore.lookup(.storeKitTrialLastSeenDate)
         switch lastSeenLookup {
         case .found(let persistedLastSeen):
@@ -1402,7 +1496,10 @@ public actor StoreKitPaywallService: PaywallService {
             } ?? false
         if rolledBackBeforeStart || rolledBackBeforeHighWater {
             if let highWater {
-                highestObservedClock = highWater
+                highestObservedTrialClock = ObservedTrialClock(
+                    lastWallClock: highWater,
+                    lastMonotonic: monotonic
+                )
                 switch lastSeenLookup {
                 case .missing:
                     _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
@@ -1420,7 +1517,10 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         let effectiveTime = highWater.map { max($0, currentTime) } ?? currentTime
-        highestObservedClock = effectiveTime
+        highestObservedTrialClock = ObservedTrialClock(
+            lastWallClock: effectiveTime,
+            lastMonotonic: monotonic
+        )
         switch lastSeenLookup {
         case .found(let persistedLastSeen):
             let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
@@ -1557,16 +1657,23 @@ public actor StoreKitPaywallService: PaywallService {
 
     private func pruneInFlightPurchases(
         at currentTime: Date,
+        monotonic: ContinuousClock.Instant,
         liveRecords: [StoreKitTransactionRecord]
     ) {
         inFlightPurchasedTransactions = inFlightPurchasedTransactions.filter { _, entry in
-            isInFlightValid(entry, at: currentTime, liveRecords: liveRecords)
+            isInFlightValid(
+                entry,
+                at: currentTime,
+                monotonic: monotonic,
+                liveRecords: liveRecords
+            )
         }
     }
 
     private func isInFlightValid(
         _ entry: InFlightPurchase,
         at currentTime: Date,
+        monotonic: ContinuousClock.Instant,
         liveRecords: [StoreKitTransactionRecord]
     ) -> Bool {
         if invalidatedPurchasedTransactionIDs.contains(entry.transaction.id) {
@@ -1575,11 +1682,21 @@ public actor StoreKitPaywallService: PaywallService {
         if entry.transaction.revocationDate != nil || entry.transaction.isUpgraded {
             return false
         }
-        if let expiration = entry.transaction.expirationDate, expiration <= currentTime {
-            return false
+        if let expiration = entry.transaction.expirationDate {
+            let effectiveTime: Date
+            if let prev = observedSubscriptionClocks[entry.transaction.id] {
+                let elapsed = max(0, prev.lastMonotonic.duration(to: monotonic).timeInterval)
+                effectiveTime = max(currentTime, prev.lastWallClock.addingTimeInterval(elapsed))
+            } else {
+                effectiveTime = currentTime
+            }
+            if expiration <= effectiveTime {
+                return false
+            }
         }
         let age = currentTime.timeIntervalSince(entry.recordedAt)
-        if age < -60 || age >= Self.inFlightPurchaseTTL {
+        let monotonicAge = max(0, entry.recordedMonotonic.duration(to: monotonic).timeInterval)
+        if age < -60 || max(age, monotonicAge) >= Self.inFlightPurchaseTTL {
             return false
         }
         return !isSupersededByLiveRecords(entry.transaction, at: currentTime, liveRecords: liveRecords)
@@ -1663,8 +1780,7 @@ private struct MockStoreKitBackend: StoreKitBackend {
 
     func isInBillingGracePeriod(
         for productIDs: Set<String>,
-        groupIDs: Set<String>,
-        now: Date
+        groupEffectiveTimes: [String: Date]
     ) async throws -> Bool {
         false
     }

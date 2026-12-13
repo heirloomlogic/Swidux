@@ -936,6 +936,40 @@ extension EffectCancellationRaceTests {
         #expect(log.value.contains("liveOther finished"))
         #expect(log.value.count == 3)
     }
+
+    @Test("cancellable single, scoped, and cancel effects throw CancellationError when registrar is nil")
+    func nilRegistrarThrowsCancellationBeforeRunningBody() async {
+        let nilContext = EffectContext(registrar: nil, taskID: UUID())
+        let ranSingle = SendableBox(false)
+        let ranScoped = SendableBox(false)
+
+        let singleEffect = Effect<TestAction>.cancellable(id: "single") { _ in
+            ranSingle.value = true
+        }
+        await #expect(throws: CancellationError.self) {
+            try await EffectContext.$current.withValue(nilContext) {
+                try await singleEffect { _ in }
+            }
+        }
+        #expect(!ranSingle.value)
+
+        let scopedEffect = Effect<TestAction> { _ in
+            ranScoped.value = true
+        }.wrappingCancellable(id: AnyHashableSendable("scoped"), cancelInFlight: false, onCancel: nil)
+        await #expect(throws: CancellationError.self) {
+            try await EffectContext.$current.withValue(nilContext) {
+                try await scopedEffect { _ in }
+            }
+        }
+        #expect(!ranScoped.value)
+
+        let cancelEffect = Effect<TestAction>.cancel(id: "cancel")
+        await #expect(throws: CancellationError.self) {
+            try await EffectContext.$current.withValue(nilContext) {
+                try await cancelEffect { _ in }
+            }
+        }
+    }
 }
 
 @MainActor
