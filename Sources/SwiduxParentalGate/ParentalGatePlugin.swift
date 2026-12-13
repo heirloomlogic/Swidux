@@ -3,6 +3,7 @@
 //  SwiduxParentalGate
 //
 
+import Dispatch
 public import Foundation
 public import Swidux
 import Synchronization
@@ -616,60 +617,66 @@ private final class CooldownClock {
 /// concurrently, so two writes can land in either order: a slow Keychain
 /// write of "one wrong answer" landing after "cooldown until T" would leave a
 /// relaunch with no cooldown. Staging stays synchronous in dispatch order via
-/// `Mutex`, and actor-serialized flushes always write whatever is newest when
-/// the persistence turn runs.
-private actor LockoutPersister {
+/// `Mutex`, and serially queued flushes off the cooperative pool always drain
+/// whatever is newest when the persistence turn runs.
+private final class LockoutPersister: Sendable {
     private struct State {
         var latest: ParentalGateLockout?
         var retryNeeded = false
     }
 
     private let store: any SecureKeyValueStore
+    private let queue = DispatchQueue(label: "swidux.parentalgate.lockout-persister")
     private let state = Mutex(State())
 
     init(_ store: any SecureKeyValueStore) {
         self.store = store
     }
 
-    nonisolated var needsRetry: Bool {
+    var needsRetry: Bool {
         state.withLock { $0.retryNeeded }
     }
 
-    nonisolated func stage(_ lockout: ParentalGateLockout) {
+    func stage(_ lockout: ParentalGateLockout) {
         state.withLock {
             $0.latest = lockout
             $0.retryNeeded = false
         }
     }
 
-    nonisolated func lookupLockout() -> KeyValueLookupResult<ParentalGateLockout> {
+    func lookupLockout() -> KeyValueLookupResult<ParentalGateLockout> {
         store.lookup(.parentalGateLockout)
     }
 
-    nonisolated func removeCorruptLockout() {
+    func removeCorruptLockout() {
         _ = store.removeValue(for: .parentalGateLockout)
     }
 
-    func flush() {
-        guard
-            let lockout = state.withLock({ state -> ParentalGateLockout? in
-                guard let pending = state.latest.take() else { return nil }
-                state.retryNeeded = false
-                return pending
-            })
-        else { return }
-        let succeeded =
-            if lockout.isClean {
-                store.removeValue(for: .parentalGateLockout)
-            } else {
-                store.setValue(lockout, for: .parentalGateLockout)
-            }
-        if !succeeded {
-            state.withLock {
-                if $0.latest == nil {
-                    $0.latest = lockout
+    func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                while let lockout = state.withLock({ state -> ParentalGateLockout? in
+                    guard let pending = state.latest.take() else { return nil }
+                    state.retryNeeded = false
+                    return pending
+                }) {
+                    let succeeded =
+                        if lockout.isClean {
+                            store.removeValue(for: .parentalGateLockout)
+                        } else {
+                            store.setValue(lockout, for: .parentalGateLockout)
+                        }
+                    if !succeeded {
+                        state.withLock {
+                            if $0.latest == nil {
+                                $0.latest = lockout
+                            }
+                            $0.retryNeeded = true
+                        }
+                        break
+                    }
                 }
-                $0.retryNeeded = true
+                continuation.resume()
             }
         }
     }

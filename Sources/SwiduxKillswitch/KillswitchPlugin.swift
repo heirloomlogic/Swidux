@@ -57,8 +57,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ///     **Fail-open policy:** if the returned string is unparseable, evaluation
     ///     yields `.allowed`; on a fresh install if the config can't be fetched
     ///     and no cache exists, the verdict stays `.unknown` — neither blocks the
-    ///     app — while a failed fetch after an earlier verdict leaves that prior
-    ///     verdict unchanged so a broken config channel never newly locks users out.
+    ///     app — while a failed fetch after an earlier verdict falls back to any
+    ///     valid cached config (or leaves that prior verdict unchanged when no
+    ///     cache exists) so a broken config channel never newly locks users out.
     ///   - openURL: Opens the blocked verdict's update URL. Defaults to an
     ///     app-extension-safe platform opener (`UIApplication` via dynamic
     ///     lookup or `NSWorkspace`). On watchOS, `WKApplication.openSystemURL`

@@ -969,31 +969,86 @@ struct FeatureFlagsPluginTests {
 
     @Test("concurrent refreshSucceeded writes serialize so the newest config wins")
     func concurrentRefreshSucceededSerializesWrites() async throws {
-        let kv = SlowFirstFeatureFlagsStore()
-        let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
-            state: \.featureFlags,
-            action: ExposureModifierAction.featureFlags,
-            extractAction: {
-                guard case .featureFlags(let a) = $0 else { return nil }
-                return a
-            },
-            service: MockFeatureFlagsService(outcome: .success(.empty)),
-            deviceIDKeyPath: \.deviceID,
-            keyValueStore: kv,
-            userIDKeyPath: \.userID,
-            refreshPolicy: .manual
-        )
-        let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
-        defer { store.cancelEffects() }
-
         let older = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 10)])
         let newer = FeatureFlagsConfig(version: 1, flags: ["k": .boolean(rollout: 90)])
 
-        store.send(.featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1))))
-        store.send(.featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2))))
-        await store.flush()
+        // 1. Concurrent writes serialize strictly behind the in-flight first write.
+        do {
+            let kv = GatedFirstFeatureFlagsStore()
+            let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+                state: \.featureFlags,
+                action: ExposureModifierAction.featureFlags,
+                extractAction: {
+                    guard case .featureFlags(let a) = $0 else { return nil }
+                    return a
+                },
+                service: MockFeatureFlagsService(outcome: .success(.empty)),
+                deviceIDKeyPath: \.deviceID,
+                keyValueStore: kv,
+                userIDKeyPath: \.userID,
+                refreshPolicy: .manual
+            )
+            let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+            defer {
+                kv.release()
+                store.cancelEffects()
+            }
 
-        #expect(kv.value(.featureFlagsConfigV3)?.config == newer)
+            store.send(.featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1))))
+            for await _ in kv.enteredFirstWrite { break }
+
+            store.send(.featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2))))
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(kv.writeLog == ["start:10"])
+
+            kv.release()
+            await store.flush()
+            try await store.waitForEffects()
+
+            #expect(kv.waitResult == .success)
+            #expect(kv.writeLog == ["start:10", "end:10", "start:90", "end:90"])
+            #expect(kv.value(.featureFlagsConfigV3)?.config == newer)
+        }
+
+        // 2. Cancelling a follow-up persist effect does not strand newer staged config.
+        do {
+            let kv = GatedFirstFeatureFlagsStore()
+            let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+                state: \.featureFlags,
+                action: ExposureModifierAction.featureFlags,
+                extractAction: {
+                    guard case .featureFlags(let a) = $0 else { return nil }
+                    return a
+                },
+                service: MockFeatureFlagsService(outcome: .success(.empty)),
+                deviceIDKeyPath: \.deviceID,
+                keyValueStore: kv,
+                userIDKeyPath: \.userID,
+                refreshPolicy: .manual
+            )
+            let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+            defer {
+                kv.release()
+                store.cancelEffects()
+            }
+
+            store.send(.featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1))))
+            for await _ in kv.enteredFirstWrite { break }
+
+            store.send(.featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2))))
+            store.cancelEffects()
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(kv.writeLog == ["start:10"])
+
+            kv.release()
+            for _ in 0..<200 where kv.writeLog.count < 4 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+
+            #expect(kv.waitResult == .success)
+            #expect(kv.writeLog == ["start:10", "end:10", "start:90", "end:90"])
+            #expect(kv.value(.featureFlagsConfigV3)?.config == newer)
+        }
     }
 
     @Test(
@@ -1818,20 +1873,47 @@ private final class CountingKeyValueStore: KeyValueStore {
     func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
 }
 
-private final class SlowFirstFeatureFlagsStore: KeyValueStore {
+private final class GatedFirstFeatureFlagsStore: KeyValueStore {
     private let backing = InMemoryKeyValueStore()
-    private let writes = Mutex(0)
+    private let state = Mutex<(writes: Int, log: [String], waitResult: DispatchTimeoutResult?)>(
+        (0, [], nil)
+    )
+    private let firstWriteEntered = AsyncStream<Void>.makeStream()
+    private let releaseFirstWrite = DispatchSemaphore(value: 0)
+
+    var enteredFirstWrite: AsyncStream<Void> { firstWriteEntered.stream }
+    var writeLog: [String] { state.withLock { $0.log } }
+    var waitResult: DispatchTimeoutResult? { state.withLock { $0.waitResult } }
+
+    func release() {
+        releaseFirstWrite.signal()
+    }
 
     func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
 
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
-        let index = writes.withLock { count in
-            count += 1
-            return count
+        let rollout: Int =
+            if let cached = value as? CachedFeatureFlagsConfig,
+                case .boolean(let flagRollout) = cached.config.flags["k"]
+            {
+                flagRollout
+            } else {
+                -1
+            }
+        let isFirst = state.withLock { state -> Bool in
+            state.writes += 1
+            state.log.append("start:\(rollout)")
+            return state.writes == 1
         }
-        if index == 1 { Thread.sleep(forTimeInterval: 0.15) }
-        return backing.setValue(value, for: key)
+        if isFirst {
+            firstWriteEntered.continuation.yield()
+            let result = releaseFirstWrite.wait(timeout: .now() + .seconds(5))
+            state.withLock { $0.waitResult = result }
+        }
+        let ok = backing.setValue(value, for: key)
+        state.withLock { $0.log.append("end:\(rollout)") }
+        return ok
     }
 
     @discardableResult

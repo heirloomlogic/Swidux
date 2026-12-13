@@ -3775,6 +3775,56 @@ struct StoreKitPaywallServiceTests {
             #expect((try await service.customerInfo()).hasPermanentLicense == false)
         }
     }
+
+    @Test("clearCache preserves invalidated transaction IDs against lagging currentEntitlements")
+    func clearCacheDoesNotResurrectRevokedEntitlementFromLaggingCurrentEntitlements() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let staleTx = StoreKitTransactionRecord(
+            id: 841,
+            productID: "com.example.life",
+            productType: .nonConsumable,
+            purchaseDate: now
+        )
+        let backend = FakeStoreKitBackend(entitlements: [staleTx])
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend,
+            now: { now }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        let initial = try #require(await iter.next())
+        #expect(initial.hasPermanentLicense == true)
+
+        // 1. Mid-finish() clearCache() while currentEntitlements() still returns stale pre-revocation tx.
+        let finishEntered = AsyncStream<Void>.makeStream()
+        let revokeFinishGate = SleepGate()
+        await backend.emitTransactionUpdate(
+            StoreKitTransactionRecord(
+                id: 841,
+                productID: "com.example.life",
+                productType: .nonConsumable,
+                purchaseDate: now,
+                revocationDate: now.addingTimeInterval(1),
+                finish: {
+                    finishEntered.continuation.yield()
+                    try? await revokeFinishGate.wait()
+                }
+            )
+        )
+        for await _ in finishEntered.stream { break }
+        service.clearCache()
+        await revokeFinishGate.release()
+
+        #expect((try await service.customerInfo()).hasPermanentLicense == false)
+
+        // 2. Post-revocation clearCache() while currentEntitlements() still lags must also stay un-entitled.
+        service.clearCache()
+        #expect((try await service.customerInfo()).hasPermanentLicense == false)
+        var iter2 = service.customerInfoStream().makeAsyncIterator()
+        let seeded = try #require(await iter2.next())
+        #expect(seeded.hasPermanentLicense == false)
+    }
 }
 
 @Swidux

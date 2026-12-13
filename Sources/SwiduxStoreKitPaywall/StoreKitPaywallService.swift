@@ -227,7 +227,10 @@ public actor StoreKitPaywallService: PaywallService {
         latestCommittedSnapshot = nil
         unseededContinuationIDs.removeAll()
         inFlightPurchasedTransactions.removeAll()
-        invalidatedPurchasedTransactionIDs.removeAll()
+        // Apple-assigned StoreKit `Transaction.id` values are globally unique
+        // and immutable; preserve verified revocations/upgrades across
+        // `clearCache()` (matching `highestObservedClock`) so lagging
+        // `Transaction.currentEntitlements` cannot resurrect them after `.reset`.
         trialExpiryTask?.cancel()
         trialExpiryTask = nil
         trialExpiryTaskID = nil

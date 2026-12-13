@@ -37,7 +37,7 @@ For a struct named `MyState`, the macro emits:
    - `typealias Observer = MyStateObserver`
    - `static func makeObserver(from:) -> MyStateObserver` — factory projecting initial values onto the observer.
    - `static func apply(_:to:)` — one-way projection: assign struct fields onto the observer. `@Observable` only fires notifications for fields whose values actually change.
-   - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each mutable property from `_SwiduxRestore.restored(_:from:)`, whose overloads choose by the property's resolved type: a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`.
+   - `static func applyRestore(from:to:)` — used during undo/redo. It rebuilds the state in a private initializer, taking each stored `var` and undefaulted `let` property from `_SwiduxRestore.restored(_:from:)` (omitting only `let` constants with compile-time literal defaults), whose overloads choose by the property's resolved type: a ``SwiduxObservable`` value recurses into its own `applyRestore` unless its type opts out (see below), and anything else takes the snapshot's value. Because the values are assigned in an initializer, restoring never runs a property's `willSet`/`didSet`.
 
 ### Requirements on the annotated struct
 
