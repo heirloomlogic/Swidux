@@ -752,8 +752,8 @@ extension EffectCancellationRaceTests {
                 token: UUID(),
                 context: context,
                 send: { _ in },
-                body: { send in
-                    try await effect.run(send, declaredNode: nil)
+                body: { _ in
+                    ran.value = true
                 }
             )
         }
@@ -938,7 +938,7 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("cancellable single, scoped, and cancel effects throw CancellationError when registrar is nil")
-    func nilRegistrarThrowsCancellationBeforeRunningBody() async {
+    func nilRegistrarThrowsCancellationBeforeRunningBody() async throws {
         let nilContext = EffectContext(registrar: nil, taskID: UUID())
         let ranSingle = SendableBox(false)
         let ranScoped = SendableBox(false)
@@ -953,9 +953,12 @@ extension EffectCancellationRaceTests {
         }
         #expect(!ranSingle.value)
 
-        let scopedEffect = Effect<TestAction> { _ in
-            ranScoped.value = true
-        }.wrappingCancellable(id: AnyHashableSendable("scoped"), cancelInFlight: false, onCancel: nil)
+        let scopedEffect = try #require(
+            Effect<TestAction>.merge(
+                Effect { _ in ranScoped.value = true },
+                Effect { _ in }
+            )
+        ).cancellable(id: "scoped")
         await #expect(throws: CancellationError.self) {
             try await EffectContext.$current.withValue(nilContext) {
                 try await scopedEffect { _ in }

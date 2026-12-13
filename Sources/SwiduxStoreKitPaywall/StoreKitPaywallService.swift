@@ -987,17 +987,25 @@ public actor StoreKitPaywallService: PaywallService {
         }
     }
 
-    private func persistObservedTrialClockIfNeeded(_ observed: Date, throttled: Bool) {
+    private func persistObservedTrialClockIfNeeded(
+        _ observed: Date,
+        throttled: Bool,
+        rollbackWallClock: Date? = nil
+    ) {
         guard let trialConfig = configuration.trial else { return }
         let anchorStore = trialAnchorStore(for: trialConfig)
         let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
         switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
         case .found(let persistedLastSeen):
-            let shouldWrite =
-                throttled
-                ? observed.timeIntervalSince(persistedLastSeen) >= writeInterval
-                : observed > persistedLastSeen
-            if shouldWrite {
+            guard observed > persistedLastSeen else { return }
+            let unsealedRollback =
+                rollbackWallClock.map {
+                    $0 >= persistedLastSeen.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+                } ?? false
+            if !throttled
+                || unsealedRollback
+                || observed.timeIntervalSince(persistedLastSeen) >= writeInterval
+            {
                 _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
             }
         case .missing:
@@ -1241,8 +1249,9 @@ public actor StoreKitPaywallService: PaywallService {
         var hasPaidSubscription = false
         var expiredGroupEffectiveTimes: [String: Date] = [:]
         var maxObservedSubscriptionTime: Date?
+        let rollbackTolerance = configuration.trial?.clockSkewToleranceInterval ?? 60
         var persistedTrialHighWater: Date??
-        var anySubscriptionRolledBack = false
+        var currentSubscriptionRollback = false
         var crossedNativeTrialExpiry = false
         var nativeSubTrial: (startedAt: Date, expiresAt: Date)?
         var activeNativeTrialIDs: Set<UInt64> = []
@@ -1292,8 +1301,10 @@ public actor StoreKitPaywallService: PaywallService {
                     monotonic: currentMonotonic,
                     persistedHighWater: persistedHighWater
                 )
-                if rolledBack {
-                    anySubscriptionRolledBack = true
+                if postFetchTime < effectiveTime.addingTimeInterval(-rollbackTolerance)
+                    || postFetchTime < record.purchaseDate.addingTimeInterval(-rollbackTolerance)
+                {
+                    currentSubscriptionRollback = true
                 }
                 maxObservedSubscriptionTime =
                     maxObservedSubscriptionTime.map { max($0, effectiveTime) } ?? effectiveTime
@@ -1351,6 +1362,21 @@ public actor StoreKitPaywallService: PaywallService {
             }
         }
 
+        // Persist subscription clock watermarks and prune evicted IDs before
+        // async AppTransaction / grace-period lookups so an offline error
+        // cannot drop an expired native trial seal across relaunch.
+        if configuration.trial != nil, let observedSubTime = maxObservedSubscriptionTime {
+            let advanced = advanceObservedTrialClock(to: observedSubTime, at: currentMonotonic)
+            persistObservedTrialClockIfNeeded(
+                advanced,
+                throttled: !crossedNativeTrialExpiry,
+                rollbackWallClock: currentSubscriptionRollback ? postFetchTime : nil
+            )
+        }
+
+        let protectedIDs = seenIDs.union(activeNativeTrialTransactionIDs).union(activeNativeTrialIDs)
+        pruneObservedSubscriptionClocks(preserving: protectedIDs)
+
         var appTransactionMemo: StoreKitAppTransactionInfo??
         if !hasPermanentLicense,
             let grandfather = configuration.grandfather
@@ -1403,22 +1429,6 @@ public actor StoreKitPaywallService: PaywallService {
                 invalidatedDuringEval: false
             )
         }
-
-        if configuration.trial != nil, let observedSubTime = maxObservedSubscriptionTime {
-            let postAwaitMonotonic = monotonicNow()
-            let elapsedSinceFetch = max(0, currentMonotonic.duration(to: postAwaitMonotonic).timeInterval)
-            let advanced = advanceObservedTrialClock(
-                to: observedSubTime.addingTimeInterval(elapsedSinceFetch),
-                at: postAwaitMonotonic
-            )
-            persistObservedTrialClockIfNeeded(
-                advanced,
-                throttled: !(anySubscriptionRolledBack || crossedNativeTrialExpiry)
-            )
-        }
-
-        let protectedIDs = seenIDs.union(activeNativeTrialTransactionIDs).union(activeNativeTrialIDs)
-        pruneObservedSubscriptionClocks(preserving: protectedIDs)
 
         let trial = await resolveTrialStatus(
             isPro: isPro,
@@ -1524,7 +1534,18 @@ public actor StoreKitPaywallService: PaywallService {
                 case .missing:
                     _ = anchorStore.setValue(recorded, for: .storeKitTrialLastSeenDate)
                 case .found(let persistedLastSeen) where recorded > persistedLastSeen:
-                    _ = anchorStore.setValue(recorded, for: .storeKitTrialLastSeenDate)
+                    let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
+                    let unsealedRollback =
+                        rolledBackBeforeHighWater
+                        && evalNow
+                            >= persistedLastSeen.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
+                    let crossedExpiry = persistedLastSeen < expiresAt && recorded >= expiresAt
+                    if unsealedRollback
+                        || crossedExpiry
+                        || recorded.timeIntervalSince(persistedLastSeen) >= writeInterval
+                    {
+                        _ = anchorStore.setValue(recorded, for: .storeKitTrialLastSeenDate)
+                    }
                 case .found, .unreadable, .undecodable:
                     break
                 }

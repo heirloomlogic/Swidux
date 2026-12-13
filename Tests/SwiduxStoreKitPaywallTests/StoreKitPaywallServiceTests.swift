@@ -4970,6 +4970,169 @@ struct StoreKitPaywallServiceTests {
         #expect(afterRelaunch.isPro == false)
         #expect(afterRelaunch.trial == .expired(endedAt: start))
     }
+
+    @Test("offline billing grace period error still seals expired native intro trial against relaunch rollback")
+    func offlineBillingGracePeriodErrorStillSealsExpiredNativeIntroTrialAgainstRelaunch() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let appTrialStart = start.addingTimeInterval(-14 * 86_400)
+        let nativeTrialExpiry = start.addingTimeInterval(100)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(appTrialStart, for: .storeKitTrialStartDate)
+
+        let clock = Mutex(start.addingTimeInterval(85))
+        let monoBase = ContinuousClock.now
+        let mono = Mutex(monoBase)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 501,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: nativeTrialExpiry,
+                    isIntroductoryFreeTrial: true
+                )
+            ]
+        )
+        let makeService = {
+            StoreKitPaywallService(
+                configuration: .subscriptions(
+                    productIDs: ["com.example.monthly"],
+                    trial: .days(14, anchor: .keyValueStore(kvStore))
+                ),
+                backend: backend,
+                now: { clock.withLock { $0 } },
+                monotonicNow: { mono.withLock { $0 } }
+            )
+        }
+        let service = makeService()
+
+        // Active trial observed at T0 + 85s persists storeKitTrialLastSeenDate = T0 + 85s.
+        let active = try await service.customerInfo()
+        #expect(active.isPro == true)
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == start.addingTimeInterval(85))
+
+        // Device goes offline while expired trial crosses expiration within < 30s writeInterval.
+        await backend.setGracePeriodError(URLError(.notConnectedToInternet))
+        clock.withLock { $0 = start.addingTimeInterval(105) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(20)) }
+        await #expect(throws: URLError.self) {
+            _ = try await service.customerInfo()
+        }
+        // Keychain must still be sealed past native trial expiry even though grace-period lookup threw.
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == start.addingTimeInterval(105))
+
+        // Rewind wall clock to T0 + 85s and cold-relaunch offline and then online: trial never resurrects.
+        clock.withLock { $0 = start.addingTimeInterval(85) }
+        let offlineRelaunch = makeService()
+        await #expect(throws: URLError.self) {
+            _ = try await offlineRelaunch.customerInfo()
+        }
+
+        await backend.setGracePeriodError(nil)
+        let onlineRelaunch = try await makeService().customerInfo()
+        #expect(onlineRelaunch.isPro == false)
+        #expect(onlineRelaunch.trial == .expired(endedAt: start))
+    }
+
+    @Test("StoreKit trial rollback and paid recovery do not amplify Keychain writes")
+    func storeKitTrialRollbackAndPaidRecoveryDoNotAmplifyKeychainWrites() async throws {
+        let lastSeenKey = KVKey<Date>.storeKitTrialLastSeenDate.name
+
+        // 1. Hybrid paid subscription rollback & post-recovery throttling.
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let kvStore = FaultyTrialStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let clock = Mutex(start.addingTimeInterval(100))
+        let monoBase = ContinuousClock.now
+        let mono = Mutex(monoBase)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 502,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: start.addingTimeInterval(30 * 86_400),
+                    isIntroductoryFreeTrial: false
+                )
+            ]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(
+                productIDs: ["com.example.monthly"],
+                trial: .days(14, anchor: .keyValueStore(kvStore))
+            ),
+            backend: backend,
+            now: { clock.withLock { $0 } },
+            monotonicNow: { mono.withLock { $0 } }
+        )
+
+        #expect((try await service.customerInfo()).isPro == true)
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == start.addingTimeInterval(100))
+        let writesAfterInit = kvStore.writeCount(for: lastSeenKey)
+
+        // Roll wall clock back to T0 (already sealed by T0 + 100s on disk): repeated reads must not write.
+        clock.withLock { $0 = start }
+        for second in 1...3 {
+            mono.withLock { $0 = monoBase.advanced(by: .seconds(second)) }
+            #expect((try await service.customerInfo()).isPro == true)
+        }
+        #expect(kvStore.writeCount(for: lastSeenKey) == writesAfterInit)
+
+        // Recover clock to T0 + 500s (writes once), then confirm 30s write throttling resumes cleanly.
+        clock.withLock { $0 = start.addingTimeInterval(500) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(4)) }
+        #expect((try await service.customerInfo()).isPro == true)
+        #expect(kvStore.writeCount(for: lastSeenKey) == writesAfterInit + 1)
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == start.addingTimeInterval(500))
+
+        clock.withLock { $0 = start.addingTimeInterval(505) }
+        mono.withLock { $0 = monoBase.advanced(by: .seconds(9)) }
+        #expect((try await service.customerInfo()).isPro == true)
+        #expect(kvStore.writeCount(for: lastSeenKey) == writesAfterInit + 1)
+
+        // 2. App-level trial resolveTrialStatus rollback branch seals unsealed rollback once without amplification.
+        let t0 = Date(timeIntervalSince1970: 1_700_100_000)
+        let kv2 = FaultyTrialStore()
+        _ = kv2.setValue(t0, for: .storeKitTrialStartDate)
+        let clock2 = Mutex(t0.addingTimeInterval(100))
+        let monoBase2 = ContinuousClock.now
+        let mono2 = Mutex(monoBase2)
+        let service2 = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(14, anchor: .keyValueStore(kv2))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock2.withLock { $0 } },
+            monotonicNow: { mono2.withLock { $0 } }
+        )
+
+        #expect((try await service2.customerInfo()).trial.isActive == true)
+        let appWritesInitial = kv2.writeCount(for: lastSeenKey)
+
+        // Advance within 30s writeInterval so in-memory floor hits T0 + 120s while disk stays T0 + 100s.
+        clock2.withLock { $0 = t0.addingTimeInterval(120) }
+        mono2.withLock { $0 = monoBase2.advanced(by: .seconds(20)) }
+        #expect((try await service2.customerInfo()).trial.isActive == true)
+        #expect(kv2.writeCount(for: lastSeenKey) == appWritesInitial)
+
+        // Rewind to T0 + 50s (< in-memory 120s - 60s, >= disk 100s - 60s): seals once, then stops writing.
+        clock2.withLock { $0 = t0.addingTimeInterval(50) }
+        #expect((try await service2.customerInfo()).trial == .expired(endedAt: t0.addingTimeInterval(14 * 86_400)))
+        #expect(kv2.writeCount(for: lastSeenKey) == appWritesInitial + 1)
+        #expect(kv2.value(.storeKitTrialLastSeenDate) == t0.addingTimeInterval(120))
+
+        for second in 21...22 {
+            mono2.withLock { $0 = monoBase2.advanced(by: .seconds(second)) }
+            #expect(
+                (try await service2.customerInfo()).trial
+                    == .expired(endedAt: t0.addingTimeInterval(14 * 86_400))
+            )
+        }
+        #expect(kv2.writeCount(for: lastSeenKey) == appWritesInitial + 1)
+    }
 }
 
 @Swidux
