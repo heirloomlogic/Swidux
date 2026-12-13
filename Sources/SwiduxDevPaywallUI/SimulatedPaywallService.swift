@@ -474,7 +474,7 @@ public actor SimulatedPaywallService: PaywallService {
             guard !Task.isCancelled, let self else { return }
             await self.refreshAfterTrialExpiry(
                 taskID: taskID,
-                forceExpire: clockRollbackDetected
+                forceExpire: clockRollbackDetected || remainingBudget <= 0
             )
         }
     }

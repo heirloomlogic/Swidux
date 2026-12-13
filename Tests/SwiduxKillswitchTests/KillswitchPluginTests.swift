@@ -1057,15 +1057,20 @@ struct KillswitchPluginTests {
         let raceDisk = Mutex<KillswitchConfig?>(nil)
         let savedOrder = Mutex<[String]>([])
         let callIndex = Mutex(0)
-        let triggerForceFetch = Mutex<(@Sendable () -> Void)?>(nil)
-        let sem = DispatchSemaphore(value: 0)
+        let enteredSave = AsyncStream<Void>.makeStream()
+        let secondFetchStarted = AsyncStream<Void>.makeStream()
+        let allowSaveToFinish = DispatchSemaphore(value: 0)
         let raceService = KillswitchService(
             fetch: {
                 let call = callIndex.withLock { c -> Int in
                     c += 1
                     return c
                 }
-                return call == 1 ? allowedConfig : blockedConfig
+                if call == 2 {
+                    secondFetchStarted.continuation.yield()
+                    return blockedConfig
+                }
+                return allowedConfig
             },
             loadCached: { raceDisk.withLock { $0 } },
             saveCached: { config in
@@ -1076,8 +1081,8 @@ struct KillswitchPluginTests {
                 }
                 raceDisk.withLock { $0 = config }
                 if isFirstSave {
-                    triggerForceFetch.withLock { $0 }?()
-                    _ = sem.wait(timeout: .now() + .seconds(2))
+                    enteredSave.continuation.yield()
+                    allowSaveToFinish.wait()
                 }
             },
             cacheLifetime: .seconds(3600)
@@ -1095,15 +1100,15 @@ struct KillswitchPluginTests {
             reducer: { _, _ in nil },
             plugins: [racePlugin]
         )
-        triggerForceFetch.withLock {
-            $0 = {
-                Task { @MainActor in
-                    raceStore.send(.killswitch(.forceFetch))
-                    sem.signal()
-                }
-            }
+        defer {
+            allowSaveToFinish.signal()
+            raceStore.cancelEffects()
         }
         raceStore.send(.killswitch(.fetch))
+        for await _ in enteredSave.stream { break }
+        raceStore.send(.killswitch(.forceFetch))
+        for await _ in secondFetchStarted.stream { break }
+        allowSaveToFinish.signal()
         try await raceStore.waitForEffects()
         #expect(savedOrder.withLock { $0 } == ["1.0.0", "9.9.9"])
         #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")

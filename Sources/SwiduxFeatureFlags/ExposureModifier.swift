@@ -197,7 +197,7 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
             storeID: ObjectIdentifier(store),
             flagKey: flagKey,
             slice: ExposureSliceKey(
-                scopedDefinition: observer.config.flags[flagKey],
+                scopedDefinition: observer.config.version == 1 ? observer.config.flags[flagKey] : nil,
                 scopedOverride: observer.localOverrides[flagKey],
                 effectiveBucketingID: effectiveID,
                 exposureEpoch: observer.exposureEpoch

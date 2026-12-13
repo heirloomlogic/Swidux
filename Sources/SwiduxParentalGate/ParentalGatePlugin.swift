@@ -53,9 +53,14 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     private let onAccepted: (@MainActor (String) -> RootAction?)?
     private let cooldownClock = CooldownClock()
     private let expiryID = UUID()
-    private var activeCooldownMeta: (until: Date, startedAtUptime: TimeInterval, duration: TimeInterval)?
+    private var activeCooldownMeta: (until: Date, startedAtUptime: TimeInterval?, duration: TimeInterval)?
 
     private static var maxRemainingSeconds: TimeInterval { 31_536_000 }
+
+    private func validUptime() -> TimeInterval? {
+        let value = uptime()
+        return (value.isFinite && value > 0) ? value : nil
+    }
 
     /// Creates a parental-gate plugin wired into the host app.
     ///
@@ -174,16 +179,78 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             state.needsHydrationRetry = false
             return .cleared
         case .found(let lockout):
-            let hydrated = ParentalGateState.reconciledCooldownInfo(
-                for: lockout,
-                now: now(),
-                systemUptime: uptime()
-            )
-            let cooldownExpiredBetweenLaunches = lockout.cooldownUntil != nil && hydrated == nil
+            let nowDate = now()
+            let currentUptime = validUptime()
+            let maxAllowed = min(cooldown.timeInterval, Self.maxRemainingSeconds)
+            let rawHydrated: ParentalGateState.ReconciledCooldown? =
+                if cooldown > .zero {
+                    ParentalGateState.reconciledCooldownInfo(
+                        for: lockout,
+                        now: nowDate,
+                        systemUptime: currentUptime ?? .nan
+                    )
+                } else {
+                    nil
+                }
+            let clampedStored: (info: ParentalGateState.ReconciledCooldown, remaining: TimeInterval)? =
+                rawHydrated.flatMap { info in
+                    let rawRemaining: TimeInterval
+                    if let storedStart = info.startedAtUptime,
+                        storedStart.isFinite,
+                        storedStart > 0,
+                        let currentUptime,
+                        currentUptime >= storedStart
+                    {
+                        rawRemaining = min(info.duration - (currentUptime - storedStart), info.duration)
+                    } else {
+                        rawRemaining = info.until.timeIntervalSince(nowDate)
+                    }
+                    guard rawRemaining.isFinite, rawRemaining > 0 else { return nil }
+                    if rawRemaining > maxAllowed {
+                        return (
+                            ParentalGateState.ReconciledCooldown(
+                                until: nowDate.addingTimeInterval(maxAllowed),
+                                startedAtUptime: currentUptime,
+                                duration: maxAllowed
+                            ),
+                            maxAllowed
+                        )
+                    }
+                    return (info, rawRemaining)
+                }
+            let cooldownExpiredBetweenLaunches = lockout.cooldownUntil != nil && clampedStored == nil
             var mergedNewCooldown = false
-            switch (state.cooldownUntil, hydrated) {
-            case (let current?, let stored?):
-                if stored.until > current {
+            switch (state.cooldownUntil, clampedStored) {
+            case (let current?, let (stored, storedRemaining)?):
+                let pinnedRemaining = cooldownClock.deadline(for: current).map {
+                    max(0, ContinuousClock.now.duration(to: $0).timeInterval)
+                }
+                let monotonicRemaining: TimeInterval? =
+                    if let liveStart = state.cooldownStartedAtUptime,
+                        let liveDuration = state.cooldownDuration,
+                        liveStart.isFinite,
+                        liveStart > 0,
+                        liveDuration.isFinite,
+                        liveDuration > 0,
+                        let currentUptime,
+                        currentUptime >= liveStart
+                    {
+                        max(0, min(liveDuration - (currentUptime - liveStart), liveDuration))
+                    } else {
+                        nil
+                    }
+                let currentRemaining: TimeInterval =
+                    switch (pinnedRemaining, monotonicRemaining) {
+                    case (let pinned?, let monotonic?):
+                        min(pinned, monotonic)
+                    case (let pinned?, nil):
+                        pinned
+                    case (nil, let monotonic?):
+                        monotonic
+                    case (nil, nil):
+                        max(0, current.timeIntervalSince(nowDate))
+                    }
+                if storedRemaining > currentRemaining {
                     state.cooldownUntil = stored.until
                     state.cooldownStartedAtUptime = stored.startedAtUptime
                     state.cooldownDuration = stored.duration
@@ -191,7 +258,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                     cooldownClock.clear()
                     mergedNewCooldown = true
                 }
-            case (nil, let stored?):
+            case (nil, let (stored, _)?):
                 state.cooldownUntil = stored.until
                 state.cooldownStartedAtUptime = stored.startedAtUptime
                 state.cooldownDuration = stored.duration
@@ -365,7 +432,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 if cooldown > .zero {
                     state.retainedChallenge = nil
                     let durationSeconds = cooldown.timeInterval
-                    let startedAt = uptime()
+                    let startedAt = validUptime()
                     let until = now().addingTimeInterval(durationSeconds)
                     state.cooldownUntil = until
                     state.cooldownStartedAtUptime = startedAt
@@ -449,12 +516,11 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         if let storedStart = state.cooldownStartedAtUptime,
             let storedDuration = state.cooldownDuration,
             storedStart.isFinite,
-            storedStart >= 0,
+            storedStart > 0,
             storedDuration.isFinite,
             storedDuration > 0
         {
-            let currentUptime = uptime()
-            if currentUptime.isFinite && currentUptime >= storedStart {
+            if let currentUptime = validUptime(), currentUptime >= storedStart {
                 let monotonicRemaining = storedDuration - (currentUptime - storedStart)
                 guard monotonicRemaining > 0 else {
                     clearCooldownState(&state)
@@ -499,7 +565,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             rawRemaining.isFinite
             ? min(max(0, rawRemaining), maxAllowed)
             : maxAllowed
-        let startedAt = uptime()
+        let startedAt = validUptime()
         state.cooldownStartedAtUptime = startedAt
         state.cooldownDuration = boundedRemaining
         activeCooldownMeta = (until, startedAt, boundedRemaining)

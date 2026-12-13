@@ -1010,6 +1010,119 @@ struct PaywallOrderingTests {
         _ = try await resilient.customerInfo()
         #expect(lockable.backing.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(100))
     }
+
+    @Test("CachedEntitlement prevents sub-tolerance rollback resurrection and persists boundary crossings unthrottled")
+    func subToleranceRollbackAndBoundaryPersistenceInOfflineCache() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(t0)
+
+        // 1. Stale subscription cache cannot resurrect on `< skewTolerance` rollback, and crossing
+        // `maxCacheAge` persists `lastSeenAt` unthrottled.
+        let kv = InMemoryKeyValueStore()
+        kv.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                cachedAt: t0,
+                lastSeenAt: t0.addingTimeInterval(590)
+            ),
+            for: .lastKnownEntitlement
+        )
+        let resilient = ResilientPaywallService(
+            base: AlwaysFailingOrderingPaywallService(),
+            store: kv,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(600),
+            now: { clock.withLock { $0 } }
+        )
+
+        // Cross `maxCacheAge` by only 15s (delta from lastSeenAt is 25s < 30s writeThrottle).
+        clock.withLock { $0 = t0.addingTimeInterval(605) }
+        await #expect(throws: AlwaysFailingOrderingPaywallService.ReadError.self) {
+            _ = try await resilient.customerInfo()
+        }
+        #expect(kv.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(605))
+
+        // Roll back 20s (< 60s skewTolerance) and relaunch: cache must stay unusable (`isPro == false`).
+        clock.withLock { $0 = t0.addingTimeInterval(585) }
+        let hydratedAfterRollback = PaywallState.hydrated(
+            from: kv,
+            maxCacheAge: .seconds(600),
+            now: { clock.withLock { $0 } }
+        )
+        #expect(hydratedAfterRollback.isPro == false)
+
+        // 2. Native intro trial crossing `expiresAt` within writeThrottle persists and stays expired on rollback.
+        let trialExpiresAt = t0.addingTimeInterval(300)
+        let trialKV = InMemoryKeyValueStore()
+        trialKV.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                trial: .active(startedAt: t0, expiresAt: trialExpiresAt),
+                cachedAt: t0,
+                lastSeenAt: t0.addingTimeInterval(290)
+            ),
+            for: .lastKnownEntitlement
+        )
+        let trialClock = Mutex(t0.addingTimeInterval(280))
+        let trialResilient = ResilientPaywallService(
+            base: AlwaysFailingOrderingPaywallService(),
+            store: trialKV,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(600),
+            now: { trialClock.withLock { $0 } }
+        )
+        // Legitimate minor pre-expiry NTP jitter keeps trial active.
+        let activeJitter = try await trialResilient.customerInfo()
+        #expect(activeJitter.isPro == true)
+        #expect(activeJitter.trial == .active(startedAt: t0, expiresAt: trialExpiresAt))
+
+        // Crossing `expiresAt` by 5s (< 30s writeThrottle) persists `lastSeenAt` immediately.
+        trialClock.withLock { $0 = trialExpiresAt.addingTimeInterval(5) }
+        let expired = try await trialResilient.customerInfo()
+        #expect(expired.isPro == false)
+        #expect(expired.trial == .expired(endedAt: trialExpiresAt))
+        #expect(trialKV.value(.lastKnownEntitlement)?.lastSeenAt == trialExpiresAt.addingTimeInterval(5))
+
+        // Rolling back 20s stays expired across relaunch.
+        trialClock.withLock { $0 = trialExpiresAt.addingTimeInterval(-15) }
+        let hydratedTrial = PaywallState.hydrated(
+            from: trialKV,
+            maxCacheAge: .seconds(600),
+            now: { trialClock.withLock { $0 } }
+        )
+        #expect(hydratedTrial.isPro == false)
+        #expect(hydratedTrial.trial == .expired(endedAt: trialExpiresAt))
+
+        // 3. Throttled forward read updates in-memory `highestObservedTime` for rollback checks.
+        let forwardKV = InMemoryKeyValueStore()
+        forwardKV.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                cachedAt: t0,
+                lastSeenAt: t0.addingTimeInterval(30)
+            ),
+            for: .lastKnownEntitlement
+        )
+        let forwardClock = Mutex(t0.addingTimeInterval(55))
+        let forwardResilient = ResilientPaywallService(
+            base: AlwaysFailingOrderingPaywallService(),
+            store: forwardKV,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(60),
+            now: { forwardClock.withLock { $0 } }
+        )
+        // At t0 + 55 (delta 25s < 30s writeThrottle), read succeeds and records t0 + 55 in memory.
+        #expect((try await forwardResilient.customerInfo()).isPro == true)
+        #expect(forwardKV.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(30))
+        // Roll back to t0 - 10: `-65s < -60s` relative to t0 + 55 (only `-40s` vs disk t0 + 30).
+        forwardClock.withLock { $0 = t0.addingTimeInterval(-10) }
+        await #expect(throws: AlwaysFailingOrderingPaywallService.ReadError.self) {
+            _ = try await forwardResilient.customerInfo()
+        }
+    }
 }
 
 private struct AlwaysFailingOrderingPaywallService: PaywallService {

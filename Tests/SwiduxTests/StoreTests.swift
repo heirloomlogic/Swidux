@@ -1192,6 +1192,200 @@ struct StoreUndoManagerTests {
             #expect(store.items.first { $0.id == a.id }?.name == "v0")
             _ = holder
         }
+
+        // 8. Re-entrant send(undoable) followed by undoManager.undo() during dispatch keeps canRedo aligned.
+        do {
+            let holder = StoreHolder()
+            let manager = UndoManager()
+            var triggered = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "trigger", !triggered {
+                            triggered = true
+                            holder.store?.send(.rename(id, "v2"))
+                            manager.undo()
+                            return nil
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action { return name != "trigger" }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+
+            event(manager) { store.send(.rename(a.id, "trigger")) }
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(!store.canRedo && !manager.canRedo)
+            #expect(store.canUndo && manager.canUndo)
+
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(store.canRedo && manager.canRedo)
+            #expect(!store.canUndo && !manager.canUndo)
+            _ = holder
+        }
+
+        // 9. Re-entrant clearUndoHistory() with undoA.undo() leaves no zombie inverse.
+        do {
+            let holder = StoreHolder()
+            var mode = ""
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "clear-then-undo" {
+                            holder.store?.clearUndoHistory()
+                            undoA.undo()
+                            return nil
+                        }
+                        if name == "undo-then-clear" {
+                            undoA.undo()
+                            holder.store?.clearUndoHistory()
+                            return nil
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    _ = mode
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action {
+                        return name != "clear-then-undo" && name != "undo-then-clear"
+                    }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = undoA
+
+            mode = "a"
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+            store.send(.rename(a.id, "clear-then-undo"))
+            #expect(!store.canUndo && !store.canRedo && !undoA.canUndo && !undoA.canRedo)
+
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v2"))
+            undoA.endUndoGrouping()
+            store.send(.rename(a.id, "undo-then-clear"))
+            #expect(!store.canUndo && !store.canRedo && !undoA.canUndo && !undoA.canRedo)
+            _ = holder
+        }
+
+        // 10. Direct store.undo()/redo() while another UndoManager isUndoing/isRedoing clears previous owner.
+        do {
+            let store = Self.makeStore(a)
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+            #expect(undoA.canUndo)
+
+            store.undoManager = undoB
+            let sentinel = NSObject()
+            undoB.beginUndoGrouping()
+            undoB.registerUndo(withTarget: sentinel) { _ in
+                store.undo()
+            }
+            undoB.endUndoGrouping()
+            undoB.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(!undoA.canUndo, "undo() while undoB.isUndoing must clear target from previousOwner undoA")
+            #expect(undoB.canRedo)
+
+            store.undoManager = undoA
+            let sentinelA = NSObject()
+            undoA.beginUndoGrouping()
+            undoA.registerUndo(withTarget: sentinelA) { _ in
+                undoA.registerUndo(withTarget: sentinelA) { _ in
+                    store.redo()
+                }
+            }
+            undoA.endUndoGrouping()
+            undoA.undo()
+            undoA.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(!undoB.canRedo, "redo() while undoA.isRedoing must clear target from previousOwner undoB")
+            #expect(undoA.canUndo)
+        }
+
+        // 11. Queued .platform undo()/redo() falling back to UndoPlugin preserves FIFO order during drain.
+        do {
+            let holder = StoreHolder()
+            var triggered = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "trigger", !triggered {
+                            triggered = true
+                            holder.store?.undo()
+                            holder.store?.undo()
+                            holder.store?.send(.rename(id, "v3"))
+                            return nil
+                        }
+                        if name == "trigger-redo" {
+                            holder.store?.redo()
+                            holder.store?.redo()
+                            holder.store?.send(.rename(id, "v4"))
+                            return nil
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action {
+                        return name != "trigger" && name != "trigger-redo"
+                    }
+                    return false
+                })
+            )
+            holder.store = store
+
+            store.send(.rename(a.id, "v1"))
+            let triggerManager = UndoManager()
+            store.undoManager = triggerManager
+            event(triggerManager) { store.send(.rename(a.id, "v2")) }
+
+            event(triggerManager) { store.send(.rename(a.id, "trigger")) }
+            #expect(store.items.first { $0.id == a.id }?.name == "v3")
+
+            let manager = UndoManager()
+            store.undoManager = nil
+            store.send(.rename(a.id, "v3a"))
+            store.undoManager = manager
+            event(manager) { store.send(.rename(a.id, "v3b")) }
+            manager.undo()
+            store.undoManager = nil
+            store.undo()
+            store.undoManager = manager
+            event(manager) { store.send(.rename(a.id, "trigger-redo")) }
+            #expect(store.items.first { $0.id == a.id }?.name == "v4")
+            _ = holder
+        }
     }
 }
 

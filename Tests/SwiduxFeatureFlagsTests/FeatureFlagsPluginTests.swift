@@ -1707,6 +1707,35 @@ struct FeatureFlagsPluginTests {
         try await genStore.waitForEffects()
         #expect(genStore.featureFlags.config == freshConfig)
         #expect(genStore.featureFlags.resolvedDeviceID == "")
+
+        // ExposureModifier.trigger differs between unsupported config versions and v1 with identical definitions.
+        let promoDef: [String: FlagDefinition] = ["promo": .boolean(rollout: 100)]
+        let unsupportedStore = Store<ExposureModifierRoot, ExposureModifierAction>(
+            initialState: ExposureModifierRoot(
+                featureFlags: FeatureFlagsState(config: FeatureFlagsConfig(version: 2, flags: promoDef))
+            ),
+            reducer: { _, _ in nil }
+        )
+        let supportedStore = Store<ExposureModifierRoot, ExposureModifierAction>(
+            initialState: ExposureModifierRoot(
+                featureFlags: FeatureFlagsState(config: FeatureFlagsConfig(version: 1, flags: promoDef))
+            ),
+            reducer: { _, _ in nil }
+        )
+        #expect(
+            ExposureModifier.trigger(
+                for: unsupportedStore,
+                sliceKeyPath: \.featureFlags,
+                flagKey: "promo",
+                bucketingID: nil
+            ).slice
+                != ExposureModifier.trigger(
+                    for: supportedStore,
+                    sliceKeyPath: \.featureFlags,
+                    flagKey: "promo",
+                    bucketingID: nil
+                ).slice
+        )
     }
 }
 

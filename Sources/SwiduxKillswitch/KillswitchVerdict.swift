@@ -22,9 +22,10 @@ public enum KillswitchVerdict: Sendable, Equatable, Hashable {
     ///
     /// The current version is parsed leniently
     /// (``SemanticVersion/init(tolerant:)``) because
-    /// `CFBundleShortVersionString` may carry one to three components —
-    /// marketing versions like `"2.0"` must still evaluate. Config-side
-    /// versions are parsed strictly and must be full `major.minor.patch`.
+    /// `CFBundleShortVersionString` may carry one to four components (with a
+    /// fourth build component truncated) — marketing versions like `"2.0"` must
+    /// still evaluate. Config-side versions are parsed strictly and must be full
+    /// `major.minor.patch`.
     ///
     /// Fail-open policy: if the current version string cannot be parsed even
     /// leniently, or if the config contains no matching rules, the verdict is

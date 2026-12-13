@@ -81,7 +81,7 @@ Once an `UndoManager` is attached, calling ``Store/undo()`` or ``Store/redo()`` 
 
 That history is the manager's, not the store's alone. A window's manager is shared — text fields register their typing on it, and so can a SwiftData `ModelContext` — so when another client's step is the most recent one, the in-app button undoes *that*, exactly as Edit ▸ Undo would, and the store is left as it is until the next press. `store.canUndo` describes only the store's own steps; to enable a button that matches the Edit menu, read the manager's `canUndo`. For a store-only history, give the store an `UndoManager` of its own rather than the window's — at the cost of the Edit menu and shake-to-undo, which use the window's.
 
-A store may be shorter-lived than the window's manager — a per-sheet or per-document store, or one rebuilt on account switch. When it is deallocated it takes its steps off the manager, and any step left behind (the manager was swapped out first) does nothing when invoked.
+A store may be shorter-lived than the window's manager — a per-sheet or per-document store, or one rebuilt on account switch. Each step tracks the `UndoManager` it was registered with, so `clearUndoHistory()` and `deinit` take the store's steps off every originating manager even if `store.undoManager` was later swapped or set to `nil`; any step invoked before an off-main `deinit` cleanup finishes does nothing.
 
 ## Coalescing
 

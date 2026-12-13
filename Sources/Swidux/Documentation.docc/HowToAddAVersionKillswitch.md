@@ -340,7 +340,7 @@ Use `KillswitchService.mock(result:cached:cacheLifetime:fetchTimeout:)` to drive
 }
 ```
 
-The mock factory's `result` closure can also throw. With no cached config, the plugin dispatches only `.fetchFailed`. With a cached config, it dispatches `.verdictReceived(...)` from cache **and** `.fetchFailed`, so test the fallback path with both `result:` and `cached:` set:
+The mock factory's `result` closure can also throw. With no cached config, the effect dispatches only `.fetchFailed`. On cold launch (`verdict == .unknown`), `reduce` previews any cached config synchronously and the failing effect dispatches only `.fetchFailed`. From a warm state (`verdict != .unknown`), a failing fetch with a cached config dispatches `.verdictReceived(..., fromNetwork: false)` **and** `.fetchFailed`, so test that fallback path with both `result:` and `cached:` set:
 
 ```swift
 service: .mock(

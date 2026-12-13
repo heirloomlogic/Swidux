@@ -286,6 +286,7 @@ struct EffectCombinatorTests {
 
         store.send(.noOp)
         for await _ in started.stream { break }
+        try await poll(until: { log.value.contains("part1") })
         store.send(.delete(UUID()))
         try await poll(until: { log.value.contains("composite-cancelled") })
         #expect(log.value == ["part1", "composite-cancelled"])

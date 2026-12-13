@@ -13,7 +13,7 @@ public struct StoreKitProduct: Sendable, Equatable, Hashable, Identifiable {
     public enum Kind: Sendable, Equatable, Hashable {
         /// A non-consumable product granting `hasPermanentLicense`.
         case lifetime
-        /// An auto-renewable or non-renewing subscription granting `isPro`.
+        /// An auto-renewable subscription granting `isPro`.
         case subscription
     }
 

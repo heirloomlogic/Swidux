@@ -27,12 +27,13 @@ public struct KillswitchService: Sendable {
     public let cacheLifetime: Duration
     /// The longest the plugin waits on ``fetch``.
     ///
-    /// The plugin runs one network fetch at a time, so a fetch that never
-    /// returns would hold every later `.fetch` and `.forceFetch` for the rest
-    /// of the session, the incident-response refresh included. Past this
-    /// bound the plugin abandons it, even if it ignores cancellation, and
-    /// treats it as failed (`URLError.timedOut`), falling back to the cache.
-    /// A non-positive duration means no bound.
+    /// `.fetch` skips while another network fetch is already in flight
+    /// (whereas `.forceFetch` supersedes any earlier fetch), so an
+    /// uncooperative fetch that never returns would stall later `.fetch` calls
+    /// until this bound expires. Past this bound the plugin abandons the fetch,
+    /// even if it ignores cancellation, and treats it as failed
+    /// (`URLError.timedOut`), falling back to the cache. A non-positive
+    /// duration means no bound.
     public let fetchTimeout: Duration
     /// Where ``fetch`` goes, for the plugin's failure log. Set by ``live(endpoint:fetchTimeout:cacheLifetime:session:)``;
     /// `nil` for a service built from closures, whose destination the plugin can't know.
