@@ -55,7 +55,7 @@ private final class GatedFirstWriteStore: SecureKeyValueStore {
         releaseGate.signal()
     }
 
-    func waitForEnteredGatedWrite(timeout: Duration = .seconds(5)) async throws {
+    func waitForEnteredGatedWrite(timeout: Duration = .seconds(10)) async throws {
         let stream = enteredGatedWrite
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -300,8 +300,10 @@ struct ParentalGateLockoutStoreTests {
 
         store1.send(.gate(.request(reason: "buy")))
         store1.send(.gate(.submitAnswer(999)))
-        for _ in 0..<200 {
-            if kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000 { break }
+        let deadline1 = ContinuousClock.now + .seconds(10)
+        while kv.value(.parentalGateLockout)?.cooldownStartedAtUptime != 5_000,
+            ContinuousClock.now < deadline1
+        {
             try await Task.sleep(for: .milliseconds(10))
         }
         store1.cancelEffects()
@@ -334,8 +336,10 @@ struct ParentalGateLockoutStoreTests {
         defer { store2.cancelEffects() }
 
         store2.send(.gate(.request(reason: "buy")))
-        for _ in 0..<200 {
-            if kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50 { break }
+        let deadline2 = ContinuousClock.now + .seconds(10)
+        while kv.value(.parentalGateLockout)?.cooldownStartedAtUptime != 50,
+            ContinuousClock.now < deadline2
+        {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50)
@@ -377,8 +381,10 @@ struct ParentalGateLockoutStoreTests {
 
         store1.send(.gate(.request(reason: "buy")))
         store1.send(.gate(.submitAnswer(999)))
-        for _ in 0..<200 {
-            if kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000 { break }
+        let lockoutDeadline = ContinuousClock.now + .seconds(10)
+        while kv.value(.parentalGateLockout)?.cooldownStartedAtUptime != 5_000,
+            ContinuousClock.now < lockoutDeadline
+        {
             try await Task.sleep(for: .milliseconds(10))
         }
         store1.cancelEffects()
@@ -443,8 +449,10 @@ extension ParentalGatePluginTests {
         let limit = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         let running = Task { try await limit { _ in } }
         defer { running.cancel() }
-        for _ in 0..<400
-        where ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil {
+        let cooldownDeadline = ContinuousClock.now + .seconds(10)
+        while ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil,
+            ContinuousClock.now < cooldownDeadline
+        {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil != nil)

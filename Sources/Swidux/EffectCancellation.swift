@@ -77,6 +77,9 @@ final class ScopeCancellation: Sendable {
     /// Whether the store has cancelled this scope.
     var isCancelled: Bool { state.withLock(\.isCancelled) }
 
+    /// Whether the scope's operation has returned or thrown. Test hook.
+    var isFinished: Bool { state.withLock(\.isFinished) }
+
     /// Binds the work to cancel. Cancels it at once if cancellation was signalled.
     func attach(_ task: Task<some Sendable, some Error>) {
         let cancelled = state.withLock { state in

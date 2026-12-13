@@ -275,17 +275,8 @@ struct KeyValueStoreIntegrationTests {
             reducer: reducer
         )
 
-        try await confirmation(expectedCount: 1) { confirm in
-            store.send(.effectAction("dark"))
-
-            for _ in 0..<50 {
-                if prefs.value(.greeting) == "dark" {
-                    confirm()
-                    break
-                }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-        }
+        store.send(.effectAction("dark"))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         // Hydrate a fresh "session" from the same backing store.
         #expect(prefs.value(.greeting) == "dark")

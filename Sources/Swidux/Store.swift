@@ -165,6 +165,15 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// Whether any effects are still in flight. Test hook.
     var hasInFlightEffects: Bool { !effectTasks.isEmpty }
 
+    /// Whether every registered active scope across in-flight effects has
+    /// finished its operation (even if its main-actor unregister hop has not
+    /// yet run). Test hook.
+    var allActiveScopesFinished: Bool {
+        effectTasks.values.allSatisfy { handle in
+            handle.scopes.values.allSatisfy(\.cancellation.isFinished)
+        }
+    }
+
     private var isIdle: Bool {
         effectTasks.isEmpty && cancellingTasks.isEmpty && !isDispatching && !isDraining
     }

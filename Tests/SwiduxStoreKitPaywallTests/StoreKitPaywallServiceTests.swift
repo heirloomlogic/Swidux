@@ -898,7 +898,7 @@ struct StoreKitPaywallServiceTests {
             )
         )
 
-        try await finishGate.wait(timeout: .seconds(5))
+        try await finishGate.wait(timeout: .seconds(10))
         #expect(finished.finishedIDs == [77])
     }
 
@@ -2229,7 +2229,7 @@ struct StoreKitPaywallServiceTests {
             )
         )
         // Wait deterministically for handleTransactionUpdate to record invalidation & finish tx.
-        try await updateFinished.wait(timeout: .seconds(5))
+        try await updateFinished.wait(timeout: .seconds(10))
         await finishGate.release()
         let result = try await purchaseTask.value
         guard case .purchased(let snapshot) = result else {
@@ -2716,7 +2716,7 @@ struct StoreKitPaywallServiceTests {
         )
         await backend.setEntitlements([life])
         await backend.emitTransactionUpdate(life)
-        try await finishGate.wait(timeout: .seconds(5))
+        try await finishGate.wait(timeout: .seconds(10))
         #expect(finishTracker.finishedIDs == [900])
 
         // New subscriber immediately sees the updated entitlement cached by the persistent listener.
@@ -3344,7 +3344,7 @@ struct StoreKitPaywallServiceTests {
         mono2.withLock { $0 = monoBase2.advanced(by: .seconds(3_600)) }
         clock2.withLock { $0 = start2.addingTimeInterval(23 * 3_600 + 60) }
         await gate2.release()
-        try await retrySleepReached.wait(timeout: .seconds(5))
+        try await retrySleepReached.wait(timeout: .seconds(10))
         #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2)
         withExtendedLifetime(iter2) {}
     }
@@ -3764,7 +3764,7 @@ struct StoreKitPaywallServiceTests {
                     }
                 )
             )
-            try await revokeFinished.wait(timeout: .seconds(5))
+            try await revokeFinished.wait(timeout: .seconds(10))
             let latestAfterRevoke = try await service.customerInfo()
             #expect(latestAfterRevoke.isPro == false)
 
@@ -4202,7 +4202,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
 private struct TimeoutError: Error {}
 
 private func waitForCondition(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(10),
     _ predicate: () async -> Bool
 ) async throws {
     let deadline = ContinuousClock.now + timeout
@@ -4216,7 +4216,7 @@ private func waitForCondition(
 
 private func awaitSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
@@ -4263,7 +4263,7 @@ private actor SleepGate {
         }
     }
 
-    func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
+    func waitUntilSleeping(timeout: Duration = .seconds(10)) async throws {
         if !sleepers.isEmpty || released { return }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in

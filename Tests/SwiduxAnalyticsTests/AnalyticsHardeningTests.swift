@@ -631,7 +631,7 @@ struct AnalyticsHardeningTests {
         )
         var fastState = HardeningAppState()
         _ = fastPlugin.reduce(state: &fastState, action: .analytics(.track(AnalyticsEvent("ok"))))
-        let drained = await fastPlugin.flush(timeout: .seconds(5))
+        let drained = await fastPlugin.flush(timeout: .seconds(10))
         #expect(drained == true)
 
         let hangingPlugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(

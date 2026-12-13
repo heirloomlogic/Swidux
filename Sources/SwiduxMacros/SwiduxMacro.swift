@@ -42,7 +42,6 @@ extension SwiduxMacro: PeerMacro {
             in: context
         )
 
-        let hasNestedSlices = properties.contains { $0.kind == .nested }
         var seenPropNames: Set<String> = []
         for property in properties {
             let propIdentifier = unquotedIdentifier(property.name)
@@ -57,21 +56,30 @@ extension SwiduxMacro: PeerMacro {
                         node: property.binding,
                         message: SwiduxDiagnostic.observationStorageCollision(name: propIdentifier)
                     ))
-            } else if hasNestedSlices && propIdentifier == "Swift" {
-                context.diagnose(
-                    Diagnostic(
-                        node: property.binding,
-                        message: SwiduxDiagnostic.swiftModuleShadowedByProperty
-                    ))
             }
         }
 
+        let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
+        let isUsableFromInline = requiresUsableFromInline(
+            of: structDecl,
+            in: context.lexicalContext,
+            resolvedAccessLevel: accessLevel
+        )
+
         for property in properties {
             let propIdentifier = unquotedIdentifier(property.name)
-            // Backticked leaves are emitted as computed properties backed by `_swiduxBacking<N>`,
-            // not `@ObservationTracked` stored properties, so `_<name>` does not collide with them.
+            let usesComputedBacking =
+                isBacktickedIdentifier(property.name)
+                || propertyRequiresUsableFromInline(
+                    property,
+                    structAccess: accessLevel,
+                    structIsUsableFromInline: isUsableFromInline
+                )
+            // Leaves using `_swiduxBacking<N>` (backticked or `@usableFromInline`) are emitted as
+            // computed properties rather than `@ObservationTracked` stored properties, so `_<name>`
+            // does not collide with them.
             if property.kind == .leaf,
-                !isBacktickedIdentifier(property.name),
+                !usesComputedBacking,
                 seenPropNames.contains("_\(propIdentifier)")
             {
                 context.diagnose(
@@ -81,8 +89,6 @@ extension SwiduxMacro: PeerMacro {
                     ))
             }
         }
-
-        let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
         let extAccess =
             context.lexicalContext.first?.as(ExtensionDeclSyntax.self).flatMap { AccessLevel($0.modifiers) }
         let containerCount = context.lexicalContext.count { $0.isProtocol((any DeclGroupSyntax).self) }
@@ -108,6 +114,7 @@ extension SwiduxMacro: PeerMacro {
                 properties: properties,
                 accessLevel: accessLevel,
                 useExplicitClassAccess: useExplicitClassAccess,
+                isUsableFromInline: isUsableFromInline,
                 availability: availability
             )
         ]
@@ -135,6 +142,11 @@ extension SwiduxMacro: ExtensionMacro {
 
         let properties = classifyProperties(of: structDecl, nestedTypeNames: [])
         let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
+        let isUsableFromInline = requiresUsableFromInline(
+            of: structDecl,
+            in: context.lexicalContext,
+            resolvedAccessLevel: accessLevel
+        )
         let availability = availabilityAttributes(
             of: structDecl,
             lexicalContext: context.lexicalContext,
@@ -145,6 +157,7 @@ extension SwiduxMacro: ExtensionMacro {
                 typeName: type.trimmedDescription,
                 properties: properties,
                 accessLevel: accessLevel,
+                isUsableFromInline: isUsableFromInline,
                 availability: availability,
                 conformsToSwiduxObservable: !protocols.isEmpty
             )

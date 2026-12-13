@@ -855,6 +855,59 @@ struct SwiduxMacroCompiledTests {
         #expect(topStore.ShadowedObserverPeerStateObserver == "initial")
         #expect(topStore.Observer == 0)
     }
+
+    @Test("Members and nested types named Swift do not break @Slice observation or undo")
+    func swiftNamedMembersWithSliceCompileAndRestore() {
+        let propertyUndo = UndoPlugin<SwiftPropertyShadowState, Int>(isUndoable: { _ in true })
+        let propertyStore = Store<SwiftPropertyShadowState, Int>(
+            initialState: SwiftPropertyShadowState(),
+            reducer: { state, delta in
+                state.Swift = "step-\(delta)"
+                state.child.count += delta
+                return nil
+            },
+            undo: propertyUndo
+        )
+        propertyStore.send(1)
+        #expect(propertyStore.Swift == "step-1")
+        #expect(propertyStore.child.count == 1)
+        propertyStore.undo()
+        #expect(propertyStore.Swift == "initial")
+        #expect(propertyStore.child.count == 0)
+
+        let staticStore = Store<SwiftStaticShadowState, Int>(
+            initialState: SwiftStaticShadowState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        staticStore.send(2)
+        #expect(staticStore.child.count == 2)
+        #expect(SwiftStaticShadowState.Swift == "shadow")
+
+        let nestedStore = Store<SwiftNestedTypeShadowState, Int>(
+            initialState: SwiftNestedTypeShadowState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        nestedStore.send(3)
+        #expect(nestedStore.child.count == 3)
+        #expect(SwiftNestedTypeShadowState.Swift.marker == "type-shadow")
+
+        let methodStore = Store<SwiftMethodShadowState, Int>(
+            initialState: SwiftMethodShadowState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        methodStore.send(4)
+        #expect(methodStore.child.count == 4)
+        #expect(methodStore.state.Swift() == "method-shadow")
+    }
 }
 
 @Swidux
@@ -1131,4 +1184,34 @@ private nonisolated struct ShadowedObserverPeerState: Equatable, Sendable {
     var ShadowedObserverPeerStateObserver: String = "initial"
     // swift-format-ignore: AlwaysUseLowerCamelCase
     var Observer: Int = 0
+}
+
+@Swidux
+private nonisolated struct SwiftPropertyShadowState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var Swift: String = "initial"
+    @Slice var child: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct SwiftStaticShadowState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    static let Swift = "shadow"
+    @Slice var child: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct SwiftNestedTypeShadowState: Equatable, Sendable {
+    enum Swift: Equatable, Sendable {
+        static let marker = "type-shadow"
+    }
+    @Slice var child: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct SwiftMethodShadowState: Equatable, Sendable {
+    @Slice var child: SliceChildState = .init()
+
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    func Swift() -> String { "method-shadow" }
 }

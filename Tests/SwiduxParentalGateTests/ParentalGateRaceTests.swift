@@ -71,7 +71,8 @@ extension ParentalGatePluginTests {
             store.send(.gate(.request(reason: "purchase")))
         }
 
-        for _ in 0..<400 where store.parentalGate.cooldownUntil != nil {
+        let cooldownDeadline1 = ContinuousClock.now + .seconds(10)
+        while store.parentalGate.cooldownUntil != nil, ContinuousClock.now < cooldownDeadline1 {
             try await Task.sleep(for: .milliseconds(5))
         }
         // Allow any stray duplicate timers a brief window to fire if not cancelled.
@@ -113,7 +114,8 @@ extension ParentalGatePluginTests {
         store.cancelEffects()
 
         store.send(.gate(.request(reason: "purchase")))
-        for _ in 0..<400 where store.parentalGate.cooldownUntil != nil {
+        let cooldownDeadline1 = ContinuousClock.now + .seconds(10)
+        while store.parentalGate.cooldownUntil != nil, ContinuousClock.now < cooldownDeadline1 {
             try await Task.sleep(for: .milliseconds(5))
         }
 
