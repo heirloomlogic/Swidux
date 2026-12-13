@@ -276,21 +276,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 
     /// Every mutation path uses the same FIFO. A nested mutation operates on
     /// canonical state after the outer one commits, just like a re-entrant action.
+    ///
+    /// When a queued `.platform` undo/redo step is draining (`!isDispatching && isDraining`),
+    /// external `UndoManager` callbacks invoked synchronously by `NSUndoManager` run
+    /// inline so same-group cancellations and causal ordering match direct `undo()`/`redo()`.
     private func perform(_ operation: @escaping @MainActor () -> Void) {
-        guard !isDraining else {
-            pendingWork.append(.inline(operation))
-            return
-        }
-        enqueueAndDrain(.inline(operation))
-    }
-
-    private func performOrRunInlineDuringPlatformDrain(_ operation: @escaping @MainActor () -> Void) {
         if !isDispatching && isDraining {
             isDispatching = true
             defer { isDispatching = false }
             operation()
+        } else if isDraining {
+            pendingWork.append(.inline(operation))
         } else {
-            perform(operation)
+            enqueueAndDrain(.inline(operation))
         }
     }
 
@@ -328,7 +326,10 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         let undoPlugin = self.undoPlugin
         if let recordResult = undoPlugin?.recordStep(state: before, action: action) {
             removePlatformActions(for: recordResult.evicted)
-            if let opened = recordResult.opened {
+            if let opened = recordResult.opened,
+                self.undoManager?.isUndoing != true,
+                self.undoManager?.isRedoing != true
+            {
                 registerPlatformStep(
                     target: opened,
                     actionName: undoPlugin?.actionName(for: action)
@@ -678,7 +679,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             undoManager.undo()
             return
         }
-        performOrRunInlineDuringPlatformDrain {
+        perform {
             guard let undoPlugin = self.undoPlugin else { return }
             let isPlatformUndoing = self.undoManager?.isUndoing == true
             let freshTarget: UndoPlugin<State, Action>.UndoStepTarget? = isPlatformUndoing ? .init() : nil
@@ -722,7 +723,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             undoManager.redo()
             return
         }
-        performOrRunInlineDuringPlatformDrain {
+        perform {
             guard let undoPlugin = self.undoPlugin else { return }
             let isPlatformRedoing = self.undoManager?.isRedoing == true
             let freshTarget: UndoPlugin<State, Action>.UndoStepTarget? = isPlatformRedoing ? .init() : nil
@@ -795,15 +796,8 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     ) {
         if !isDispatching {
             let inverse: InverseRegistration = originatingManager?.isUndoing == true ? .registerNow : .none
-            if isDraining {
-                isDispatching = true
-                defer { isDispatching = false }
-                applyPlatformUndoStep(target: target, from: originatingManager, inverse: inverse)
-            } else {
-                enqueueAndDrain(
-                    .inline {
-                        self.applyPlatformUndoStep(target: target, from: originatingManager, inverse: inverse)
-                    })
+            perform {
+                self.applyPlatformUndoStep(target: target, from: originatingManager, inverse: inverse)
             }
             return
         }
@@ -847,15 +841,8 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     ) {
         if !isDispatching {
             let inverse: InverseRegistration = originatingManager?.isRedoing == true ? .registerNow : .none
-            if isDraining {
-                isDispatching = true
-                defer { isDispatching = false }
-                applyPlatformRedoStep(target: target, from: originatingManager, inverse: inverse)
-            } else {
-                enqueueAndDrain(
-                    .inline {
-                        self.applyPlatformRedoStep(target: target, from: originatingManager, inverse: inverse)
-                    })
+            perform {
+                self.applyPlatformRedoStep(target: target, from: originatingManager, inverse: inverse)
             }
             return
         }

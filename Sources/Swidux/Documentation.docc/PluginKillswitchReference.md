@@ -255,7 +255,7 @@ The combination of `.forceFetch`'s cached-fallback behavior and `.fetch`'s cache
 
 A blocked verdict carries the config's `blockedTitle`, `blockedMessage`, and `updateURL` (parsed via `URL(string:)`) regardless of which check matched.
 
-Config-side versions parse strictly: `"2.0"`, `"v2.0.0"`, and `" 2.0.0"` (stray whitespace from a dashboard paste) are all rejected, as are ranges with spaces around `..<` or a lower bound that isn't below the upper. A rejected rule never matches, so it fails open. Every evaluation logs each rejected rule at error level to the `swidux` subsystem, `killswitch` category, with the offending string public — check Console after publishing an incident config, because the endpoint will happily serve a rule no client can apply.
+Config-side versions parse strictly: `"2.0"`, `"v2.0.0"`, and `" 2.0.0"` (stray whitespace from a dashboard paste) are all rejected, as are ranges with spaces around `..<` or a lower bound that isn't below the upper. A rejected rule never matches, so it fails open. Every evaluation logs up to five sanitized rejected rules at error level to the `swidux` subsystem, `killswitch` category (plus a remainder count when more than five fail parsing), with the sanitized offending string public — check Console after publishing an incident config, because the endpoint will happily serve a rule no client can apply.
 
 ## Diagnostics
 
@@ -263,7 +263,7 @@ The killswitch fails open, so a broken config channel leaves the app usable and 
 
 - **A failed network fetch** logs at error level, `killswitch` category, with a summary of the error. With `KillswitchService.live` the line also names the endpoint, without its query, fragment, or credentials. A non-2xx response names its status, so a wrong URL reads as `HTTP 404`. The plugin remembers only the last failure it logged, in memory: a failure identical to it is skipped until a fetch succeeds, so a device that stays offline logs the outage once per launch, as long as the error stays the same. A different error, or the same one after a successful fetch, is logged again. A cancelled fetch dispatches `.fetchCancelled` cleanly: it clears `isFetching` without logging, without cache fallback, and without changing `lastFetchError`.
 - **A version rule that fails strict parsing** logs at error level on every evaluation. See <doc:PluginKillswitchReference#Verdict-evaluation-rules>.
-- **In debug builds, a top-level key `KillswitchConfig` doesn't declare** logs at warning level, `killswitch` category, on each fetch through `live`. A misspelled `minimumSupportedVerison` decodes as a config with no minimum, and this line is how you find it. Release builds don't log it, because a field added for newer builds is unknown to older ones by design.
+- **In debug builds, unrecognized top-level keys `KillswitchConfig` doesn't declare** log at warning level (up to five sanitized keys plus a remainder count), `killswitch` category, on each fetch through `live`. A misspelled `minimumSupportedVerison` decodes as a config with no minimum, and this line is how you find it. Release builds don't log it, because a field added for newer builds is unknown to older ones by design.
 - **In debug builds, a 2xx response carrying `X-Config-Source: default`** logs at warning level, `remoteconfig` category. A config worker can send that header when nothing is stored under the requested key and it serves its fallback instead, which usually means the app ID in the URL is wrong. See <doc:HostingRemoteConfig>.
 
 ## Remote config JSON shape

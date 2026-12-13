@@ -1779,6 +1779,106 @@ struct StoreUndoManagerTests {
 
             manager.undo()
             #expect(store.items.first { $0.id == a.id }?.name == "v3")
+            #expect(!manager.canUndo && !manager.canRedo)
+            #expect(store.canUndo && !store.canRedo)
+
+            store.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+        }
+
+        // 22. Queued .platform drain runs same-group clearUndoHistory() inline and cancels stale closure.
+        do {
+            let holder = StoreHolder()
+            let manager = UndoManager()
+            var triggered = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "trigger", !triggered {
+                            triggered = true
+                            holder.store?.undo()
+                            return nil
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action { return name != "trigger" }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            let sentinel = NSObject()
+            event(manager) {
+                store.send(.rename(a.id, "v2"))
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    store.clearUndoHistory()
+                }
+            }
+
+            event(manager) { store.send(.rename(a.id, "trigger")) }
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!store.canUndo && !store.canRedo)
+            #expect(!manager.canUndo && !manager.canRedo)
+            _ = holder
+        }
+
+        // 23. Queued .platform drain preserves causal order for store.send inside external undo callback.
+        do {
+            let holder = StoreHolder()
+            let manager = UndoManager()
+            var triggered = false
+            var renameLog: [String] = []
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "trigger", !triggered {
+                            triggered = true
+                            holder.store?.undo()
+                            holder.store?.send(.rename(id, "final"))
+                            return nil
+                        }
+                        renameLog.append(name)
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action { return name != "trigger" }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            let sentinel = NSObject()
+            event(manager) {
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    store.send(.rename(a.id, "during-undo"))
+                }
+            }
+
+            renameLog.removeAll()
+            event(manager) { store.send(.rename(a.id, "trigger")) }
+            #expect(renameLog == ["during-undo", "final"])
+            #expect(store.items.first { $0.id == a.id }?.name == "final")
+            #expect(!manager.canRedo)
+            _ = holder
         }
     }
 }
