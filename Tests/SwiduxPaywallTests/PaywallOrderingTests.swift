@@ -727,6 +727,7 @@ struct PaywallOrderingTests {
         try await pollUntil { !plugin.isObservingCustomerInfo }
         #expect(appStore.paywall.isPro == true)
         #expect(appStore.paywall.isLoading == false)
+        await base.finishRead(snapshot: EntitlementSnapshot(isPro: false))
     }
 
     @Test("Store reset cancels in-flight observation and refresh without stranding loading")

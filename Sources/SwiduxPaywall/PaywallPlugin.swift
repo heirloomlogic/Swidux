@@ -119,7 +119,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                 // A finished stream is not an entitlement update, so dispatch
                 // stream termination for the reducer to clear stream tracking.
                 await MainActor.run {
-                    guard !Task.isCancelled, requests.isCurrentStream(streamID) else { return }
+                    guard requests.isCurrentStream(streamID) else { return }
                     send(.customerInfoStreamEnded(streamID: streamID))
                 }
             }

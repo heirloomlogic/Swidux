@@ -1200,6 +1200,92 @@ struct KillswitchPluginTests {
         )
         #expect(pluginWithCustom.reduce(state: &unsafeState, action: .killswitch(.openUpdateURL)) == nil)
     }
+
+    @Test("direct task cancellation while CacheWriter saves emits fetchCancelled and clears isFetching")
+    func directTaskCancelDuringCacheSaveEmitsFetchCancelled() async throws {
+        let (enteredSave, enteredSaveCont) = AsyncStream<Void>.makeStream()
+        let releaseSave = DispatchSemaphore(value: 0)
+        let saveCount = Mutex(0)
+        defer { releaseSave.signal() }
+        let service = KillswitchService(
+            fetch: { KillswitchConfig() },
+            loadCached: { nil },
+            saveCached: { _ in
+                saveCount.withLock { $0 += 1 }
+                enteredSaveCont.yield()
+                _ = releaseSave.wait(timeout: .now() + .seconds(5))
+            },
+            cacheLifetime: .seconds(60)
+        )
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.fetch)))
+        #expect(state.killswitch.isFetching == true)
+
+        let fetchTask = Task { try await collectActions(from: effect) }
+        for await _ in enteredSave { break }
+        fetchTask.cancel()
+        releaseSave.signal()
+
+        let actions = try await fetchTask.value
+        #expect(saveCount.withLock { $0 } == 1)
+        #expect(actions == [.fetchCancelled])
+        for action in actions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(state.killswitch.isFetching == false)
+        #expect(state.killswitch.lastFetchError == nil)
+        #expect(plugin.reduce(state: &state, action: .killswitch(.fetch)) != nil)
+    }
+
+    @Test("direct task cancellation after non-cancellation fetch error emits fetchCancelled instead of cache fallback")
+    func directTaskCancelAfterFetchFailureEmitsFetchCancelled() async throws {
+        let (ready, readyCont) = AsyncStream<Void>.makeStream()
+        let taskBox = Mutex<Task<[KillswitchAction], any Error>?>(nil)
+        let loadCalls = Mutex(0)
+        let cachedConfig = KillswitchConfig(
+            version: 1,
+            minimumSupportedVersion: "9.9.9",
+            blockedMessage: "blocked"
+        )
+        let service = KillswitchService(
+            fetch: { throw URLError(.notConnectedToInternet) },
+            loadCached: {
+                let call = loadCalls.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    return nil
+                }
+                taskBox.withLock { $0 }?.cancel()
+                return cachedConfig
+            },
+            saveCached: { _ in },
+            cacheLifetime: .seconds(60)
+        )
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.fetch)))
+        #expect(state.killswitch.isFetching == true)
+
+        let fetchTask = Task {
+            for await _ in ready { break }
+            return try await collectActions(from: effect)
+        }
+        taskBox.withLock { $0 = fetchTask }
+        readyCont.yield()
+
+        let actions = try await fetchTask.value
+        #expect(loadCalls.withLock { $0 } == 2)
+        #expect(actions == [.fetchCancelled])
+        for action in actions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(state.killswitch.isFetching == false)
+        #expect(state.killswitch.verdict == .unknown)
+        #expect(state.killswitch.lastFetchError == nil)
+    }
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.

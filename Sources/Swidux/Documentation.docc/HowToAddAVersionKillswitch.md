@@ -108,7 +108,7 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication` on iOS, tvOS, and visionOS; `NSWorkspace` on macOS; watchOS logs a notice and does not open URLs unless a custom `openURL` closure is provided).
+The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication` on iOS, tvOS, and visionOS; `NSWorkspace` on macOS; watchOS has no default platform opener — the default store-wired blocker hides the Update button and `.openUpdateURL` is a no-op unless a custom `openURL` closure is provided).
 
 ## Step 4: Trigger fetch on launch
 

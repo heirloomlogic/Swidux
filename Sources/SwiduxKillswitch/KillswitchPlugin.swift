@@ -10,9 +10,7 @@ public import Foundation
 public import Swidux
 import Synchronization
 
-#if os(watchOS)
-import os
-#elseif canImport(UIKit)
+#if !os(watchOS) && canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
 import AppKit
@@ -91,11 +89,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     }
 
     private static func defaultOpenURL(_ url: URL) async {
-        #if os(watchOS)
-        Logger(subsystem: "swidux", category: "killswitch").notice(
-            "Ignoring update URL \(url.absoluteString, privacy: .private): watchOS cannot open external web or App Store URLs without a custom openURL handler."
-        )
-        #elseif canImport(UIKit)
+        #if !os(watchOS) && canImport(UIKit)
         let selector = NSSelectorFromString("sharedApplication")
         guard UIApplication.responds(to: selector),
             let application = UIApplication.perform(selector)?
@@ -248,12 +242,19 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 cacheWriter: cacheWriter,
                 token: token,
                 send: { action in
-                    let isCancellationReport =
-                        if case .fetchCancelled = action { true } else { false }
-                    guard isCancellationReport || !Task.isCancelled,
-                        fetchGeneration.isCurrent(token)
-                    else { return }
-                    send(action)
+                    guard fetchGeneration.isCurrent(token) else { return }
+                    switch action {
+                    case .fetchCancelled:
+                        send(.fetchCancelled)
+                    case .verdictReceived(_, fromNetwork: false):
+                        guard !Task.isCancelled else { return }
+                        send(action)
+                    case .verdictReceived(_, fromNetwork: true), .fetchFailed:
+                        send(Task.isCancelled ? .fetchCancelled : action)
+                    case .fetch, .forceFetch, .openUpdateURL:
+                        guard !Task.isCancelled else { return }
+                        send(action)
+                    }
                 }
             )
         }
@@ -279,7 +280,10 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 failureLog.succeeded()
                 return true
             }
-            guard stillActive else { return }
+            guard stillActive else {
+                if Task.isCancelled { await send(.fetchCancelled) }
+                return
+            }
             guard
                 await cacheWriter.save(
                     config,
@@ -287,7 +291,10 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                     generation: fetchGeneration,
                     using: service.saveCached
                 )
-            else { return }
+            else {
+                if Task.isCancelled { await send(.fetchCancelled) }
+                return
+            }
             let verdict = KillswitchVerdict.evaluate(
                 config, against: appVersion
             )
@@ -304,7 +311,10 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 failureLog.failed(error, endpoint: service.endpoint)
                 return true
             }
-            guard stillActive else { return }
+            guard stillActive else {
+                if Task.isCancelled { await send(.fetchCancelled) }
+                return
+            }
             // A previewed cache is already the verdict, and the in-flight
             // guard means nothing has rewritten the file since.
             if fallsBackToCache, let cached = service.loadCached(), cached.version == 1 {

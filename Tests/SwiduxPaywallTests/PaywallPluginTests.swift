@@ -437,6 +437,45 @@ struct PaywallPluginTests {
         #expect(second != nil, "a stream that ended must be startable again")
     }
 
+    @Test("direct task cancel of observeCustomerInfo emits stream end and re-enables observing")
+    func directTaskCancelObserveCustomerInfoEmitsStreamEnded() async throws {
+        let (stream, continuation) = AsyncStream<EntitlementSnapshot>.makeStream()
+        defer { continuation.finish() }
+        let plugin = makePlugin(service: ControlledStreamPaywallService(stream: stream))
+        var state = TestState()
+
+        let effect = try #require(plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo)))
+        #expect(plugin.isObservingCustomerInfo)
+
+        let (firstReceived, firstReceivedCont) = AsyncStream<Void>.makeStream()
+        let observeTask = Task {
+            var actions: [PaywallAction] = []
+            try await effect { action in
+                if case .paywall(let local) = action {
+                    actions.append(local)
+                    if case .customerInfoUpdated = local {
+                        firstReceivedCont.yield()
+                    }
+                }
+            }
+            return actions
+        }
+
+        continuation.yield(EntitlementSnapshot(isPro: true))
+        for await _ in firstReceived { break }
+        observeTask.cancel()
+
+        let actions = try await observeTask.value
+        #expect(actions.count == 2)
+        guard case .customerInfoStreamEnded(let streamID) = actions.last else {
+            Issue.record("Expected trailing customerInfoStreamEnded, got \(actions)")
+            return
+        }
+        _ = plugin.reduce(state: &state, action: .paywall(.customerInfoStreamEnded(streamID: streamID)))
+        #expect(!plugin.isObservingCustomerInfo)
+        #expect(plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo)) != nil)
+    }
+
     @Test("reset clears paywall state, stops observation, and calls service.clearCache()")
     func resetClearsStateAndCache() {
         let cacheSpy = ClearCacheSpyPaywallService()
@@ -695,6 +734,13 @@ private enum TestError: Error {
 private struct EmptyStreamPaywallService: PaywallService {
     func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
     func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
+    func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+}
+
+private struct ControlledStreamPaywallService: PaywallService {
+    let stream: AsyncStream<EntitlementSnapshot>
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { stream }
     func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
 }
 

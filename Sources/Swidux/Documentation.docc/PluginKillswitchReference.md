@@ -67,7 +67,7 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
 }
 ```
 
-`isBlocked` and `canOpenUpdateURL` are also exposed on `KillswitchStateObserver`, so SwiftUI views can bind directly without pattern-matching `verdict` everywhere. All allowed URLs require a non-empty host and no embedded userinfo credentials (`url.user == nil && url.password == nil`). With a custom `openURL` closure, `canOpenUpdateURL` allows `https`, `itms-apps`, and `macappstore`; with the built-in platform opener, default schemes narrow per platform (`macOS` / Mac Catalyst: all three; `iOS` / `visionOS`: `https` and `itms-apps`; `tvOS`: `itms-apps`; `watchOS`: none — logs a notice instead). Blocking verdicts carrying any other URL render without an Update button rather than opening an untrusted or credential-bearing link.
+`isBlocked` and `canOpenUpdateURL` are also exposed on `KillswitchStateObserver`, so SwiftUI views can bind directly without pattern-matching `verdict` everywhere. All allowed URLs require a non-empty host and no embedded userinfo credentials (`url.user == nil && url.password == nil`). With a custom `openURL` closure, `canOpenUpdateURL` allows `https`, `itms-apps`, and `macappstore`; with the built-in platform opener, default schemes narrow per platform (`macOS` / Mac Catalyst: all three; `iOS` / `visionOS`: `https` and `itms-apps`; `tvOS`: `itms-apps`; `watchOS`: none — `.openUpdateURL` is a no-op unless a custom `openURL` closure is provided). Blocking verdicts carrying any other URL render without an Update button rather than opening an untrusted or credential-bearing link.
 
 ### KillswitchAction
 
