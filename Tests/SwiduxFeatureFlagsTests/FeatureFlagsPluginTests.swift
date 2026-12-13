@@ -204,12 +204,15 @@ struct FeatureFlagsPluginTests {
 
     @Test("a service that never returns can't latch isFetching for the session")
     func hungServiceDoesNotLatchIsFetching() async throws {
-        let plugin = makePlugin(service: HangingFeatureFlagsService(), fetchTimeout: .milliseconds(50))
+        let service = HangingFeatureFlagsService()
+        defer { service.release() }
+        let plugin = makePlugin(service: service, fetchTimeout: .milliseconds(50))
         var state = TestState()
 
         let effect = try #require(plugin.reduce(state: &state, action: .featureFlags(.refresh)))
         var dispatched: [TestAction] = []
-        Task { try? await effect { dispatched.append($0) } }
+        let running = Task { try? await effect { dispatched.append($0) } }
+        defer { running.cancel() }
         var waited = Duration.zero
         while dispatched.isEmpty, waited < .seconds(2) {
             try await Task.sleep(for: .milliseconds(5))
@@ -227,13 +230,16 @@ struct FeatureFlagsPluginTests {
 
     @Test("cancelling the refresh effect dispatches refreshCancelled even if the service ignores it")
     func cancelledRefreshOfHungServiceDispatchesRefreshCancelled() async throws {
-        let plugin = makePlugin(service: HangingFeatureFlagsService(), fetchTimeout: .seconds(30))
+        let service = HangingFeatureFlagsService()
+        defer { service.release() }
+        let plugin = makePlugin(service: service, fetchTimeout: .seconds(30))
         var state = TestState()
 
         let effect = try #require(plugin.reduce(state: &state, action: .featureFlags(.refresh)))
         var dispatched: [TestAction] = []
         let running = Task { try? await effect { dispatched.append($0) } }
-        try await Task.sleep(for: .milliseconds(20))
+        defer { running.cancel() }
+        try #require(await service.waitUntilParked(timeout: .seconds(2)))
         running.cancel()
         var waited = Duration.zero
         while dispatched.isEmpty, waited < .seconds(2) {
@@ -1075,15 +1081,15 @@ struct FeatureFlagsPluginTests {
             }
 
             store.send(.featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1))))
-            for await _ in kv.enteredFirstWrite { break }
+            try #require(await kv.waitUntilEnteredFirstWrite())
 
             store.send(.featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2))))
             try await Task.sleep(for: .milliseconds(25))
             #expect(kv.writeLog == ["start:10"])
 
             kv.release()
-            await store.flush()
-            try await store.waitForEffects()
+            #expect(await store.flush(timeout: .seconds(2)))
+            #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
             #expect(kv.waitResult == .success)
             #expect(kv.writeLog == ["start:10", "end:10", "start:90", "end:90"])
@@ -1104,7 +1110,7 @@ struct FeatureFlagsPluginTests {
                 )
             )
             let firstTask = Task { try await firstPersist { _ in } }
-            for await _ in kv.enteredFirstWrite { break }
+            try #require(await kv.waitUntilEnteredFirstWrite())
 
             _ = try #require(
                 plugin.reduce(
@@ -1526,6 +1532,7 @@ struct FeatureFlagsPluginTests {
         let service = GatedFeatureFlagsService(
             returning: FeatureFlagsConfig(version: 1, flags: ["x": .boolean(rollout: 100)])
         )
+        defer { service.release() }
         let plugin = makePlugin(service: service, fetchTimeout: .zero)
         var state = TestState()
         let effect = try #require(
@@ -1536,7 +1543,7 @@ struct FeatureFlagsPluginTests {
             try await effect { actions.append($0) }
             return actions
         }
-        await service.waitUntilParked()
+        try #require(await service.waitUntilParked())
         task.cancel()
         service.release()
         let actions = try await task.value
@@ -1610,7 +1617,7 @@ struct FeatureFlagsPluginTests {
         store.cancelEffects()
         // Immediately re-dispatch on @MainActor without awaiting detached cancellation tasks.
         store.send(.featureFlags(.recordExposure(of: BoolFlag("flag"))))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
         #expect(log.all.count == 1)
         #expect(log.all.first?.key == "flag")
@@ -1676,7 +1683,7 @@ struct FeatureFlagsPluginTests {
         defer { store.cancelEffects() }
 
         store.send(.featureFlags(.refresh))
-        await firstGate.waitUntilParked()
+        try #require(await firstGate.waitUntilParked())
         #expect(store.featureFlags.isFetching)
 
         store.send(.featureFlags(.forceRefresh))
@@ -1687,7 +1694,7 @@ struct FeatureFlagsPluginTests {
         #expect(store.featureFlags.config.flags["stale"] == nil)
 
         firstGate.release()
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(store.featureFlags.config.flags["fresh"] != nil)
         #expect(store.featureFlags.config.flags["stale"] == nil)
     }
@@ -1745,15 +1752,15 @@ struct FeatureFlagsPluginTests {
         defer { store.cancelEffects() }
 
         store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         store.send(.bumpSibling)
         store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(recordedSiblings.withLock { $0 } == [7])
 
         store.send(.featureFlags(.resetExposures))
         store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(recordedSiblings.withLock { $0 } == [7, 8])
 
         // ValueFlag trigger tracks user identity transitions and resetExposures bumps exposureEpoch.
@@ -1811,6 +1818,7 @@ struct FeatureFlagsPluginTests {
         let staleGate = GatedFeatureFlagsService(
             returning: FeatureFlagsConfig(version: 1, flags: [:])
         )
+        defer { staleGate.release() }
         let genPlugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
             state: \.featureFlags,
             action: ExposureModifierAction.featureFlags,
@@ -1828,11 +1836,11 @@ struct FeatureFlagsPluginTests {
         #expect(genStore.featureFlags.resolvedDeviceID == "")
 
         genStore.send(.featureFlags(.refresh))
-        await staleGate.waitUntilParked()
+        try #require(await staleGate.waitUntilParked())
         let freshConfig = FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
         genStore.send(.featureFlags(.refreshSucceeded(freshConfig, fetchedAt: Date())))
         staleGate.release()
-        try await genStore.waitForEffects()
+        #expect(try await genStore.waitForEffects(timeout: .seconds(2)))
         #expect(genStore.featureFlags.config == freshConfig)
         #expect(genStore.featureFlags.resolvedDeviceID == "")
 
@@ -1948,18 +1956,25 @@ private final class CountingKeyValueStore: KeyValueStore {
 
 private final class GatedFirstFeatureFlagsStore: KeyValueStore {
     private let backing = InMemoryKeyValueStore()
-    private let state = Mutex<(writes: Int, log: [String], waitResult: DispatchTimeoutResult?)>(
-        (0, [], nil)
-    )
-    private let firstWriteEntered = AsyncStream<Void>.makeStream()
+    private let state = Mutex<
+        (writes: Int, entered: Bool, log: [String], waitResult: DispatchTimeoutResult?)
+    >((0, false, [], nil))
     private let releaseFirstWrite = DispatchSemaphore(value: 0)
 
-    var enteredFirstWrite: AsyncStream<Void> { firstWriteEntered.stream }
     var writeLog: [String] { state.withLock { $0.log } }
     var waitResult: DispatchTimeoutResult? { state.withLock { $0.waitResult } }
 
     func release() {
         releaseFirstWrite.signal()
+    }
+
+    func waitUntilEnteredFirstWrite(timeout: Duration = .seconds(2)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !state.withLock({ $0.entered }) {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
     }
 
     func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
@@ -1977,10 +1992,13 @@ private final class GatedFirstFeatureFlagsStore: KeyValueStore {
         let isFirst = state.withLock { state -> Bool in
             state.writes += 1
             state.log.append("start:\(rollout)")
-            return state.writes == 1
+            if state.writes == 1 {
+                state.entered = true
+                return true
+            }
+            return false
         }
         if isFirst {
-            firstWriteEntered.continuation.yield()
             let result = releaseFirstWrite.wait(timeout: .now() + .seconds(5))
             state.withLock { $0.waitResult = result }
         }
@@ -2022,7 +2040,6 @@ private final class GatedFeatureFlagsService: FeatureFlagsService {
         var parked = false
         var released = false
         var fetchCont: CheckedContinuation<Void, Never>?
-        var parkWaiter: CheckedContinuation<Void, Never>?
     }
 
     private let state = Mutex(GateState())
@@ -2034,30 +2051,26 @@ private final class GatedFeatureFlagsService: FeatureFlagsService {
 
     func fetch() async throws -> FeatureFlagsConfig {
         await withCheckedContinuation { continuation in
-            let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            let alreadyReleased = state.withLock { s -> Bool in
                 s.parked = true
-                if s.released {
-                    continuation.resume()
-                    return nil
-                }
+                if s.released { return true }
                 s.fetchCont = continuation
-                defer { s.parkWaiter = nil }
-                return s.parkWaiter
+                return false
             }
-            waiter?.resume()
+            if alreadyReleased {
+                continuation.resume()
+            }
         }
         return config
     }
 
-    func waitUntilParked() async {
-        await withCheckedContinuation { continuation in
-            let ready = state.withLock { s in
-                if s.parked { return true }
-                s.parkWaiter = continuation
-                return false
-            }
-            if ready { continuation.resume() }
+    func waitUntilParked(timeout: Duration = .seconds(2)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !state.withLock({ $0.parked || $0.released }) {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(5))
         }
+        return true
     }
 
     func release() {
