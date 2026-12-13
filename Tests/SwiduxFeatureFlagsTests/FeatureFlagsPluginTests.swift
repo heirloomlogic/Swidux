@@ -1010,40 +1010,33 @@ struct FeatureFlagsPluginTests {
             #expect(kv.value(.featureFlagsConfigV3)?.config == newer)
         }
 
-        // 2. Cancelling a follow-up persist effect does not strand newer staged config.
+        // 2. An in-flight flush drains newer staged config even if the follow-up persist effect never runs.
         do {
             let kv = GatedFirstFeatureFlagsStore()
-            let plugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
-                state: \.featureFlags,
-                action: ExposureModifierAction.featureFlags,
-                extractAction: {
-                    guard case .featureFlags(let a) = $0 else { return nil }
-                    return a
-                },
-                service: MockFeatureFlagsService(outcome: .success(.empty)),
-                deviceIDKeyPath: \.deviceID,
-                keyValueStore: kv,
-                userIDKeyPath: \.userID,
-                refreshPolicy: .manual
-            )
-            let store = Store(initialState: ExposureModifierRoot(), reducer: { _, _ in nil }, plugins: [plugin])
-            defer {
-                kv.release()
-                store.cancelEffects()
-            }
+            let plugin = makePlugin(keyValueStore: kv)
+            var state = TestState()
+            defer { kv.release() }
 
-            store.send(.featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1))))
+            let firstPersist = try #require(
+                plugin.reduce(
+                    state: &state,
+                    action: .featureFlags(.refreshSucceeded(older, fetchedAt: Date(timeIntervalSince1970: 1)))
+                )
+            )
+            let firstTask = Task { try await firstPersist { _ in } }
             for await _ in kv.enteredFirstWrite { break }
 
-            store.send(.featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2))))
-            store.cancelEffects()
+            _ = try #require(
+                plugin.reduce(
+                    state: &state,
+                    action: .featureFlags(.refreshSucceeded(newer, fetchedAt: Date(timeIntervalSince1970: 2)))
+                )
+            )
             try await Task.sleep(for: .milliseconds(25))
             #expect(kv.writeLog == ["start:10"])
 
             kv.release()
-            for _ in 0..<200 where kv.writeLog.count < 4 {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            try await firstTask.value
 
             #expect(kv.waitResult == .success)
             #expect(kv.writeLog == ["start:10", "end:10", "start:90", "end:90"])
