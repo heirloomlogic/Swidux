@@ -1,8 +1,41 @@
 import Foundation
 import Synchronization
+import os
+
+private let effectCombinatorLogger = Logger(subsystem: "swidux", category: "effects")
 
 /// Dispatches an action back to the store from an effect.
 public typealias Send<Action: Sendable> = @MainActor @Sendable (Action) -> Void
+
+/// Pre-registered static scope tree mirroring an `Effect` hierarchy.
+indirect enum DeclaredScopeNode: Sendable {
+    case single(token: UUID, scope: ActiveScope)
+    case scoped(token: UUID, scope: ActiveScope, child: DeclaredScopeNode?)
+    case merged([DeclaredScopeNode?])
+
+    var rootScope: (token: UUID, scope: ActiveScope)? {
+        switch self {
+        case .single(let token, let scope), .scoped(let token, let scope, _):
+            (token, scope)
+        case .merged:
+            nil
+        }
+    }
+
+    func collectTokens(into tokens: inout [UUID]) {
+        switch self {
+        case .single(let token, _):
+            tokens.append(token)
+        case .scoped(let token, _, let child):
+            tokens.append(token)
+            child?.collectTokens(into: &tokens)
+        case .merged(let children):
+            for child in children {
+                child?.collectTokens(into: &tokens)
+            }
+        }
+    }
+}
 
 /// Async work with cancellation metadata declared before the store starts it.
 ///
@@ -13,26 +46,42 @@ public typealias Send<Action: Sendable> = @MainActor @Sendable (Action) -> Void
 /// ``map(_:)`` when lifting an effect into a root action so its cancellation
 /// metadata is preserved.
 public struct Effect<Action: Sendable>: Sendable {
-    private indirect enum Kind: Sendable {
+    indirect enum Kind: Sendable {
         case single(
             operation: @Sendable (@escaping Send<Action>) async throws -> Void,
             cancellation: EffectCancellation?,
+            onCancel: (@MainActor @Sendable () -> Action)?
+        )
+        case scoped(
+            Effect<Action>,
+            id: AnyHashableSendable,
+            cancelInFlight: Bool,
             onCancel: (@MainActor @Sendable () -> Action)?
         )
         case merged([Effect<Action>])
         case concatenated([Effect<Action>])
     }
 
-    private let kind: Kind
+    let kind: Kind
 
     var cancellation: EffectCancellation? {
-        if case .single(_, let cancellation, _) = kind { return cancellation }
-        return nil
+        switch kind {
+        case .single(_, let cancellation, _):
+            cancellation
+        case .scoped(_, let id, let cancelInFlight, _):
+            .scope(id, cancelInFlight: cancelInFlight)
+        case .merged, .concatenated:
+            nil
+        }
     }
 
     var onCancel: (@MainActor @Sendable () -> Action)? {
-        if case .single(_, _, let onCancel) = kind { return onCancel }
-        return nil
+        switch kind {
+        case .single(_, _, let onCancel), .scoped(_, _, _, let onCancel):
+            onCancel
+        case .merged, .concatenated:
+            nil
+        }
     }
 
     var mergedChildren: [Effect<Action>]? {
@@ -130,12 +179,14 @@ public struct Effect<Action: Sendable>: Sendable {
     /// Runs an effect directly. Dynamically invoked cancellation scopes become
     /// active at this call; cancellation never applies to future undeclared work.
     public func callAsFunction(_ send: @escaping Send<Action>) async throws {
-        try await run(send, declaredScope: nil)
+        try await run(send, declaredNode: nil)
     }
 
-    /// The registry entry for this effect's scope, reporting through `send`.
-    func activeScope(
+    /// The registry entry for a scope with an explicit `onCancel` builder,
+    /// reporting through `send`.
+    static func makeActiveScope(
         id: AnyHashableSendable,
+        onCancel: (@MainActor @Sendable () -> Action)?,
         send: @escaping Send<Action>,
         enclosedBy enclosingScopes: Set<UUID> = []
     ) -> ActiveScope {
@@ -147,17 +198,24 @@ public struct Effect<Action: Sendable>: Sendable {
             id: id, cancellation: ScopeCancellation(), onCancel: report, enclosingScopes: enclosingScopes)
     }
 
-    /// Runs the operation. `declaredScope` is the scope the store registered
-    /// for a top-level effect at dispatch; a scope invoked inside another
-    /// effect registers itself here.
-    func run(_ send: @escaping Send<Action>, declaredScope: (token: UUID, scope: ActiveScope)?) async throws {
+    /// Runs the operation. `declaredNode` carries pre-registered static scopes
+    /// created by `Store.launchEffect` at dispatch; dynamically invoked scopes
+    /// register themselves here.
+    func run(_ send: @escaping Send<Action>, declaredNode: DeclaredScopeNode?) async throws {
         switch kind {
         case .merged(let children):
+            let childNodes: [DeclaredScopeNode?] =
+                if case .merged(let nodes) = declaredNode {
+                    nodes
+                } else {
+                    Array(repeating: nil, count: children.count)
+                }
             let firstError = await withTaskGroup(of: (any Error)?.self) { group -> (any Error)? in
-                for child in children {
+                for (index, child) in children.enumerated() {
+                    let childNode = index < childNodes.count ? childNodes[index] : nil
                     group.addTask {
                         do {
-                            try await child.run(send, declaredScope: nil)
+                            try await child.run(send, declaredNode: childNode)
                             return nil
                         } catch is CancellationError {
                             return nil
@@ -168,8 +226,13 @@ public struct Effect<Action: Sendable>: Sendable {
                 }
                 var captured: (any Error)?
                 for await error in group {
-                    if captured == nil, let error {
+                    guard let error else { continue }
+                    if captured == nil {
                         captured = error
+                    } else {
+                        effectCombinatorLogger.error(
+                            "Unhandled effect error: \(String(describing: error))"
+                        )
                     }
                 }
                 return captured
@@ -180,10 +243,75 @@ public struct Effect<Action: Sendable>: Sendable {
         case .concatenated(let children):
             for child in children {
                 try Task.checkCancellation()
-                try await child.run(send, declaredScope: nil)
+                try await child.run(send, declaredNode: nil)
             }
 
-        case .single(let operation, let cancellation, _):
+        case .scoped(let inner, let id, let cancelInFlight, let onCancel):
+            guard let context = EffectContext.current else {
+                try await inner.run(send, declaredNode: nil)
+                return
+            }
+            let token: UUID
+            let scope: ActiveScope
+            let childNode: DeclaredScopeNode?
+            let isPreRegistered: Bool
+            if case .scoped(let preToken, let preScope, let preChild) = declaredNode {
+                token = preToken
+                scope = preScope
+                childNode = preChild
+                isPreRegistered = true
+            } else {
+                token = UUID()
+                scope = Self.makeActiveScope(
+                    id: id,
+                    onCancel: onCancel,
+                    send: send,
+                    enclosedBy: context.enclosingScopes
+                )
+                childNode = nil
+                isPreRegistered = false
+            }
+
+            if isPreRegistered {
+                await context.registrar?.syncDispatch()
+            } else {
+                await context.registrar?.register(
+                    scope,
+                    token: token,
+                    in: context.taskID,
+                    cancelInFlight: cancelInFlight,
+                    sparing: context.enclosingScopes
+                )
+            }
+
+            do {
+                try Task.checkCancellation()
+                guard !scope.cancellation.isCancelled else { throw CancellationError() }
+                if context.rootScopeToken == token {
+                    var nested = context
+                    nested.enclosingScopes.insert(token)
+                    defer { scope.cancellation.finish() }
+                    try await EffectContext.$current.withValue(nested) {
+                        try await inner.run(scope.cancellation.guarding(send), declaredNode: childNode)
+                    }
+                } else {
+                    try await runChildTask(
+                        scope: scope,
+                        token: token,
+                        context: context,
+                        send: send
+                    ) { nestedSend in
+                        try await inner.run(nestedSend, declaredNode: childNode)
+                    }
+                }
+            } catch {
+                scope.cancellation.finish()
+                await unregisterSubtree(declaredNode, fallbackToken: token, in: context)
+                throw error
+            }
+            await context.registrar?.unregister(context.taskID, scope: token)
+
+        case .single(let operation, let cancellation, let onCancel):
             guard let cancellation, let context = EffectContext.current else {
                 try await operation(send)
                 return
@@ -192,24 +320,55 @@ public struct Effect<Action: Sendable>: Sendable {
             case .cancel(let id):
                 await context.registrar?.cancelCancellable(id: id)
             case .scope(let id, let cancelInFlight):
-                let (token, scope) =
-                    declaredScope ?? (UUID(), activeScope(id: id, send: send, enclosedBy: context.enclosingScopes))
-                // This actor hop also prevents a declared scope from running before
-                // the synchronous dispatch cycle has finished registering its tasks.
-                await context.registrar?.register(
-                    scope, token: token, in: context.taskID,
-                    cancelInFlight: declaredScope == nil && cancelInFlight,
-                    sparing: context.enclosingScopes
-                )
+                let token: UUID
+                let scope: ActiveScope
+                let isPreRegistered: Bool
+                if case .single(let preToken, let preScope) = declaredNode {
+                    token = preToken
+                    scope = preScope
+                    isPreRegistered = true
+                } else {
+                    token = UUID()
+                    scope = Self.makeActiveScope(
+                        id: id,
+                        onCancel: onCancel,
+                        send: send,
+                        enclosedBy: context.enclosingScopes
+                    )
+                    isPreRegistered = false
+                }
+
+                if isPreRegistered {
+                    // Synchronizes with the synchronous Store.dispatch cycle so any
+                    // sibling `cancel(id:)` returned in the same dispatch has cancelled
+                    // this scope before `operation` begins.
+                    await context.registrar?.syncDispatch()
+                } else {
+                    await context.registrar?.register(
+                        scope,
+                        token: token,
+                        in: context.taskID,
+                        cancelInFlight: cancelInFlight,
+                        sparing: context.enclosingScopes
+                    )
+                }
+
                 do {
                     try Task.checkCancellation()
                     guard !scope.cancellation.isCancelled else { throw CancellationError() }
-                    if declaredScope != nil {
+                    if context.rootScopeToken == token {
                         // The store's task for this effect is the scope's unit of work.
                         defer { scope.cancellation.finish() }
                         try await operation(scope.cancellation.guarding(send))
                     } else {
-                        try await runInChildTask(scope, token: token, context: context, send: send)
+                        try await runChildTask(
+                            scope: scope,
+                            token: token,
+                            context: context,
+                            send: send
+                        ) { nestedSend in
+                            try await operation(nestedSend)
+                        }
                     }
                 } catch {
                     scope.cancellation.finish()
@@ -221,16 +380,33 @@ public struct Effect<Action: Sendable>: Sendable {
         }
     }
 
+    private func unregisterSubtree(
+        _ node: DeclaredScopeNode?,
+        fallbackToken: UUID,
+        in context: EffectContext
+    ) async {
+        guard let registrar = context.registrar else { return }
+        if let node {
+            var tokens: [UUID] = []
+            node.collectTokens(into: &tokens)
+            for token in tokens {
+                await registrar.unregister(context.taskID, scope: token)
+            }
+        } else {
+            await registrar.unregister(context.taskID, scope: fallbackToken)
+        }
+    }
+
     /// Runs a scope invoked inside another effect as its own unit of work, so
     /// cancelling its id cancels only this scope — not the effect hosting it,
     /// nor that effect's other scopes. The host's cancellation still reaches it.
-    func runInChildTask(
-        _ scope: ActiveScope,
+    func runChildTask(
+        scope: ActiveScope,
         token: UUID,
         context: EffectContext,
-        send: @escaping Send<Action>
+        send: @escaping Send<Action>,
+        body: @escaping @Sendable (@escaping Send<Action>) async throws -> Void
     ) async throws {
-        guard case .single(let operation, _, _) = kind else { return }
         var nested = context
         nested.enclosingScopes.insert(token)
         let guardedSend = scope.cancellation.guarding(send)
@@ -244,7 +420,7 @@ public struct Effect<Action: Sendable>: Sendable {
                 defer { cancellation.finish() }
                 try Task.checkCancellation()
                 guard !cancellation.isCancelled else { throw CancellationError() }
-                try await operation(guardedSend)
+                try await body(guardedSend)
             }
         }
         scope.cancellation.attach(child)
@@ -266,9 +442,24 @@ public struct Effect<Action: Sendable>: Sendable {
             return Effect<MappedAction>(kind: .merged(children.map { $0.map(transform) }))
         case .concatenated(let children):
             return Effect<MappedAction>(kind: .concatenated(children.map { $0.map(transform) }))
+        case .scoped(let inner, let id, let cancelInFlight, let onCancel):
+            var mappedOnCancel: (@MainActor @Sendable () -> MappedAction)?
+            if let onCancel {
+                mappedOnCancel = { transform(onCancel()) }
+            }
+            return Effect<MappedAction>(
+                kind: .scoped(
+                    inner.map(transform),
+                    id: id,
+                    cancelInFlight: cancelInFlight,
+                    onCancel: mappedOnCancel
+                )
+            )
         case .single(let operation, let cancellation, let onCancel):
             let mapped: @Sendable (@escaping Send<MappedAction>) async throws -> Void = { send in
-                try await operation { action in send(transform(action)) }
+                try await operation { action in
+                    send(transform(action))
+                }
             }
             guard let cancellation else { return Effect<MappedAction>(mapped) }
             var mappedOnCancel: (@MainActor @Sendable () -> MappedAction)?
@@ -279,6 +470,7 @@ public struct Effect<Action: Sendable>: Sendable {
                 cancellation: cancellation, onCancel: mappedOnCancel, operation: mapped)
         }
     }
+
     func wrappingCancellable(
         id: AnyHashableSendable,
         cancelInFlight: Bool,
@@ -292,11 +484,13 @@ public struct Effect<Action: Sendable>: Sendable {
             )
         }
         return Effect(
-            cancellation: .scope(id, cancelInFlight: cancelInFlight),
-            onCancel: onCancel
-        ) { send in
-            try await self.run(send, declaredScope: nil)
-        }
+            kind: .scoped(
+                self,
+                id: id,
+                cancelInFlight: cancelInFlight,
+                onCancel: onCancel
+            )
+        )
     }
 }
 

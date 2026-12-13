@@ -40,6 +40,7 @@ struct AnyHashableSendable: Hashable, Sendable {
 /// Store-owned scopes are registered synchronously at dispatch and removed on completion.
 @MainActor
 protocol EffectCancellationRegistrar: AnyObject, Sendable {
+    func syncDispatch()
     func register(_ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>)
     func unregister(_ taskID: UUID, scope: UUID)
     func cancelCancellable(id: AnyHashableSendable)
@@ -144,6 +145,8 @@ final class ScopeCancellation: Sendable {
 struct EffectContext: Sendable {
     weak var registrar: (any EffectCancellationRegistrar)?
     let taskID: UUID
+    /// Token of the outermost scope bound directly to the task's `Task` handle, if any.
+    var rootScopeToken: UUID? = nil
     /// Tokens of the scopes the running code is nested in. A `cancelInFlight`
     /// scope spares them: cancelling one would cancel the scope itself.
     var enclosingScopes: Set<UUID> = []

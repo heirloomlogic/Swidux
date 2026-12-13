@@ -18,6 +18,7 @@ enum SwiduxDiagnostic: DiagnosticMessage {
     case sliceMisused
     case swiftModuleShadowedByProperty
     case observationStorageCollision(name: String)
+    case nonLiteralConstantDefault(name: String)
 
     var severity: DiagnosticSeverity { .error }
 
@@ -72,6 +73,9 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .observationStorageCollision(let name):
             return
                 "Property '\(name)' collides with storage synthesized by @Observable on the generated observer class; rename '\(name)'"
+        case .nonLiteralConstantDefault(let name):
+            return
+                "Constant stored property '\(name)' has a non-literal default value; each restore creates a new instance from the initializer rather than copying '\(name)', so use a literal default, drop the initializer, or make it 'var'"
         }
     }
 
@@ -96,6 +100,7 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .sliceMisused: return "sliceMisused"
         case .swiftModuleShadowedByProperty: return "swiftModuleShadowedByProperty"
         case .observationStorageCollision: return "observationStorageCollision"
+        case .nonLiteralConstantDefault: return "nonLiteralConstantDefault"
         }
     }
 

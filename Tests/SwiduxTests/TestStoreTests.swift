@@ -229,6 +229,25 @@ struct TestStoreTests {
         try await store.finish()
     }
 
+    @Test("stateMismatch populates structured field differences and formatted description")
+    func stateMismatchPopulatesFieldDifferences() async throws {
+        let store = makeHarness()
+        let mismatch = #expect(throws: TestStoreError.self) {
+            try store.send(.increment) {
+                $0.count = 99
+                $0.status = "other"
+            }
+        }
+        if case .stateMismatch(_, _, let differences) = mismatch {
+            #expect(differences.contains { $0.contains("count:") })
+            #expect(differences.contains { $0.contains("status:") })
+            #expect(mismatch?.description.contains("Differences:") == true)
+        } else {
+            Issue.record("Expected stateMismatch, got \(String(describing: mismatch))")
+        }
+        try await store.finish()
+    }
+
     @Test("exhaustivity off skips omitted assert closures and unreceived finish checks")
     func exhaustivityOffSkipsOmittedAssertions() async throws {
         let store = makeHarness(exhaustivity: .off)

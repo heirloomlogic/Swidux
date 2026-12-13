@@ -5,17 +5,40 @@ import SwiftSyntaxMacros
 /// Diagnoses `private` nested types referenced in property types — even when
 /// qualified or auto-qualified as `Struct.Nested` — because the generated peer
 /// observer class cannot access `private` declarations inside `structDecl`.
+/// Builds the unquoted type path from outermost enclosing container down to `structDecl`.
+func enclosingTypePath(of structDecl: StructDeclSyntax, lexicalContext: [Syntax]) -> [String] {
+    var path: [String] = []
+    for node in lexicalContext.reversed() {
+        if let decl = node.as(StructDeclSyntax.self) {
+            path.append(unquotedIdentifier(decl.name.text))
+        } else if let decl = node.as(EnumDeclSyntax.self) {
+            path.append(unquotedIdentifier(decl.name.text))
+        } else if let decl = node.as(ClassDeclSyntax.self) {
+            path.append(unquotedIdentifier(decl.name.text))
+        } else if let decl = node.as(ActorDeclSyntax.self) {
+            path.append(unquotedIdentifier(decl.name.text))
+        } else if let ext = node.as(ExtensionDeclSyntax.self),
+            let chain = memberTypeIdentifierChain(ext.extendedType)
+        {
+            path.append(contentsOf: chain)
+        }
+    }
+    path.append(unquotedIdentifier(structDecl.name.text))
+    return path
+}
+
 func diagnosePrivateNestedTypes(
     of structDecl: StructDeclSyntax,
     in propertyTypes: [TypeSyntax],
+    privateNestedTypeNames: Set<String>,
+    enclosingPath: [String],
     in context: some MacroExpansionContext
 ) {
-    let collected = collectNestedDeclarations(of: structDecl)
-    guard !collected.privateNestedTypeNames.isEmpty else { return }
+    guard !privateNestedTypeNames.isEmpty else { return }
     let structName = unquotedIdentifier(structDecl.name.text)
     let finder = PrivateNestedTypeFinder(
-        structName: structName,
-        privateTypeNames: collected.privateNestedTypeNames
+        enclosingPath: enclosingPath,
+        privateTypeNames: privateNestedTypeNames
     )
     for type in propertyTypes {
         finder.walk(type)
@@ -52,25 +75,10 @@ func collectNestedTypeDeclarations(
     of structDecl: StructDeclSyntax
 ) -> (
     nestedTypeNames: Set<String>,
-    privateNestedTypeNames: Set<String>,
-    nestedFunctionTypeAliases: Set<String>
+    privateNestedTypeNames: Set<String>
 ) {
-    let collected = collectNestedDeclarations(of: structDecl)
-    let functionAliases = resolveFunctionTypeAliases(
-        in: collected.typeAliases,
-        structName: unquotedIdentifier(structDecl.name.text)
-    )
-    return (collected.nestedTypeNames, collected.privateNestedTypeNames, functionAliases)
-}
-
-private struct CollectedNestedDeclarations {
     var nestedTypeNames: Set<String> = []
     var privateNestedTypeNames: Set<String> = []
-    var typeAliases: [String: [TypeSyntax]] = [:]
-}
-
-private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> CollectedNestedDeclarations {
-    var result = CollectedNestedDeclarations()
 
     func collect(from members: MemberBlockItemListSyntax) {
         for member in members {
@@ -85,25 +93,24 @@ private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> Colle
             switch member.decl.as(DeclSyntaxEnum.self) {
             case .structDecl(let decl):
                 let name = unquotedIdentifier(decl.name.text)
-                result.nestedTypeNames.insert(name)
-                if AccessLevel(decl.modifiers) == .private { result.privateNestedTypeNames.insert(name) }
+                nestedTypeNames.insert(name)
+                if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
             case .enumDecl(let decl):
                 let name = unquotedIdentifier(decl.name.text)
-                result.nestedTypeNames.insert(name)
-                if AccessLevel(decl.modifiers) == .private { result.privateNestedTypeNames.insert(name) }
+                nestedTypeNames.insert(name)
+                if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
             case .classDecl(let decl):
                 let name = unquotedIdentifier(decl.name.text)
-                result.nestedTypeNames.insert(name)
-                if AccessLevel(decl.modifiers) == .private { result.privateNestedTypeNames.insert(name) }
+                nestedTypeNames.insert(name)
+                if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
             case .actorDecl(let decl):
                 let name = unquotedIdentifier(decl.name.text)
-                result.nestedTypeNames.insert(name)
-                if AccessLevel(decl.modifiers) == .private { result.privateNestedTypeNames.insert(name) }
+                nestedTypeNames.insert(name)
+                if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
             case .typeAliasDecl(let decl):
                 let name = unquotedIdentifier(decl.name.text)
-                result.nestedTypeNames.insert(name)
-                if AccessLevel(decl.modifiers) == .private { result.privateNestedTypeNames.insert(name) }
-                result.typeAliases[name, default: []].append(decl.initializer.value)
+                nestedTypeNames.insert(name)
+                if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
             default:
                 break
             }
@@ -111,100 +118,34 @@ private func collectNestedDeclarations(of structDecl: StructDeclSyntax) -> Colle
     }
 
     collect(from: structDecl.memberBlock.members)
-    return result
+    return (nestedTypeNames, privateNestedTypeNames)
 }
 
-func isFunctionLikeType(
-    _ type: TypeSyntax,
-    structName: String,
-    stopAtEscapingAttribute: Bool,
-    isFunctionAlias: (String) -> Bool
-) -> Bool {
-    if type.is(FunctionTypeSyntax.self) {
+private func memberTypeIdentifierChain(_ type: TypeSyntax) -> [String]? {
+    if let identifier = type.as(IdentifierTypeSyntax.self) {
+        guard identifier.genericArgumentClause == nil else { return nil }
+        return [unquotedIdentifier(identifier.name.text)]
+    }
+    if let member = type.as(MemberTypeSyntax.self) {
+        guard member.genericArgumentClause == nil,
+            let baseChain = memberTypeIdentifierChain(member.baseType)
+        else { return nil }
+        return baseChain + [unquotedIdentifier(member.name.text)]
+    }
+    return nil
+}
+
+private func matchesEnclosingPath(_ baseType: TypeSyntax, enclosingPath: [String]) -> Bool {
+    guard let chain = memberTypeIdentifierChain(baseType), !chain.isEmpty else {
+        return false
+    }
+    if chain == ["Self"] {
         return true
     }
-    if let tuple = type.as(TupleTypeSyntax.self),
-        tuple.elements.count == 1,
-        let only = tuple.elements.first,
-        only.firstName == nil,
-        only.secondName == nil
-    {
-        return isFunctionLikeType(
-            only.type,
-            structName: structName,
-            stopAtEscapingAttribute: stopAtEscapingAttribute,
-            isFunctionAlias: isFunctionAlias
-        )
+    if chain.count <= enclosingPath.count {
+        return enclosingPath.suffix(chain.count).elementsEqual(chain)
     }
-    if let attributed = type.as(AttributedTypeSyntax.self) {
-        if stopAtEscapingAttribute {
-            let hasEscaping = attributed.attributes.contains { attr in
-                guard case .attribute(let syntax) = attr else { return false }
-                return syntax.attributeName.trimmedDescription == "escaping"
-            }
-            if hasEscaping {
-                return false
-            }
-        }
-        return isFunctionLikeType(
-            attributed.baseType,
-            structName: structName,
-            stopAtEscapingAttribute: stopAtEscapingAttribute,
-            isFunctionAlias: isFunctionAlias
-        )
-    }
-    if let identifier = type.as(IdentifierTypeSyntax.self) {
-        return isFunctionAlias(unquotedIdentifier(identifier.name.text))
-    }
-    if let member = type.as(MemberTypeSyntax.self),
-        matchesEnclosingStructBase(member.baseType, structName: structName)
-    {
-        return isFunctionAlias(unquotedIdentifier(member.name.text))
-    }
-    return false
-}
-
-private func matchesEnclosingStructBase(_ baseType: TypeSyntax, structName: String) -> Bool {
-    if let base = baseType.as(IdentifierTypeSyntax.self) {
-        return base.name.tokenKind == .keyword(.Self) || unquotedIdentifier(base.name.text) == structName
-    }
-    if let base = baseType.as(MemberTypeSyntax.self) {
-        return unquotedIdentifier(base.name.text) == structName
-    }
-    return false
-}
-
-private func resolveFunctionTypeAliases(
-    in typeAliases: [String: [TypeSyntax]],
-    structName: String
-) -> Set<String> {
-    var cache: [String: Bool] = [:]
-
-    func isFunctionType(_ type: TypeSyntax, visiting: Set<String>) -> Bool {
-        isFunctionLikeType(
-            type,
-            structName: structName,
-            stopAtEscapingAttribute: false,
-            isFunctionAlias: { isFunctionAlias($0, visiting: visiting) }
-        )
-    }
-
-    func isFunctionAlias(_ name: String, visiting: Set<String>) -> Bool {
-        if let cached = cache[name] { return cached }
-        guard !visiting.contains(name), let defs = typeAliases[name], !defs.isEmpty else {
-            return false
-        }
-        let nextVisiting = visiting.union([name])
-        let result = defs.allSatisfy { isFunctionType($0, visiting: nextVisiting) }
-        cache[name] = result
-        return result
-    }
-
-    var resolved: Set<String> = []
-    for name in typeAliases.keys where isFunctionAlias(name, visiting: []) {
-        resolved.insert(name)
-    }
-    return resolved
+    return chain.suffix(enclosingPath.count).elementsEqual(enclosingPath)
 }
 
 private final class NestedTypeRewriter: SyntaxRewriter {
@@ -247,12 +188,12 @@ private final class NestedTypeRewriter: SyntaxRewriter {
 }
 
 private final class PrivateNestedTypeFinder: SyntaxVisitor {
-    private let structName: String
+    private let enclosingPath: [String]
     private let privateTypeNames: Set<String>
     private(set) var hits: [(node: Syntax, name: String)] = []
 
-    init(structName: String, privateTypeNames: Set<String>) {
-        self.structName = structName
+    init(enclosingPath: [String], privateTypeNames: Set<String>) {
+        self.enclosingPath = enclosingPath
         self.privateTypeNames = privateTypeNames
         super.init(viewMode: .sourceAccurate)
     }
@@ -268,7 +209,7 @@ private final class PrivateNestedTypeFinder: SyntaxVisitor {
     override func visit(_ node: MemberTypeSyntax) -> SyntaxVisitorContinueKind {
         let name = unquotedIdentifier(node.name.text)
         if privateTypeNames.contains(name),
-            matchesEnclosingStructBase(node.baseType, structName: structName)
+            matchesEnclosingPath(node.baseType, enclosingPath: enclosingPath)
         {
             hits.append((Syntax(node), name))
         }

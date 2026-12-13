@@ -90,9 +90,9 @@ final class AppStateObserver: Sendable {
     fileprivate(set) var counters: [Counter]
     let ui: UIStateObserver
 
-    fileprivate init(counters: [Counter], ui: UIStateObserver) {
-        self.counters = counters
-        self.ui = ui
+    fileprivate init(_ _swiduxValue0: @autoclosure () -> [Counter], _ _swiduxValue1: UIStateObserver) {
+        self.counters = _swiduxValue0()
+        self.ui = _swiduxValue1
     }
 }
 
@@ -102,8 +102,8 @@ extension AppState: SwiduxObservable {
     @MainActor
     static func makeObserver(from state: AppState) -> AppStateObserver {
         AppStateObserver(
-            counters: state.counters,
-            ui: Swift.type(of: state.ui).makeObserver(from: state.ui)
+            state.counters,
+            Swift.type(of: state.ui).makeObserver(from: state.ui)
         )
     }
 

@@ -34,6 +34,7 @@
 /// the property is mutated in place or passed `inout`, but not when an
 /// initializer assigns it — and undo must reproduce the snapshot, not replay
 /// the side effects of an edit.
+@_documentation(visibility: private)
 public enum _SwiduxRestore {
     /// The restored value of a plain property: the snapshot's.
     public static func restored<Value>(_ current: Value, from snapshot: Value) -> Value {
@@ -63,6 +64,38 @@ public enum _SwiduxRestore {
         State.restoresOnUndo ? snapshot : current
     }
 
+    /// The restored array of identifiable nested state — `current` unchanged when
+    /// the element type opts out of undo restoration; otherwise preserves any
+    /// opted-out properties on elements matched by `id`.
+    public static func restored<State: SwiduxObservable & Identifiable>(
+        _ current: [State],
+        from snapshot: [State]
+    ) -> [State] {
+        guard State.restoresOnUndo else { return current }
+        if current == snapshot { return current }
+        var currentByID: [State.ID: ArraySlice<State>] = [:]
+        currentByID.reserveCapacity(current.count)
+        var grouped: [State.ID: [State]] = [:]
+        grouped.reserveCapacity(current.count)
+        for element in current {
+            grouped[element.id, default: []].append(element)
+        }
+        for (id, elements) in grouped {
+            currentByID[id] = elements[...]
+        }
+        var result: [State] = []
+        result.reserveCapacity(snapshot.count)
+        for snapshotElement in snapshot {
+            if var slice = currentByID[snapshotElement.id], let currentElement = slice.popFirst() {
+                currentByID[snapshotElement.id] = slice.isEmpty ? nil : slice
+                result.append(restored(currentElement, from: snapshotElement))
+            } else {
+                result.append(snapshotElement)
+            }
+        }
+        return result
+    }
+
     /// The restored dictionary of nested state — `current` unchanged when the
     /// value type opts out of undo restoration; otherwise restores snapshot
     /// entries while recursively preserving any opted-out fields inside values
@@ -72,6 +105,7 @@ public enum _SwiduxRestore {
         from snapshot: [Key: State]
     ) -> [Key: State] {
         guard State.restoresOnUndo else { return current }
+        if current == snapshot { return current }
         var result: [Key: State] = [:]
         result.reserveCapacity(snapshot.count)
         for (key, snapshotValue) in snapshot {

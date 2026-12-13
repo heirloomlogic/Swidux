@@ -317,4 +317,67 @@ struct StoreBindingTests {
         #expect(storeA.undoManager === manager2)
         #expect(storeB.undoManager === manager2)
     }
+
+    @Test("boundUndoManager restores surviving view manager on disappear")
+    @MainActor
+    func boundUndoManagerRestoresSurvivingViewOnDisappear() {
+        let store = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let manager1 = UndoManager()
+        let manager2 = UndoManager()
+        let tracker1 = BoundStoreTracker<BindingTestState, BindingTestAction>()
+        let tracker2 = BoundStoreTracker<BindingTestState, BindingTestAction>()
+
+        tracker1.bind(store: store, undoManager: manager1)
+        tracker2.bind(store: store, undoManager: manager2)
+        #expect(store.undoManager === manager2)
+
+        tracker2.detach(store: store, undoManager: manager2)
+        #expect(store.undoManager === manager1)
+
+        tracker1.detach(store: store, undoManager: manager1)
+        #expect(store.undoManager == nil)
+    }
+
+    @Test("isPresented and item bindings ignore redundant dismiss writes and support non-nil writes")
+    @MainActor
+    func isPresentedAndItemBindingsDeduplicateDismiss() {
+        var dispatchCount = 0
+        let store = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: { state, action in
+                dispatchCount += 1
+                return bindingTestReducer(state: &state, action: action)
+            }
+        )
+
+        let boolBinding = store.binding(isPresented: \.isSheetPresented, dismiss: .setSheetPresented(false))
+        boolBinding.wrappedValue = false
+        boolBinding.wrappedValue = true
+        #expect(dispatchCount == 0)
+
+        store.send(.setSheetPresented(true))
+        #expect(dispatchCount == 1)
+        boolBinding.wrappedValue = false
+        boolBinding.wrappedValue = false
+        #expect(dispatchCount == 2)
+
+        let firstID = UUID()
+        let secondID = UUID()
+        let itemBinding = store.binding(item: \.selectedID, dismiss: .setSelectedID(nil))
+        itemBinding.wrappedValue = nil
+        itemBinding.wrappedValue = firstID
+        #expect(dispatchCount == 2)
+
+        store.send(.setSelectedID(firstID))
+        #expect(itemBinding.wrappedValue == firstID)
+        itemBinding.wrappedValue = secondID
+        #expect(dispatchCount == 3)
+        itemBinding.wrappedValue = nil
+        itemBinding.wrappedValue = nil
+        #expect(dispatchCount == 4)
+        #expect(store.selectedID == nil)
+    }
 }

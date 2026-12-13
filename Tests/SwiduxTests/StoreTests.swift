@@ -753,6 +753,91 @@ struct StoreUndoManagerTests {
         #expect(!store.canUndo && !undoManager.canUndo)
         #expect(store.canRedo && undoManager.canRedo)
     }
+
+    @Test("UndoManager step eviction on maxDepth, clearUndoHistory, and Store deinit keep external steps")
+    func undoManagerSurgicalEvictionPreservesExternalTargets() {
+        final class ExternalTarget {
+            var undoCount = 0
+        }
+        let external = ExternalTarget()
+        let undoManager = UndoManager()
+        let entity = TestEntity(name: "v0")
+
+        do {
+            var initial = TestState()
+            initial.items = [entity]
+            let undo = UndoPlugin<TestState, TestAction>(maxDepth: 2, isUndoable: Self.isRename)
+            let store = Store(initialState: initial, reducer: testReducer, undo: undo)
+            store.undoManager = undoManager
+
+            event(undoManager) { undoManager.registerUndo(withTarget: external) { $0.undoCount += 1 } }
+            event(undoManager) { store.send(.rename(entity.id, "v1")) }
+            event(undoManager) { store.send(.rename(entity.id, "v2")) }
+            event(undoManager) { store.send(.rename(entity.id, "v3")) }
+
+            // Evicting "v1" from maxDepth: 2 must preserve the external step.
+            store.clearUndoHistory()
+            #expect(!store.canUndo && !store.canRedo)
+            #expect(undoManager.canUndo)
+            undoManager.undo()
+            #expect(external.undoCount == 1)
+            #expect(!undoManager.canUndo)
+        }
+
+        // Verify Store deinit also removes only its own steps on a shared manager.
+        do {
+            let deinitManager = UndoManager()
+            weak var weakStore: Store<TestState, TestAction>?
+            do {
+                var initial = TestState()
+                initial.items = [entity]
+                let store = Store(
+                    initialState: initial,
+                    reducer: testReducer,
+                    undo: UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+                )
+                store.undoManager = deinitManager
+                weakStore = store
+
+                event(deinitManager) { deinitManager.registerUndo(withTarget: external) { $0.undoCount += 1 } }
+                event(deinitManager) { store.send(.rename(entity.id, "temp")) }
+            }
+            #expect(weakStore == nil)
+            #expect(deinitManager.canUndo)
+            deinitManager.undo()
+            #expect(external.undoCount == 2)
+            #expect(!deinitManager.canUndo)
+        }
+    }
+
+    @Test("re-entrant undo followed by redo from a plugin hook runs in FIFO order")
+    func reentrantUndoAndRedoRunInFIFOOrder() {
+        let a = TestEntity(name: "a")
+        let holder = StoreHolder()
+        var triggered = false
+        let spy = SpyPlugin<TestState, TestAction>(
+            onAfterReduce: {
+                if !triggered {
+                    triggered = true
+                    holder.store?.undo()
+                    holder.store?.redo()
+                }
+            }
+        )
+        let undoPlugin = UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+        var initial = TestState()
+        initial.items = [a]
+        let store = Store(initialState: initial, reducer: testReducer, undo: undoPlugin, plugins: [spy])
+        holder.store = store
+        let undoManager = UndoManager()
+        store.undoManager = undoManager
+
+        event(undoManager) { store.send(.rename(a.id, "b")) }
+
+        #expect(store.items.first { $0.id == a.id }?.name == "b")
+        #expect(store.canUndo && undoManager.canUndo)
+        #expect(!store.canRedo && !undoManager.canRedo)
+    }
 }
 
 extension StoreTests {
@@ -813,6 +898,61 @@ extension StoreTests {
         store.send(.delete(UUID()))
 
         #expect(log.value == ["queued1", "cancelled", "queued2", "from-cancel"])
+    }
+
+    @Test("SwiduxPlugin.prepare mutates initial state before observer construction")
+    @MainActor
+    func pluginPrepareRunsBeforeObserverConstruction() {
+        @MainActor
+        final class PreparePlugin: SwiduxPlugin {
+            typealias State = TestState
+            typealias Action = TestAction
+
+            func prepare(state: inout TestState) {
+                state.extras = [TestEntity(name: "prepared")]
+            }
+        }
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, _ in nil },
+            plugins: [PreparePlugin()]
+        )
+
+        #expect(store.state.extras.map(\.name) == ["prepared"])
+        #expect(store.extras.map(\.name) == ["prepared"])
+    }
+
+    @Test("Cancelled waitForEffects releases Store cleanly while effects are running")
+    @MainActor
+    func cancelledWaitForEffectsReleasesStore() async throws {
+        weak var weakStore: Store<TestState, TestAction>?
+        var waiter: Task<Bool, any Error>?
+        do {
+            let store = Store<TestState, TestAction>(
+                initialState: TestState(),
+                reducer: { _, action in
+                    if case .noOp = action {
+                        return Effect { _ in try await Task.sleep(for: .seconds(60)) }
+                    }
+                    return nil
+                }
+            )
+            weakStore = store
+            store.send(.noOp)
+            #expect(await (try? store.waitForEffects(timeout: .milliseconds(10))) == false)
+            waiter = Task { @MainActor in
+                try await store.waitForEffects(timeout: .seconds(60))
+            }
+            await Task.yield()
+        }
+        waiter?.cancel()
+        _ = await waiter?.result
+        waiter = nil
+        for _ in 0..<20 where weakStore != nil {
+            await Task.yield()
+        }
+        #expect(weakStore == nil)
     }
 }
 

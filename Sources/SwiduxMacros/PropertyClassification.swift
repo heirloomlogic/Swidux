@@ -37,7 +37,61 @@ func diagnoseSkippedStoredProperties(
             context.diagnose(
                 Diagnostic(node: first, message: SwiduxDiagnostic.requiresTypeAnnotation))
         }
+        if varDecl.bindingSpecifier.tokenKind == .keyword(.let),
+            let pattern = first.pattern.as(IdentifierPatternSyntax.self),
+            let initializer = first.initializer,
+            !isCompileTimeConstantLiteral(initializer.value)
+        {
+            context.diagnose(
+                Diagnostic(
+                    node: initializer.value,
+                    message: SwiduxDiagnostic.nonLiteralConstantDefault(
+                        name: unquotedIdentifier(pattern.identifier.text))))
+        }
     }
+}
+
+/// Whether `expr` is a pure compile-time literal expression with no runtime calls,
+/// member accesses, or string interpolations that could produce fresh values on restore.
+func isCompileTimeConstantLiteral(_ expr: ExprSyntax) -> Bool {
+    if expr.is(BooleanLiteralExprSyntax.self)
+        || expr.is(IntegerLiteralExprSyntax.self)
+        || expr.is(FloatLiteralExprSyntax.self)
+        || expr.is(NilLiteralExprSyntax.self)
+    {
+        return true
+    }
+    if let stringLiteral = expr.as(StringLiteralExprSyntax.self) {
+        return stringLiteral.segments.allSatisfy { $0.is(StringSegmentSyntax.self) }
+    }
+    if let prefix = expr.as(PrefixOperatorExprSyntax.self) {
+        let op = prefix.operator.tokenKind
+        if op == .prefixOperator("-") || op == .prefixOperator("+") {
+            return prefix.expression.is(IntegerLiteralExprSyntax.self)
+                || prefix.expression.is(FloatLiteralExprSyntax.self)
+        }
+        if op == .prefixOperator("!") {
+            return prefix.expression.is(BooleanLiteralExprSyntax.self)
+        }
+        return false
+    }
+    if let array = expr.as(ArrayExprSyntax.self) {
+        return array.elements.allSatisfy { isCompileTimeConstantLiteral($0.expression) }
+    }
+    if let dict = expr.as(DictionaryExprSyntax.self) {
+        switch dict.content {
+        case .colon:
+            return true
+        case .elements(let list):
+            return list.allSatisfy {
+                isCompileTimeConstantLiteral($0.key) && isCompileTimeConstantLiteral($0.value)
+            }
+        }
+    }
+    if let tuple = expr.as(TupleExprSyntax.self) {
+        return tuple.elements.allSatisfy { isCompileTimeConstantLiteral($0.expression) }
+    }
+    return false
 }
 
 /// Flags every stored property declared under `#if`, at any depth.
@@ -242,6 +296,12 @@ func classifyProperties(
             let typeAnnotation = binding.typeAnnotation
         else { return nil }
 
+        let isConstant = keyword == .keyword(.let)
+        let defaultValue = binding.initializer?.value
+        if isConstant, let defaultValue, !isCompileTimeConstantLiteral(defaultValue) {
+            return nil
+        }
+
         let name = pattern.identifier.text
         let typeSyntax = typeAnnotation.type
         let observerTypeSyntax = qualifyNestedTypes(
@@ -249,8 +309,6 @@ func classifyProperties(
             of: structDecl,
             nestedTypeNames: resolvedNestedTypeNames
         )
-        let isConstant = keyword == .keyword(.let)
-        let defaultValue = binding.initializer?.value
 
         let hasNested = varDecl.attributes.contains { attr in
             guard case .attribute(let attrSyntax) = attr else { return false }

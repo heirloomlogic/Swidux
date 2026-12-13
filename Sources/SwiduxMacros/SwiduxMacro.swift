@@ -37,6 +37,8 @@ extension SwiduxMacro: PeerMacro {
         diagnosePrivateNestedTypes(
             of: structDecl,
             in: properties.map(\.typeSyntax),
+            privateNestedTypeNames: nestedDeclarations.privateNestedTypeNames,
+            enclosingPath: enclosingTypePath(of: structDecl, lexicalContext: context.lexicalContext),
             in: context
         )
 
@@ -101,8 +103,7 @@ extension SwiduxMacro: PeerMacro {
                 properties: properties,
                 accessLevel: accessLevel,
                 useExplicitClassAccess: useExplicitClassAccess,
-                availability: availability,
-                nestedFunctionTypeAliases: nestedDeclarations.nestedFunctionTypeAliases
+                availability: availability
             )
         ]
     }
@@ -127,7 +128,7 @@ extension SwiduxMacro: ExtensionMacro {
             return []
         }
 
-        let properties = classifyProperties(of: structDecl)
+        let properties = classifyProperties(of: structDecl, nestedTypeNames: [])
         let accessLevel = peerAccessLevel(of: structDecl, in: context.lexicalContext)
         let availability = availabilityAttributes(
             of: structDecl,

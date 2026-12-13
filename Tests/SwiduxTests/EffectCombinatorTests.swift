@@ -456,4 +456,95 @@ struct EffectCombinatorTests {
         try await poll(until: { log.value.contains("finished-B") })
         #expect(log.value == ["finished-B"])
     }
+
+    @Test("Composite cancellable Effect.merge cancels prior inner cancelInFlight scope synchronously")
+    @MainActor
+    func compositeCancellableSynchronizesInnerCancelInFlight() async throws {
+        let log = SendableBox<[String]>([])
+        let gate1 = AsyncStream<Void>.makeStream()
+        let gate2 = AsyncStream<Void>.makeStream()
+        defer {
+            gate1.continuation.finish()
+            gate2.continuation.finish()
+        }
+        var dispatchCount = 0
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    dispatchCount += 1
+                    let current = dispatchCount
+                    let gate = current == 1 ? gate1 : gate2
+                    let inner = Effect<TestAction>.cancellable(
+                        id: "shared-inner",
+                        cancelInFlight: true,
+                        onCancel: .effectAction("cancelled-\(current)")
+                    ) { send in
+                        for await _ in gate.stream { break }
+                        await send(.effectAction("finished-\(current)"))
+                    }
+                    return Effect.merge(inner)?.cancellable(id: "outer-\(current)")
+                case .effectAction(let msg):
+                    log.value.append(msg)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.noOp)
+        store.send(.noOp)
+        gate1.continuation.yield()
+        gate2.continuation.yield()
+        try await poll(until: { !store.hasInFlightEffects })
+
+        #expect(log.value == ["finished-2"])
+    }
+
+    @Test("A non-cancellation error in a later merged child leaves earlier siblings running")
+    @MainActor
+    func laterMergedChildErrorDoesNotAbortEarlierSibling() async throws {
+        struct Boom: Error {}
+        let log = SendableBox<[String]>([])
+        let releaseA = AsyncStream<Void>.makeStream()
+        let failedB = AsyncStream<Void>.makeStream()
+        defer {
+            releaseA.continuation.finish()
+            failedB.continuation.finish()
+        }
+
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    let siblingA = Effect<TestAction>.cancellable(id: "siblingA") { send in
+                        for await _ in releaseA.stream { break }
+                        try Task.checkCancellation()
+                        await send(.effectAction("finished-A"))
+                    }
+                    let throwingB = Effect<TestAction> { _ in
+                        failedB.continuation.yield()
+                        throw Boom()
+                    }
+                    return Effect.merge(siblingA, throwingB)?.cancellable(id: "outer")
+                case .effectAction(let msg):
+                    log.value.append(msg)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+
+        store.send(.noOp)
+        for await _ in failedB.stream { break }
+        try await Task.sleep(for: .milliseconds(20))
+        releaseA.continuation.yield()
+        try await poll(until: { log.value == ["finished-A"] })
+        #expect(log.value == ["finished-A"])
+    }
 }

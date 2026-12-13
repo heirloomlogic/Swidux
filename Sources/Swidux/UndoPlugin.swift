@@ -34,9 +34,32 @@
 /// ```
 @MainActor
 public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
-    private var undoStack: [State] = []
+    /// Per-step target token registered with platform `UndoManager` so individual
+    /// steps evicted past `maxDepth` can be removed cleanly without disturbing
+    /// newer steps or external edits sharing the same `UndoManager`.
+    package final class UndoStepTarget: Sendable {
+        package init() {}
+    }
+
+    package struct RecordResult: Sendable {
+        package let opened: UndoStepTarget?
+        package let evicted: [UndoStepTarget]
+    }
+
+    package struct StepResult: Sendable {
+        package let state: State
+        package let target: UndoStepTarget
+        package let evicted: UndoStepTarget?
+    }
+
+    private struct SnapshotEntry {
+        let state: State
+        let target: UndoStepTarget
+    }
+
+    private var undoStack: [SnapshotEntry] = []
     private var undoHead = 0
-    private var redoStack: [State] = []
+    private var redoStack: [SnapshotEntry] = []
     private var lastWasCoalescing = false
     private let maxDepth: Int
 
@@ -87,6 +110,12 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         actionNameProvider?(action)
     }
 
+    /// All active platform `UndoManager` target tokens currently held in the
+    /// undo or redo stacks.
+    package var activeTargets: [UndoStepTarget] {
+        undoStack[undoHead...].map(\.target) + redoStack.map(\.target)
+    }
+
     /// Discards all recorded undo and redo history.
     package func clear() {
         undoStack.removeAll()
@@ -104,27 +133,40 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     /// tells the edits apart, so letting a non-undoable action through would
     /// merge edits to different items into one undo step.
     package func record(state: State, action: Action) {
+        _ = recordStep(state: state, action: action)
+    }
+
+    /// Snapshots `state` when `isUndoable(action)` returns `true`, returning any
+    /// newly opened step token and any step tokens evicted from the undo ring or
+    /// cleared redo stack.
+    package func recordStep(state: State, action: Action) -> RecordResult {
         let coalescing = isCoalescing(action)
         guard isUndoable(action) else {
             if !coalescing { lastWasCoalescing = false }
-            return
+            return RecordResult(opened: nil, evicted: [])
         }
 
+        var opened: UndoStepTarget?
+        var evicted = redoStack.map(\.target)
         if maxDepth <= 0 {
             // Undo is disabled: clear redo and track coalescing without
             // keeping a snapshot or advancing `snapshotCount`.
         } else if coalescing && lastWasCoalescing {
             // Skip — keep the original pre-coalesce snapshot
         } else {
-            undoStack.append(state)
+            let target = UndoStepTarget()
+            undoStack.append(SnapshotEntry(state: state, target: target))
             snapshotCount += 1
+            opened = target
             if (undoStack.count - undoHead) > maxDepth {
+                evicted.append(undoStack[undoHead].target)
                 undoHead += 1
                 compactUndoStackIfNeeded()
             }
         }
         redoStack.removeAll()
         lastWasCoalescing = coalescing
+        return RecordResult(opened: opened, evicted: evicted)
     }
 
     /// Restores the previous state, honoring `SwiduxObservable.restoresOnUndo`.
@@ -135,6 +177,11 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     ///   opted-out slices).
     /// - Returns: The restored state, or `nil` if nothing to undo.
     package func undo(current: State) -> State? {
+        undoStep(current: current)?.state
+    }
+
+    /// Restores the previous state along with the step's `UndoStepTarget`.
+    package func undoStep(current: State) -> StepResult? {
         guard canUndo, let previous = undoStack.popLast() else { return nil }
         if undoHead >= undoStack.count {
             undoStack.removeAll()
@@ -142,11 +189,11 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         } else {
             compactUndoStackIfNeeded()
         }
-        redoStack.append(current)
+        redoStack.append(SnapshotEntry(state: current, target: previous.target))
         lastWasCoalescing = false
         var restored = current
-        State.applyRestore(from: previous, to: &restored)
-        return restored
+        State.applyRestore(from: previous.state, to: &restored)
+        return StepResult(state: restored, target: previous.target, evicted: nil)
     }
 
     /// Re-applies a previously undone state, honoring `SwiduxObservable.restoresOnUndo`.
@@ -157,18 +204,26 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     ///   opted-out slices).
     /// - Returns: The restored state, or `nil` if nothing to redo.
     package func redo(current: State) -> State? {
+        redoStep(current: current)?.state
+    }
+
+    /// Re-applies a previously undone state along with the step's
+    /// `UndoStepTarget` and any step evicted past `maxDepth`.
+    package func redoStep(current: State) -> StepResult? {
         guard let next = redoStack.popLast() else { return nil }
+        var evicted: UndoStepTarget?
         if maxDepth > 0 {
-            undoStack.append(current)
+            undoStack.append(SnapshotEntry(state: current, target: next.target))
             if (undoStack.count - undoHead) > maxDepth {
+                evicted = undoStack[undoHead].target
                 undoHead += 1
                 compactUndoStackIfNeeded()
             }
         }
         lastWasCoalescing = false
         var restored = current
-        State.applyRestore(from: next, to: &restored)
-        return restored
+        State.applyRestore(from: next.state, to: &restored)
+        return StepResult(state: restored, target: next.target, evicted: evicted)
     }
 
     private func compactUndoStackIfNeeded() {

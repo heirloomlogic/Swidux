@@ -119,9 +119,59 @@ package final class FetchFailureLog: Sendable {
             let nsError = error as NSError
             raw = "\(nsError.domain) error \(nsError.code)"
         }
-        return sanitize(raw)
+        return sanitize(scrubEmbeddedURLs(in: raw))
     }
 
+    /// Redacts query, fragment, user, and password from any embedded HTTP(S) URL
+    /// inside an error description (for example `LocalizedError` or `URLError`
+    /// strings built by custom URL protocols or proxies).
+    private static func scrubEmbeddedURLs(in text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            let remaining = text[cursor...]
+            let httpRange = remaining.range(of: "http://", options: .caseInsensitive)
+            let httpsRange = remaining.range(of: "https://", options: .caseInsensitive)
+            let nextScheme: Range<String.Index>?
+            switch (httpRange, httpsRange) {
+            case (let a?, let b?):
+                nextScheme = a.lowerBound <= b.lowerBound ? a : b
+            case (let a?, nil):
+                nextScheme = a
+            case (nil, let b?):
+                nextScheme = b
+            case (nil, nil):
+                nextScheme = nil
+            }
+            guard let schemeRange = nextScheme else {
+                result.append(contentsOf: remaining)
+                break
+            }
+            result.append(contentsOf: text[cursor..<schemeRange.lowerBound])
+            var urlEnd = schemeRange.upperBound
+            while urlEnd < text.endIndex, !text[urlEnd].isWhitespace {
+                urlEnd = text.index(after: urlEnd)
+            }
+            var candidateEnd = urlEnd
+            while candidateEnd > schemeRange.upperBound {
+                let prev = text.index(before: candidateEnd)
+                guard Self.trailingURLPunctuation.contains(text[prev]) else { break }
+                candidateEnd = prev
+            }
+            let rawCandidate = String(text[schemeRange.lowerBound..<candidateEnd])
+            if let parsed = URL(string: rawCandidate) {
+                result.append(loggable(parsed))
+            } else {
+                result.append("(redacted URL)")
+            }
+            result.append(contentsOf: text[candidateEnd..<urlEnd])
+            cursor = urlEnd
+        }
+        return result
+    }
+
+    private static let trailingURLPunctuation: Set<Character> = [".", ",", ";", ")", "]", "'", "\""]
     private static let forbiddenLogScalars = CharacterSet.controlCharacters.union(.newlines)
 
     /// Replaces newlines and control characters with spaces so error summaries

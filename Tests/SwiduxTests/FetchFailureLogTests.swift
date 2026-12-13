@@ -166,4 +166,20 @@ struct FetchFailureLogTests {
         #expect(summary.contains("flag"))
         #expect(summary.contains("missing"))
     }
+
+    @Test("embedded URLs inside error debug descriptions are scrubbed of credentials, query, and fragment")
+    func embeddedURLsInsideErrorSummariesAreScrubbed() {
+        let context = DecodingError.Context(
+            codingPath: [],
+            debugDescription:
+                "redirected to https://user:s3cret@config.example.test/flags?token=tok#frag and http://localhost:8080/health?k=1"
+        )
+        let summary = FetchFailureLog.summary(of: DecodingError.dataCorrupted(context))
+
+        for leaked in ["user", "s3cret", "token", "tok", "frag", "k=1"] {
+            #expect(!summary.contains(leaked), "leaked \(leaked) into \(summary)")
+        }
+        #expect(summary.contains("https://config.example.test/flags"))
+        #expect(summary.contains("http://localhost:8080/health"))
+    }
 }
