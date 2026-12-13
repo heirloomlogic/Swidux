@@ -984,6 +984,7 @@ private nonisolated struct RestorableHashableChild: Hashable, Sendable {
 private nonisolated struct BacktickLeafCollisionState: Equatable, Sendable {
     var `default`: Int = 0
     var `class`: String = "a"
+    // swift-format-ignore: NeverUseImplicitlyUnwrappedOptionals
     var `switch`: String! = "u"
     // swift-format-ignore: NoLeadingUnderscores
     var _swiduxBacking0: Int = 99
