@@ -954,6 +954,96 @@ extension ParentalGatePluginTests {
             #expect(zeroState.parental.cooldownUntil == nil)
         }
     }
+
+    @Test("retryHydrationIfNeeded does not resurrect stale pre-cooldown counts onto a surviving live cooldown")
+    func retryHydrationDoesNotResurrectStalePreCooldownCounts() async throws {
+        let kv = FailableSecureKeyValueStore()
+        kv.setAllowWrites(true)
+        let staleChallenge = MathChallenge(left: 11, right: 22, op: .plus)
+        kv.setValue(
+            ParentalGateLockout(
+                ParentalGateState(
+                    challenge: staleChallenge,
+                    attempts: 2,
+                    cooldownUntil: nil,
+                    regenerations: 1
+                )
+            ),
+            for: .parentalGateLockout
+        )
+        kv.setAllowReads(false)
+        kv.setAllowWrites(false)
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let plugin = makePlugin(
+            attemptLimit: 3,
+            cooldown: .seconds(3600),
+            maxRegenerations: 1,
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kv
+        )
+        var state = TestState(
+            parental: .hydrated(from: kv, now: t0, systemUptime: 5_000)
+        )
+        #expect(state.parental.needsHydrationRetry == true)
+
+        // While Keychain is still unreadable, hit attemptLimit in memory to start a fresh
+        // cooldown and clear pre-cooldown counts/challenge, then dismiss before unlocking.
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        _ = plugin.reduce(state: &state, action: .parental(.dismiss))
+        #expect(state.parental.attempts == 0)
+        #expect(state.parental.regenerations == 0)
+        #expect(state.parental.retainedChallenge == nil)
+        let liveCooldown = try #require(state.parental.cooldownUntil)
+
+        // Keychain unlocks with the older non-cooldown lockout; rehydration must preserve the
+        // live cooldown's cleared counts and not resurrect stale attempts/regenerations/challenge.
+        kv.setAllowReads(true)
+        kv.setAllowWrites(true)
+        _ = plugin.reduce(state: &state, action: .parental(.dismiss))
+        #expect(state.parental.needsHydrationRetry == false)
+        #expect(state.parental.cooldownUntil == liveCooldown)
+        #expect(state.parental.attempts == 0)
+        #expect(state.parental.regenerations == 0)
+        #expect(state.parental.retainedChallenge == nil)
+
+        await plugin.flush()
+        let persisted = try #require(kv.value(.parentalGateLockout))
+        #expect(persisted.attempts == 0)
+        #expect(persisted.regenerations == nil)
+        #expect(persisted.activeChallenge == nil)
+        #expect(persisted.cooldownUntil == liveCooldown)
+
+        // Re-requesting while in cooldown generates a fresh challenge, not the stale one.
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        #expect(state.parental.challenge == fixedChallenge)
+
+        // Once the cooldown expires, a single wrong answer must record attempts == 1 rather than
+        // immediately triggering a second full cooldown.
+        let postExpiryNow = t0.addingTimeInterval(3601)
+        let postExpiryUptime: TimeInterval = 5_000 + 3601
+        let postPlugin = makePlugin(
+            attemptLimit: 3,
+            cooldown: .seconds(3600),
+            maxRegenerations: 1,
+            now: { postExpiryNow },
+            uptime: { postExpiryUptime },
+            keyValueStore: kv
+        )
+        var postState = TestState(
+            parental: .hydrated(from: kv, now: postExpiryNow, systemUptime: postExpiryUptime)
+        )
+        #expect(postState.parental.cooldownUntil == nil)
+        #expect(postState.parental.attempts == 0)
+        _ = postPlugin.reduce(state: &postState, action: .parental(.request(reason: "buy")))
+        _ = postPlugin.reduce(state: &postState, action: .parental(.submitAnswer(999)))
+        #expect(postState.parental.attempts == 1)
+        #expect(postState.parental.cooldownUntil == nil)
+    }
 }
 
 private final class FailableSecureKeyValueStore: SecureKeyValueStore {

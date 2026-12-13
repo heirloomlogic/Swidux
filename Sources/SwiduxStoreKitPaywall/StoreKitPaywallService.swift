@@ -902,7 +902,7 @@ public actor StoreKitPaywallService: PaywallService {
         }
     }
 
-    private func refreshAfterTrialExpiry(
+    func refreshAfterTrialExpiry(
         taskID: UUID,
         observedWallClock: Date? = nil,
         retryAttempt: Int = 0

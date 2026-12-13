@@ -42,7 +42,7 @@ The plugin rejects unknown `version` values and falls back to the last-known-goo
 
 ### Schema evolution
 
-Each entry in `flags` decodes on its own. An entry whose `type` the running build doesn't know is skipped, and the rest of the document applies; a read of the skipped flag behaves as if the flag were absent from the config. Each skipped entry is logged at error level to the `swidux` subsystem, `featureflags` category, with the flag key and type public.
+Each entry in `flags` decodes on its own. An entry whose `type` the running build doesn't know is skipped, and the rest of the document applies; a read of the skipped flag behaves as if the flag were absent from the config. Up to five sanitized skipped entries (sorted by flag key) are logged at error level to the `swidux` subsystem, `featureflags` category, with the sanitized flag key and type public, plus an error-level remainder count when more than five entries have unknown types.
 
 An entry with a known type and a malformed body still rejects the whole document, as does an entry with no `type`. A rollout outside 0–100, variant weights that don't sum to 100, or a `value` that isn't a JSON scalar is a publishing error, not a newer schema, so the plugin keeps its last-known-good config.
 
@@ -226,7 +226,7 @@ The plugin bounds every fetch with its `fetchTimeout:` init parameter (default `
 
 `HTTPFeatureFlagsService` decodes remote JSON over an ephemeral `URLSession` by default (persistent caches and cookies disabled when `session:` is `nil`) and exposes a SHA-256 hex digest of its endpoint URL as `cacheScope`. Apps host their JSON anywhere — static file on a CDN, Cloudflare Worker, their own server. Zero backend infrastructure required. See <doc:HostingRemoteConfig> for what the server must return in each case.
 
-The URL must be **HTTPS** (`http` is allowed only for `localhost`, `127.0.0.1`, and `::1` development servers; anything else is a precondition failure at init). Responses over 1 MB, non-2xx statuses, `version != 1`, configs exceeding `2_048` flags, and malformed variant definitions (empty array, > 256 variants, negative weights, weights not summing to 100) fail decoding (and unknown-type warnings are sanitized and capped at five per decode plus a remainder summary) — in every case the plugin keeps its last-known-good cached config.
+The URL must be **HTTPS** (`http` is allowed only for `localhost`, `127.0.0.1`, and `::1` development servers; anything else is a precondition failure at init). Responses over 1 MB, non-2xx statuses, `version != 1`, configs exceeding `2_048` flags, and malformed variant definitions (empty array, > 256 variants, negative weights, weights not summing to 100) fail decoding (and unknown-type error logs are sanitized and capped at five per decode plus a remainder summary) — in every case the plugin keeps its last-known-good cached config.
 
 For Xcode Previews, deterministic tests, or bundled-config prototypes, pass `StaticFeatureFlagsService(config:)` to return an in-memory `FeatureFlagsConfig` without hitting the network.
 

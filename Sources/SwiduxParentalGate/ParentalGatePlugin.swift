@@ -269,14 +269,16 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             case (.some, nil), (nil, nil):
                 break
             }
-            state.attempts = max(state.attempts, max(0, lockout.attempts))
-            if !cooldownExpiredBetweenLaunches {
-                state.regenerations = max(
-                    state.regenerations,
-                    max(0, lockout.regenerations ?? 0)
-                )
-                if state.challenge == nil && state.retainedChallenge == nil {
-                    state.retainedChallenge = lockout.activeChallenge
+            if state.cooldownUntil == nil || mergedNewCooldown {
+                state.attempts = max(state.attempts, max(0, lockout.attempts))
+                if !cooldownExpiredBetweenLaunches {
+                    state.regenerations = max(
+                        state.regenerations,
+                        max(0, lockout.regenerations ?? 0)
+                    )
+                    if state.challenge == nil && state.retainedChallenge == nil {
+                        state.retainedChallenge = lockout.activeChallenge
+                    }
                 }
             }
             state.needsHydrationRetry = false

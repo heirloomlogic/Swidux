@@ -246,13 +246,17 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             onCancel: .refreshCancelled
         ) { send in
             let guardedSend: @Sendable (FeatureFlagsAction) async -> Void = { action in
-                let isCancellationReport: Bool =
-                    if case .refreshCancelled = action { true } else { false }
                 await MainActor.run {
-                    guard isCancellationReport || !Task.isCancelled,
-                        refreshGeneration.active == token
-                    else { return }
-                    send(action)
+                    guard refreshGeneration.active == token else { return }
+                    switch action {
+                    case .refreshCancelled:
+                        send(.refreshCancelled)
+                    case .refreshSucceeded, .refreshFailed:
+                        send(Task.isCancelled ? .refreshCancelled : action)
+                    default:
+                        guard !Task.isCancelled else { return }
+                        send(action)
+                    }
                 }
             }
             do {
@@ -260,6 +264,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
                 if !config.isValid, let errorMessage = config.validationErrorMessage() {
                     throw InvalidFeatureFlagsConfig(message: errorMessage)
                 }
+                try Task.checkCancellation()
                 let fetchedAt = await now()
                 await guardedSend(.refreshSucceeded(config, fetchedAt: fetchedAt))
             } catch let error
@@ -269,9 +274,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             {
                 await guardedSend(.refreshCancelled)
             } catch {
-                await MainActor.run {
-                    guard refreshGeneration.active == token else { return }
+                let stillActive = await MainActor.run {
+                    guard !Task.isCancelled, refreshGeneration.active == token else { return false }
                     failureLog.failed(error, endpoint: endpoint)
+                    return true
+                }
+                guard stillActive else {
+                    if Task.isCancelled {
+                        await guardedSend(.refreshCancelled)
+                    }
+                    return
                 }
                 await guardedSend(.refreshFailed(FetchFailureLog.summary(of: error)))
             }
