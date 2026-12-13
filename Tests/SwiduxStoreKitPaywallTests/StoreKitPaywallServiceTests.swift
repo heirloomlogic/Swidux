@@ -873,14 +873,14 @@ struct StoreKitPaywallServiceTests {
         )
         await service.startListening()
 
-        // Connect and disconnect a short-lived subscriber.
-        var iterator: AsyncStream<EntitlementSnapshot>.AsyncIterator? =
-            service.customerInfoStream().makeAsyncIterator()
-        _ = await iterator?.next()
-        iterator = nil
-        while await service.activeContinuationCount > 0 {
-            await Task.yield()
+        // Connect and disconnect a short-lived subscriber inside its own Task so ARC
+        // releases the temporary AsyncStream immediately on completion.
+        let subscriber = Task {
+            var iterator = service.customerInfoStream().makeAsyncIterator()
+            return await iterator.next()
         }
+        _ = await subscriber.value
+        try await waitForCondition { await service.activeContinuationCount == 0 }
 
         // Deliver a transaction while zero stream subscribers are attached;
         // explicit listening keeps the listener alive and finishes it.
@@ -1744,9 +1744,7 @@ struct StoreKitPaywallServiceTests {
                 postResetReceived.withLock { $0.append(snapshot) }
             }
         }
-        while await resetService.activeContinuationCount == 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await resetService.activeContinuationCount > 0 }
         postResetTask.cancel()
         await postResetTask.value
         #expect(postResetReceived.withLock { $0 }.isEmpty)
@@ -1882,9 +1880,7 @@ struct StoreKitPaywallServiceTests {
         )
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
-        while await service.activeContinuationCount == 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await service.activeContinuationCount > 0 }
 
         await backend.setGracePeriodError(nil)
         await backend.setEntitlements([
@@ -2556,9 +2552,7 @@ struct StoreKitPaywallServiceTests {
         }
         let first = await subscriber1.value
         #expect(first?.hasPermanentLicense == false)
-        while await service.activeContinuationCount > 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await service.activeContinuationCount == 0 }
 
         // Background purchase lands while zero stream subscribers are attached.
         let finishTracker = FinishTracker()
@@ -3029,22 +3023,19 @@ struct StoreKitPaywallServiceTests {
         )
 
         // 1. Online subscriber populates lastBroadcast with billing-grace Pro snapshot, then disconnects.
-        do {
+        let subscriber1 = Task {
             var iter1 = service.customerInfoStream().makeAsyncIterator()
-            let first = try #require(await iter1.next())
-            #expect(first.isInBillingGracePeriod == true)
-            #expect(first.isPro == true)
+            return await iter1.next()
         }
-        while await service.activeContinuationCount > 0 {
-            await Task.yield()
-        }
+        let first = try #require(await subscriber1.value)
+        #expect(first.isInBillingGracePeriod == true)
+        #expect(first.isPro == true)
+        try await waitForCondition { await service.activeContinuationCount == 0 }
 
         // 2. While offline, a new subscriber attaches without receiving an initial value.
         await backend.setGracePeriodError(URLError(.notConnectedToInternet))
         var iter2 = service.customerInfoStream().makeAsyncIterator()
-        while await service.activeContinuationCount == 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await service.activeContinuationCount > 0 }
 
         // 3. Recovery produces the exact same snapshot (== lastBroadcast); iter2 must still receive it.
         await backend.setGracePeriodError(nil)
@@ -4015,6 +4006,19 @@ private actor FakeStoreKitBackend: StoreKitBackend {
 }
 
 private struct TimeoutError: Error {}
+
+private func waitForCondition(
+    timeout: Duration = .seconds(5),
+    _ predicate: () async -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !(await predicate()) {
+        guard ContinuousClock.now < deadline else {
+            throw TimeoutError()
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
 
 private actor SleepGate {
     private var sleeper: CheckedContinuation<Void, any Error>?
