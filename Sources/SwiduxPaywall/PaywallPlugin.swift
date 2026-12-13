@@ -5,14 +5,15 @@
 
 public import Foundation
 public import Swidux
+import os
 
-#if os(watchOS)
-import WatchKit
-#elseif canImport(UIKit)
+#if !os(watchOS) && canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
 import AppKit
 #endif
+
+private let paywallLogger = Logger(subsystem: "swidux", category: "paywall")
 
 /// A Swidux plugin that manages paywall state and entitlement checking.
 @MainActor
@@ -51,7 +52,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
 
     private static func defaultOpenURL(_ url: URL) async {
         #if os(watchOS)
-        WKApplication.shared().openSystemURL(url)
+        paywallLogger.notice("System URL opening for subscriptions is unavailable on watchOS.")
         #elseif canImport(UIKit)
         let selector = NSSelectorFromString("sharedApplication")
         guard
@@ -90,6 +91,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             state.requestedReason = reason
 
         case .dismiss:
+            guard state.requestedReason != nil else { return nil }
             state.requestedReason = nil
             return .send(.refreshCustomerInfo)
 
@@ -99,7 +101,11 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             let service = self.service
             let requests = self.requests
             let streamID = requests.beginStream()
-            return .cancellable(id: ObserveCustomerInfoID(), onCancel: .customerInfoStreamEnded) { send in
+            return .cancellable(
+                id: ObserveCustomerInfoID(),
+                cancelInFlight: true,
+                onCancel: .customerInfoStreamEnded(streamID: streamID)
+            ) { send in
                 for await snapshot in service.customerInfoStream() {
                     if Task.isCancelled { break }
                     await MainActor.run {
@@ -109,16 +115,16 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                     }
                     if Task.isCancelled { break }
                 }
-                // A finished stream is not an entitlement update, so clear
-                // stream tracking once it terminates normally.
+                // A finished stream is not an entitlement update, so dispatch
+                // stream termination for the reducer to clear stream tracking.
                 await MainActor.run {
-                    guard !Task.isCancelled, requests.endStream(streamID) else { return }
-                    send(.customerInfoStreamEnded)
+                    guard !Task.isCancelled, requests.isCurrentStream(streamID) else { return }
+                    send(.customerInfoStreamEnded(streamID: streamID))
                 }
             }
 
-        case .customerInfoStreamEnded:
-            requests.clearStream()
+        case .customerInfoStreamEnded(let streamID):
+            _ = requests.endStream(streamID)
 
         case .refreshCustomerInfo:
             state.isLoading = true
@@ -153,6 +159,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             state.error = nil
 
         case .refreshFailed(let message):
+            requests.failCurrentRead()
             state.isLoading = requests.isLoading
             state.error = message
 
@@ -187,7 +194,7 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
             let wasObserving = requests.isObservingStream
             let restoreIDs = requests.activeRestoreIDs
             state = PaywallState()
-            requests.reset(suppressingStreamEndReport: wasObserving)
+            requests.reset()
             _ = service.clearCache()
             var cancellations: [Effect<PaywallAction>] = [
                 .cancel(id: PaywallRefreshEffectID(pluginID: pluginID))
@@ -314,7 +321,6 @@ private final class PaywallRequestGeneration {
     /// Requests cleared by `Store.cancelEffects()` whose `onCancel` `.refreshCancelled`
     /// action is about to arrive synchronously.
     private var cancelledAwaitingReport: Set<UUID> = []
-    private var suppressedStreamEndReports = 0
     private(set) var hasResolved = false
 
     private struct Restore {
@@ -355,36 +361,26 @@ private final class PaywallRequestGeneration {
         return true
     }
 
-    func clearStream() {
-        if suppressedStreamEndReports > 0 {
-            suppressedStreamEndReports -= 1
-            return
-        }
-        activeStreamID = nil
-    }
-
     /// Cancels in-flight request/stream tracking during `Store.cancelEffects()`
     /// while preserving `hasResolved` so delayed cache seeds cannot overwrite an
     /// already-resolved live entitlement.
     func cancelInFlight() {
         cancelledAwaitingReport.formUnion(inFlightRequestIDs)
-        if activeStreamID != nil {
-            suppressedStreamEndReports += 1
-        }
         currentRead = nil
         restores.removeAll()
         activeStreamID = nil
     }
 
-    func reset(suppressingStreamEndReport: Bool = false) {
-        if suppressingStreamEndReport {
-            suppressedStreamEndReports += 1
-        }
+    func reset() {
         currentRead = nil
         restores.removeAll()
         activeStreamID = nil
         cancelledAwaitingReport.removeAll()
         hasResolved = false
+    }
+
+    func failCurrentRead() {
+        currentRead = nil
     }
 
     func beginRead() -> UUID {

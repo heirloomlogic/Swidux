@@ -95,7 +95,7 @@ let store = Store(
   - Removed `Trial.duration(_:)`; `Trial.days(_:anchor:)`, `Trial.weeks(_:anchor:)`, and `Trial(duration:anchor:)` require an explicit `anchor:`.
 - **`Grandfather` & `StoreKitPaywallRule`:**
   - `StoreKitPaywallRule` is now sealed (external conformances are prevented by `ruleSeal`).
-  - Replace `Grandfather(beforeAppVersion:)` and `grandfatherBeforeAppVersion:` with `Grandfather(originalAppVersionBefore:)` (or the per-platform cascading initializers `Grandfather(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(tvOSBuildBefore:visionOSBuildBefore:)`, or `Grandfather(visionOSBuildBefore:)`, which require at least one platform cutoff, make `originalAppVersionBefore` optional `String?`, evaluate `AppTransaction.originalPlatform` at runtime, and fail closed for omitted or unrecognized platforms) and `grandfather:`.
+  - Replace `Grandfather(beforeAppVersion:)` and `grandfatherBeforeAppVersion:` with the cascading per-platform initializers (`Grandfather(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(tvOSBuildBefore:visionOSBuildBefore:)`, or `Grandfather(visionOSBuildBefore:)`, requiring at least one platform cutoff, evaluating `AppTransaction.originalPlatform` at runtime, and failing closed for omitted or unrecognized platforms) and `grandfather:`.
 
 ```swift
 // Before (2.x)
@@ -109,7 +109,7 @@ let service = StoreKitPaywallService {
 let service = StoreKitPaywallService {
     Lifetime("com.example.app.lifetime")
     Trial.days(14, anchor: .appTransaction(fallbackStore: keychain))
-    Grandfather(originalAppVersionBefore: "2.0")
+    Grandfather(iOSBuildBefore: "42", macOSVersionBefore: "2.0")
 }
 ```
 
@@ -119,7 +119,7 @@ let service = StoreKitPaywallService {
   - `purchase(_:)` is marked unavailable on visionOS — use `purchase(_:confirmIn:)` with a `UIScene` on UIKit platforms (and preferred for multi-window scenes on iOS / iPadOS / Mac Catalyst).
 - **`StoreKitProduct`:** Reordered `init` parameters (`kind:` precedes defaulted fields), added `isEligibleForIntroductoryOffer: Bool`, and added `.unknown` cases to `SubscriptionPeriod.Unit` and `IntroductoryOffer.PaymentMode`.
 - **`PaywallState`, `EntitlementSnapshot`, and modifiers:**
-  - `PaywallState` stored properties are `public internal(set) var`, `isObservingCustomerInfo` is now package-internal on `PaywallPlugin`, the `isPresented:` init parameter was removed (`isPresented` is computed as `requestedReason != nil`), and `isInBillingGracePeriod: Bool` was added to both `EntitlementSnapshot` and `PaywallState`.
+  - `PaywallState` stored properties are `public internal(set) var`, `PaywallState.hydrated(from:maxCacheAge:now:)` restores cached entitlements synchronously while applying expiry/clock-rollback guards, `isObservingCustomerInfo` is now package-internal on `PaywallPlugin`, the `isPresented:` init parameter was removed (`isPresented` is computed as `requestedReason != nil`), and `isInBillingGracePeriod: Bool` was added to both `EntitlementSnapshot` and `PaywallState` (`isPro` normalizes `isPro || isInBillingGracePeriod`).
   - Removed reflection-based `.paywallSheet(store:action:)` and value-snapshot `DevPaywallView.init(state: PaywallState, ...)` / `.devPaywall(state: PaywallState, ...)`. Pass an explicit `state:` key path to `.paywallSheet(store:state:action:content:)` and `.devPaywall(store:state:service:action:)` (or observed `PaywallStateObserver` to `.devPaywall(state:service:onAction:)`), whose `action:` closures accept `@MainActor` handlers.
 
 ## `SwiduxFeatureFlags`

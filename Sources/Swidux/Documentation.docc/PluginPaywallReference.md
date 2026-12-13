@@ -111,6 +111,12 @@ public struct PaywallState: Sendable, Equatable {
     public var isPresented: Bool { requestedReason != nil }
     public var isPaid: Bool { hasPermanentLicense || (isPro && !trial.isActive) }
     public var isGateSatisfied: Bool { isPaid || trial.isActive }
+
+    public static func hydrated(
+        from store: any SecureKeyValueStore,
+        maxCacheAge: Duration = .seconds(72 * 3600),
+        now: @Sendable () -> Date = { Date() }
+    ) -> PaywallState
 }
 ```
 
@@ -145,7 +151,7 @@ public enum PaywallAction: Sendable, Equatable, Hashable {
     case request(reason: String)
     case dismiss
     case observeCustomerInfo
-    case customerInfoStreamEnded
+    case customerInfoStreamEnded(streamID: UUID)
     case refreshCustomerInfo
     case customerInfoUpdated(EntitlementSnapshot)
     case refreshFailed(String)
@@ -288,7 +294,7 @@ let service = StoreKitPaywallService {
     Subscription("com.example.pro.monthly", "com.example.pro.annual")
     Lifetime("com.example.pro.lifetime")
     Trial.weeks(2, anchor: .appTransaction(fallbackStore: keychain))
-    Grandfather(originalAppVersionBefore: "2.0")
+    Grandfather(iOSBuildBefore: "42", macOSVersionBefore: "2.0")
 }
 ```
 

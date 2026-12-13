@@ -84,6 +84,9 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
     /// Platform on which the user originally acquired the app, used for
     /// Universal Purchase grandfathering cutoffs. `nil` when omitted by tests.
     let originalPlatform: StoreKitOriginalPlatform?
+    /// Optional AppTransaction revocation date. A refunded or revoked app receipt
+    /// must not continue granting a grandfathered permanent license.
+    let revocationDate: Date?
 
     /// `true` when the app receipt comes from Apple's Sandbox or Xcode
     /// StoreKit testing environment rather than App Store Production.
@@ -93,13 +96,24 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
         originalPurchaseDate: Date,
         originalAppVersion: String,
         environment: StoreKitAppEnvironment = .production,
-        originalPlatform: StoreKitOriginalPlatform? = nil
+        originalPlatform: StoreKitOriginalPlatform? = nil,
+        revocationDate: Date? = nil
     ) {
         self.originalPurchaseDate = originalPurchaseDate
         self.originalAppVersion = originalAppVersion
         self.environment = environment
         self.originalPlatform = originalPlatform
+        self.revocationDate = revocationDate
     }
+}
+
+/// StoreKit `Product.ProductType` classification mapped for configuration checks.
+enum StoreKitProductType: Sendable, Equatable {
+    case consumable
+    case nonConsumable
+    case autoRenewable
+    case nonRenewable
+    case unknown
 }
 
 /// Raw StoreKit product metadata returned before classifying `.lifetime` vs
@@ -111,6 +125,7 @@ struct StoreKitProductMetadata: Sendable, Equatable {
     let displayPrice: String
     let price: Decimal
     let currencyCode: String?
+    let productType: StoreKitProductType?
     let subscriptionPeriod: StoreKitProduct.SubscriptionPeriod?
     let introductoryOffer: StoreKitProduct.IntroductoryOffer?
     let isEligibleForIntroductoryOffer: Bool
@@ -122,6 +137,7 @@ struct StoreKitProductMetadata: Sendable, Equatable {
         displayPrice: String,
         price: Decimal,
         currencyCode: String? = nil,
+        productType: StoreKitProductType? = nil,
         subscriptionPeriod: StoreKitProduct.SubscriptionPeriod? = nil,
         introductoryOffer: StoreKitProduct.IntroductoryOffer? = nil,
         isEligibleForIntroductoryOffer: Bool = false
@@ -132,6 +148,7 @@ struct StoreKitProductMetadata: Sendable, Equatable {
         self.displayPrice = displayPrice
         self.price = price
         self.currencyCode = currencyCode
+        self.productType = productType
         self.subscriptionPeriod = subscriptionPeriod
         self.introductoryOffer = introductoryOffer
         self.isEligibleForIntroductoryOffer = isEligibleForIntroductoryOffer
@@ -194,6 +211,10 @@ actor LiveStoreKitBackend: StoreKitBackend {
     nonisolated func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
         AsyncStream { continuation in
             let task = Task {
+                for await result in Transaction.unfinished {
+                    if Task.isCancelled { break }
+                    continuation.yield(Self.record(from: result))
+                }
                 for await result in Transaction.updates {
                     if Task.isCancelled { break }
                     continuation.yield(Self.record(from: result))
@@ -230,11 +251,18 @@ actor LiveStoreKitBackend: StoreKitBackend {
             } else {
                 rawPlatform = appTransaction.originalPlatformStringRepresentation
             }
+            let revocationDate: Date?
+            #if compiler(>=6.4)
+            revocationDate = appTransaction.revocationDate
+            #else
+            revocationDate = Self.extractAppRevocationDate(from: appTransaction.jsonRepresentation)
+            #endif
             return StoreKitAppTransactionInfo(
                 originalPurchaseDate: appTransaction.originalPurchaseDate,
                 originalAppVersion: appTransaction.originalAppVersion,
                 environment: Self.environment(from: appTransaction.environment),
-                originalPlatform: StoreKitOriginalPlatform(rawPlatform: rawPlatform)
+                originalPlatform: StoreKitOriginalPlatform(rawPlatform: rawPlatform),
+                revocationDate: revocationDate
             )
         case .unverified:
             return nil
@@ -296,6 +324,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
                     displayPrice: product.displayPrice,
                     price: product.price,
                     currencyCode: currencyCode,
+                    productType: Self.productType(from: product.type),
                     subscriptionPeriod: product.subscription.map {
                         Self.period(from: $0.subscriptionPeriod)
                     },
@@ -358,26 +387,34 @@ actor LiveStoreKitBackend: StoreKitBackend {
 
     private func resolvedProducts(for ids: Set<String>) async throws -> [Product] {
         var lastFetchedByID: [String: Product] = [:]
+        var lastEpoch: UInt64 = productCacheEpoch
         for _ in 0..<4 {
+            try Task.checkCancellation()
             let storefrontID = (await Storefront.current)?.id
+            try Task.checkCancellation()
             if storefrontID != cachedStorefrontID {
                 cachedProducts.removeAll()
+                lastFetchedByID.removeAll()
                 cachedStorefrontID = storefrontID
                 productCacheEpoch &+= 1
+            }
+            if productCacheEpoch != lastEpoch {
+                lastFetchedByID.removeAll()
+                lastEpoch = productCacheEpoch
             }
             let missing = ids.filter { cachedProducts[$0] == nil }
             if !missing.isEmpty {
                 let fetchEpoch = productCacheEpoch
                 let fetched = try await Product.products(for: missing)
+                try Task.checkCancellation()
                 guard productCacheEpoch == fetchEpoch else {
-                    lastFetchedByID = Dictionary(
-                        fetched.map { ($0.id, $0) },
-                        uniquingKeysWith: { _, latest in latest }
-                    )
+                    lastFetchedByID.removeAll()
+                    lastEpoch = productCacheEpoch
                     continue
                 }
                 for product in fetched {
                     cachedProducts[product.id] = product
+                    lastFetchedByID[product.id] = product
                 }
             }
             return ids.compactMap { cachedProducts[$0] }
@@ -405,9 +442,7 @@ actor LiveStoreKitBackend: StoreKitBackend {
     ) -> StoreKitTransactionRecord {
         switch result {
         case .verified(let transaction):
-            let isIntroTrial =
-                transaction.offer?.type == .introductory
-                && transaction.offer?.paymentMode == .freeTrial
+            let isIntroTrial = transaction.offer?.paymentMode == .freeTrial
             return StoreKitTransactionRecord(
                 id: transaction.id,
                 productID: transaction.productID,
@@ -476,5 +511,32 @@ actor LiveStoreKitBackend: StoreKitBackend {
                 .unknown
             }
         return StoreKitProduct.SubscriptionPeriod(unit: unit, value: period.value)
+    }
+
+    private static func productType(from type: Product.ProductType) -> StoreKitProductType {
+        switch type {
+        case .consumable:
+            .consumable
+        case .nonConsumable:
+            .nonConsumable
+        case .autoRenewable:
+            .autoRenewable
+        case .nonRenewable:
+            .nonRenewable
+        default:
+            .unknown
+        }
+    }
+
+    static func extractAppRevocationDate(from jsonRepresentation: Data) -> Date? {
+        guard
+            let object = try? JSONSerialization.jsonObject(with: jsonRepresentation) as? [String: Any],
+            let rawMilliseconds = object["appRevocationDate"] as? NSNumber
+        else {
+            return nil
+        }
+        let milliseconds = rawMilliseconds.doubleValue
+        guard milliseconds.isFinite else { return nil }
+        return Date(timeIntervalSince1970: milliseconds / 1000.0)
     }
 }

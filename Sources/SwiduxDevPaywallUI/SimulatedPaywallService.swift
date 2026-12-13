@@ -47,6 +47,9 @@ public enum SimulatedPaywallError: LocalizedError, Sendable, Equatable, Hashable
 public actor SimulatedPaywallService: PaywallService {
     private var current: EntitlementSnapshot
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
+    private var trialExpiryTask: Task<Void, Never>?
+    private var trialExpiryTaskID: UUID?
+    private var scheduledTrialExpiryDate: Date?
     /// Whether `restorePurchases()` throws ``SimulatedPaywallError/restoreFailed``.
     public private(set) var restoreShouldFail = false
     /// Whether `customerInfo()` throws ``SimulatedPaywallError/refreshFailed``.
@@ -54,6 +57,7 @@ public actor SimulatedPaywallService: PaywallService {
     /// Artificial latency applied to `customerInfo()` and `restorePurchases()`.
     public private(set) var artificialDelay: Duration = .zero
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let logger: Logger
 
     /// Creates a simulated paywall service with an initial entitlement.
@@ -70,7 +74,7 @@ public actor SimulatedPaywallService: PaywallService {
         hasPermanentLicense: Bool = false,
         isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "Paywall"
     ) {
         self.init(
@@ -90,16 +94,21 @@ public actor SimulatedPaywallService: PaywallService {
         isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
         now: @escaping @Sendable () -> Date,
-        subsystem: String = "Swidux",
+        sleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await ContinuousClock().sleep(for: $0)
+        },
+        subsystem: String = "swidux",
         category: String = "Paywall"
     ) {
         self.now = now
-        self.current = EntitlementSnapshot(
+        self.sleep = sleep
+        let seed = EntitlementSnapshot(
             isPro: isPro || isInBillingGracePeriod,
             hasPermanentLicense: hasPermanentLicense,
             isInBillingGracePeriod: isInBillingGracePeriod,
             trial: trial
         )
+        self.current = Self.resolvedSnapshot(for: seed, at: now())
         self.logger = Logger(subsystem: subsystem, category: category)
         #if !DEBUG
         // Deliberate for TestFlight/QA, fatal for the App Store. Loud and
@@ -114,6 +123,7 @@ public actor SimulatedPaywallService: PaywallService {
     }
 
     deinit {
+        trialExpiryTask?.cancel()
         for continuation in continuations.values {
             continuation.finish()
         }
@@ -176,10 +186,11 @@ public actor SimulatedPaywallService: PaywallService {
     }
 
     /// Grants an active free trial starting now for `duration` (14 days by
-    /// default) and broadcasts it.
+    /// default) and broadcasts it, preserving any permanent license.
     ///
     /// - Parameter duration: Length of the simulated trial window.
     public func grantTrial(duration: Duration = .seconds(14 * 86_400)) {
+        let base = resolvedSnapshot()
         let start = now()
         let rawSeconds = duration.timeInterval
         let seconds = rawSeconds.isFinite ? max(0, rawSeconds) : 0
@@ -187,13 +198,30 @@ public actor SimulatedPaywallService: PaywallService {
             seconds > 0
             ? .active(startedAt: start, expiresAt: start.addingTimeInterval(seconds))
             : .expired(endedAt: start)
-        update(EntitlementSnapshot(trial: trial), label: "grant trial")
+        update(
+            EntitlementSnapshot(
+                isPro: false,
+                hasPermanentLicense: base.hasPermanentLicense,
+                isInBillingGracePeriod: false,
+                trial: trial
+            ),
+            label: "grant trial"
+        )
     }
 
-    /// Transitions the simulated state to an expired trial with no paid unlock
-    /// and broadcasts it.
+    /// Transitions the simulated state to an expired trial with no subscription
+    /// and broadcasts it, preserving any permanent license.
     public func expireTrial() {
-        update(EntitlementSnapshot(trial: .expired(endedAt: now())), label: "expire trial")
+        let base = resolvedSnapshot()
+        update(
+            EntitlementSnapshot(
+                isPro: false,
+                hasPermanentLicense: base.hasPermanentLicense,
+                isInBillingGracePeriod: false,
+                trial: .expired(endedAt: now())
+            ),
+            label: "expire trial"
+        )
     }
 
     /// Grants a permanent/lifetime license and broadcasts it.
@@ -324,11 +352,13 @@ public actor SimulatedPaywallService: PaywallService {
     // MARK: - Internals
 
     private func resolvedSnapshot() -> EntitlementSnapshot {
-        resolvedSnapshot(for: current)
+        Self.resolvedSnapshot(for: current, at: now())
     }
 
-    private func resolvedSnapshot(for snapshot: EntitlementSnapshot) -> EntitlementSnapshot {
-        let currentTime = now()
+    private static func resolvedSnapshot(
+        for snapshot: EntitlementSnapshot,
+        at currentTime: Date
+    ) -> EntitlementSnapshot {
         guard case .active(_, let expiresAt) = snapshot.trial, currentTime >= expiresAt else {
             return snapshot
         }
@@ -342,9 +372,10 @@ public actor SimulatedPaywallService: PaywallService {
     }
 
     private func update(_ snapshot: EntitlementSnapshot, label: String) {
-        let resolved = resolvedSnapshot(for: snapshot)
+        let resolved = Self.resolvedSnapshot(for: snapshot, at: now())
         guard resolved != current else {
             logger.info("\(label, privacy: .public) -> unchanged")
+            scheduleTrialExpiryIfNeeded(for: resolved)
             return
         }
         current = resolved
@@ -352,6 +383,7 @@ public actor SimulatedPaywallService: PaywallService {
         for continuation in continuations.values {
             continuation.yield(resolved)
         }
+        scheduleTrialExpiryIfNeeded(for: resolved)
     }
 
     private func register(
@@ -360,16 +392,86 @@ public actor SimulatedPaywallService: PaywallService {
     ) {
         guard !Task.isCancelled else { return }
         continuations[id] = continuation
-        continuation.yield(resolvedSnapshot())
+        let resolved = resolvedSnapshot()
+        if resolved != current {
+            current = resolved
+            for (_, cont) in continuations {
+                cont.yield(resolved)
+            }
+        } else {
+            continuation.yield(resolved)
+        }
+        scheduleTrialExpiryIfNeeded(for: resolved)
     }
 
     private func removeContinuation(_ id: UUID) {
         continuations[id] = nil
+        if continuations.isEmpty {
+            trialExpiryTask?.cancel()
+            trialExpiryTask = nil
+            trialExpiryTaskID = nil
+            scheduledTrialExpiryDate = nil
+        }
+    }
+
+    private func scheduleTrialExpiryIfNeeded(for snapshot: EntitlementSnapshot) {
+        guard !continuations.isEmpty,
+            case .active(_, let expiresAt) = snapshot.trial
+        else {
+            trialExpiryTask?.cancel()
+            trialExpiryTask = nil
+            trialExpiryTaskID = nil
+            scheduledTrialExpiryDate = nil
+            return
+        }
+
+        if scheduledTrialExpiryDate == expiresAt, trialExpiryTask != nil {
+            return
+        }
+
+        trialExpiryTask?.cancel()
+        trialExpiryTask = nil
+        trialExpiryTaskID = nil
+        scheduledTrialExpiryDate = expiresAt
+
+        let taskID = UUID()
+        trialExpiryTaskID = taskID
+        let now = self.now
+        let sleep = self.sleep
+        trialExpiryTask = Task { [weak self] in
+            let maxChunkSeconds: TimeInterval = 86_400
+            while !Task.isCancelled {
+                let remaining = expiresAt.timeIntervalSince(now())
+                guard remaining > 0 else { break }
+                let sleepSeconds = min(remaining, maxChunkSeconds)
+                do {
+                    try await sleep(.seconds(sleepSeconds))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.refreshAfterTrialExpiry(taskID: taskID)
+        }
+    }
+
+    private func refreshAfterTrialExpiry(taskID: UUID) {
+        guard trialExpiryTaskID == taskID else { return }
+        trialExpiryTask = nil
+        trialExpiryTaskID = nil
+        scheduledTrialExpiryDate = nil
+        guard !continuations.isEmpty else { return }
+        let resolved = resolvedSnapshot()
+        guard resolved != current else { return }
+        current = resolved
+        for continuation in continuations.values {
+            continuation.yield(resolved)
+        }
     }
 
     private func applyDelay() async throws {
         guard artificialDelay > .zero else { return }
-        try await ContinuousClock().sleep(for: artificialDelay)
+        try await sleep(artificialDelay)
     }
 
     private func describe(_ snapshot: EntitlementSnapshot) -> String {

@@ -25,12 +25,16 @@ extension View {
         store: Store<RootState, RootAction>,
         state paywall: KeyPath<RootState.Observer, PaywallStateObserver>,
         service: SimulatedPaywallService,
-        action toRootAction: @escaping (PaywallAction) -> RootAction
+        action toRootAction: @escaping @MainActor (PaywallAction) -> RootAction
     ) -> some View {
-        let observer = store.observer[keyPath: paywall]
-        return devPaywall(state: observer, service: service) { action in
-            store.send(toRootAction(action))
-        }
+        modifier(
+            DevPaywallStoreSheet(
+                store: store,
+                paywall: paywall,
+                service: service,
+                toRootAction: toRootAction
+            )
+        )
     }
 
     /// Presents a basic developer/QA paywall sheet driven by an observed
@@ -47,7 +51,7 @@ extension View {
     public func devPaywall(
         state: PaywallStateObserver,
         service: SimulatedPaywallService,
-        onAction: @escaping (PaywallAction) -> Void
+        onAction: @escaping @MainActor (PaywallAction) -> Void
     ) -> some View {
         let isPresented = Binding(
             get: { state.isPresented },
@@ -62,12 +66,37 @@ extension View {
     }
 }
 
+private struct DevPaywallStoreSheet<RootState: SwiduxObservable, RootAction: Sendable>: ViewModifier {
+    let store: Store<RootState, RootAction>
+    let paywall: KeyPath<RootState.Observer, PaywallStateObserver>
+    let service: SimulatedPaywallService
+    let toRootAction: @MainActor (PaywallAction) -> RootAction
+
+    func body(content: Content) -> some View {
+        content.sheet(
+            isPresented: store.binding(
+                isPresented: paywall.appending(path: \.isPresented),
+                dismiss: toRootAction(.dismiss)
+            )
+        ) {
+            DevPaywallView(
+                state: store.observer[keyPath: paywall],
+                service: service,
+                onAction: { store.send(toRootAction($0)) }
+            )
+            #if os(macOS)
+            .frame(minWidth: 400, minHeight: 600)
+            #endif
+        }
+    }
+}
+
 /// A bare-bones debug paywall: status readout, entitlement toggles,
 /// real restore/refresh flows, and QA failure/latency toggles.
 public struct DevPaywallView: View {
     private let state: PaywallStateObserver
     private let service: SimulatedPaywallService
-    private let onAction: (PaywallAction) -> Void
+    private let onAction: @MainActor (PaywallAction) -> Void
 
     @State private var restoreShouldFail = false
     @State private var refreshShouldFail = false
@@ -81,7 +110,7 @@ public struct DevPaywallView: View {
     public init(
         state: PaywallStateObserver,
         service: SimulatedPaywallService,
-        onAction: @escaping (PaywallAction) -> Void
+        onAction: @escaping @MainActor (PaywallAction) -> Void
     ) {
         self.state = state
         self.service = service
@@ -90,8 +119,7 @@ public struct DevPaywallView: View {
 
     /// The debug paywall content: header, status, entitlement toggles, flows, QA toggles.
     public var body: some View {
-        VStack(spacing: 0) {
-            header
+        NavigationStack {
             List {
                 Section {
                     LabeledContent("Reason", value: state.requestedReason ?? "—")
@@ -181,8 +209,9 @@ public struct DevPaywallView: View {
                         .frame(minHeight: 44)
                         .accessibilityHint("Simulates errors on customerInfo")
                     #if os(tvOS)
+                    let delayOptions = Set([0.0, 0.5, 1.0, 2.0, 5.0, delaySeconds].filter { $0 >= 0 }).sorted()
                     Picker("Artificial delay", selection: delaySecondsBinding) {
-                        ForEach([0.0, 0.5, 1.0, 2.0, 5.0], id: \.self) { seconds in
+                        ForEach(delayOptions, id: \.self) { seconds in
                             Text("\(seconds, specifier: "%.1f")s").tag(seconds)
                         }
                     }
@@ -202,8 +231,28 @@ public struct DevPaywallView: View {
                     #endif
                 }
             }
+            .navigationTitle("Status")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        onAction(.dismiss)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.secondary)
+                    }
+                    #if !os(tvOS) && !os(watchOS)
+                    .keyboardShortcut(.cancelAction)
+                    #endif
+                    .accessibilityLabel("Close")
+                    .accessibilityHint("Dismisses the simulated paywall")
+                }
+            }
         }
-        .task {
+        .task(id: ObjectIdentifier(service)) {
+            editedRestoreFail = false
+            editedRefreshFail = false
+            editedDelay = false
             async let restore = service.restoreShouldFail
             async let refresh = service.refreshShouldFail
             async let delay = service.artificialDelay
@@ -212,35 +261,6 @@ public struct DevPaywallView: View {
             if !editedRefreshFail { refreshShouldFail = nextRefresh }
             if !editedDelay { delaySeconds = max(0, Self.seconds(of: nextDelay)) }
         }
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("Status")
-                .font(.largeTitle)
-                .fontWeight(.semibold)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button {
-                onAction(.dismiss)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title2)
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            #if !os(tvOS) && !os(watchOS)
-            .keyboardShortcut(.cancelAction)
-            #endif
-            .accessibilityLabel("Close")
-            .accessibilityHint("Dismisses the simulated paywall")
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 24)
-        .padding(.bottom, 12)
     }
 
     private func enqueueMutation(_ operation: @escaping @Sendable (SimulatedPaywallService) async -> Void) {

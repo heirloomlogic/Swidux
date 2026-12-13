@@ -25,8 +25,8 @@ extension View {
     public func paywallSheet<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         state paywall: KeyPath<RootState.Observer, PaywallStateObserver>,
-        action toRootAction: @escaping (PaywallAction) -> RootAction,
-        @ViewBuilder content: @escaping () -> Content
+        action toRootAction: @escaping @MainActor (PaywallAction) -> RootAction,
+        @ViewBuilder content: @escaping @MainActor () -> Content
     ) -> some View {
         sheet(
             isPresented: store.binding(
@@ -48,8 +48,8 @@ extension View {
     ///   `paywall.isPresented` is `true`.
     public func paywallSheet<Content: View>(
         state paywall: PaywallStateObserver,
-        onAction: @escaping (PaywallAction) -> Void,
-        @ViewBuilder content: @escaping () -> Content
+        onAction: @escaping @MainActor (PaywallAction) -> Void,
+        @ViewBuilder content: @escaping @MainActor () -> Content
     ) -> some View {
         let isPresented = Binding(
             get: { paywall.isPresented },

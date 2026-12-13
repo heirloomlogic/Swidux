@@ -91,7 +91,7 @@ let preset = StoreKitPaywallService(
         productIDs: ["com.example.pro.monthly", "com.example.pro.annual"],
         lifetimeProductIDs: ["com.example.pro.lifetime"],
         trial: .weeks(2, anchor: .appTransaction(fallbackStore: keychain)),
-        grandfather: Grandfather(originalAppVersionBefore: "2.0")
+        grandfather: Grandfather(iOSBuildBefore: "42", macOSVersionBefore: "2.0")
     )
 )
 ```
@@ -106,7 +106,7 @@ In `DEBUG` builds, `StoreKitPaywallConfiguration` logs warnings if an identifier
 - **`TrialAnchor`** (`Sendable` struct):
   - `.appTransaction(fallbackStore:)` — Anchors the trial start to Apple-signed `AppTransaction.shared` (`originalPurchaseDate`) only when running in `.production`, without triggering an unprompted `AppTransaction.refresh()` sign-in sheet. In Sandbox/Xcode/TestFlight or when unavailable, uses `fallbackStore` (a ``SecureKeyValueStore`` such as ``KeychainKeyValueStore``).
   - `.keyValueStore(_:)` — Anchors on first evaluation in the supplied ``SecureKeyValueStore`` (``KeychainKeyValueStore`` in production). Useful when rolling a trial out to existing free installs whose `AppTransaction.originalPurchaseDate` predates the paywall.
-- **`Grandfather`** — `Grandfather(originalAppVersionBefore:)` or the cascading per-platform initializers (`Grandfather(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(visionOSBuildBefore:)`, requiring at least one platform cutoff) grant `hasPermanentLicense` only when `AppTransaction.shared` is verified and from the `.production` environment with `originalAppVersion` strictly earlier than the cutoff. When using explicit per-platform cutoffs for Universal Purchase apps, the cutoff is selected at runtime from `AppTransaction.originalPlatform` (`macOS` / `Mac Catalyst` → `macOSVersionBefore`; `iOS` → `iOSBuildBefore`; `tvOS` → `tvOSBuildBefore`; `visionOS` → `visionOSBuildBefore`), failing closed (`nil`) for any omitted or unrecognized `originalPlatform` (`originalAppVersionBefore` is `String?` and is `nil` when the compiled platform was omitted). (On iOS, tvOS, watchOS, and visionOS, StoreKit's `originalAppVersion` is `CFBundleVersion`; on macOS and Mac Catalyst, it is `CFBundleShortVersionString`.)
+- **`Grandfather`** — Cascading per-platform initializers (`Grandfather(iOSBuildBefore:macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(macOSVersionBefore:tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(tvOSBuildBefore:visionOSBuildBefore:)`, `Grandfather(visionOSBuildBefore:)`, requiring at least one platform cutoff) grant `hasPermanentLicense` only when `AppTransaction.shared` is verified, unrevoked (`revocationDate == nil`), and from the `.production` environment with `originalAppVersion` strictly earlier than the runtime cutoff for `AppTransaction.originalPlatform` (`macOS` / `Mac Catalyst` → `macOSVersionBefore`; `iOS` → `iOSBuildBefore`; `tvOS` → `tvOSBuildBefore`; `visionOS` → `visionOSBuildBefore`), failing closed (`nil`) for any omitted or unrecognized `originalPlatform`. (On iOS, tvOS, watchOS, and visionOS, StoreKit's `originalAppVersion` is `CFBundleVersion`; on macOS and Mac Catalyst, it is `CFBundleShortVersionString`.)
 
 ### Clock-rollback protection
 

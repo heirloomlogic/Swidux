@@ -57,7 +57,6 @@ public actor StoreKitPaywallService: PaywallService {
     private var updatesTaskID: UUID?
     private var statusUpdatesTask: Task<Void, Never>?
     private var statusUpdatesTaskID: UUID?
-    private var explicitlyListening = false
     private var trialExpiryTask: Task<Void, Never>?
     private var trialExpiryTaskID: UUID?
     private var scheduledTrialExpiryDate: Date?
@@ -88,7 +87,7 @@ public actor StoreKitPaywallService: PaywallService {
     ///   - category: Unified logging category.
     public init(
         configuration: StoreKitPaywallConfiguration,
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "StoreKitPaywall"
     ) {
         self.init(
@@ -110,7 +109,7 @@ public actor StoreKitPaywallService: PaywallService {
     ///     synchronously in the caller's isolation domain.
     ///   - configuration: Builder closure emitting ``StoreKitPaywallRule`` values.
     public init(
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "StoreKitPaywall",
         isolation: isolated (any Actor)? = #isolation,
         @StoreKitPaywallConfigurationBuilder configuration: () -> [any StoreKitPaywallRule]
@@ -153,7 +152,7 @@ public actor StoreKitPaywallService: PaywallService {
         let behavior = StoreKitMockBehavior(products: products, snapshot: snapshot)
         return StoreKitPaywallService(
             configuration: configuration,
-            backend: MockStoreKitBackend(behavior: behavior),
+            backend: MockStoreKitBackend(),
             mockBehavior: behavior
         )
     }
@@ -166,7 +165,7 @@ public actor StoreKitPaywallService: PaywallService {
         sleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await ContinuousClock().sleep(for: $0)
         },
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "StoreKitPaywall"
     ) {
         self.configuration = configuration
@@ -193,10 +192,9 @@ public actor StoreKitPaywallService: PaywallService {
 
     /// Starts listening to `Transaction.updates` and
     /// `Product.SubscriptionInfo.Status.updates` eagerly, even before any
-    /// ``customerInfoStream()`` subscriber attaches, and keeps the listeners
-    /// active even if all stream subscribers later disconnect.
+    /// ``customerInfoStream()`` subscriber attaches. Once started, listeners remain
+    /// active for the lifetime of the service.
     public func startListening() {
-        explicitlyListening = true
         ensureListenersStarted()
     }
 
@@ -236,11 +234,12 @@ public actor StoreKitPaywallService: PaywallService {
     ///
     /// - Returns: The live ``/SwiduxPaywall/EntitlementSnapshot``.
     public func customerInfo() async throws -> EntitlementSnapshot {
-        try Task.checkCancellation()
         for _ in 0..<8 {
+            try Task.checkCancellation()
             let startEpoch = reconcileCacheClearIfNeeded()
             let generation = beginEvaluation()
             let snapshot = try await evaluateSnapshot()
+            try Task.checkCancellation()
             let endEpoch = reconcileCacheClearIfNeeded()
             if endEpoch != startEpoch {
                 continue
@@ -257,7 +256,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
             return latestCommittedSnapshot ?? lastBroadcast ?? snapshot
         }
-        return latestCommittedSnapshot ?? lastBroadcast ?? EntitlementSnapshot()
+        throw EntitlementReadError.superseded
     }
 
     /// Long-lived multicast stream that emits the current entitlement snapshot
@@ -297,8 +296,10 @@ public actor StoreKitPaywallService: PaywallService {
             inFlightPurchasedTransactions.removeValue(forKey: id)
         }
         for _ in 0..<8 {
+            try Task.checkCancellation()
             let generation = beginEvaluation()
             let snapshot = try await evaluateSnapshot()
+            try Task.checkCancellation()
             let endEpoch = reconcileCacheClearIfNeeded()
             if endEpoch != postSyncEpoch {
                 postSyncEpoch = endEpoch
@@ -316,7 +317,7 @@ public actor StoreKitPaywallService: PaywallService {
             }
             return latestCommittedSnapshot ?? lastBroadcast ?? snapshot
         }
-        return latestCommittedSnapshot ?? lastBroadcast ?? EntitlementSnapshot()
+        throw EntitlementReadError.superseded
     }
 
     // MARK: - Products & Purchases (Zero UI)
@@ -338,6 +339,9 @@ public actor StoreKitPaywallService: PaywallService {
         return metadata.compactMap { item -> StoreKitProduct? in
             let kind: StoreKitProduct.Kind
             if configuration.lifetimeProductIDs.contains(item.id) {
+                #if DEBUG
+                warnIfUnexpectedLifetimeProductType(item)
+                #endif
                 kind = .lifetime
             } else if configuration.subscriptionProductIDs.contains(item.id) {
                 kind = .subscription
@@ -374,12 +378,7 @@ public actor StoreKitPaywallService: PaywallService {
     ///   product for it.
     public func product(for productID: String) async throws -> StoreKitProduct {
         if let mockConfiguration {
-            if !configuration.allProductIDs.isEmpty,
-                !configuration.allProductIDs.contains(productID),
-                !mockConfiguration.products.contains(where: { $0.id == productID })
-            {
-                throw StoreKitPaywallError.unconfiguredProduct(productID)
-            }
+            try validateMockProductID(productID, mock: mockConfiguration)
             guard let found = mockConfiguration.products.first(where: { $0.id == productID }) else {
                 throw StoreKitPaywallError.productNotFound(productID)
             }
@@ -392,8 +391,15 @@ public actor StoreKitPaywallService: PaywallService {
         guard let item = metadata.first(where: { $0.id == productID }) else {
             throw StoreKitPaywallError.productNotFound(productID)
         }
-        let kind: StoreKitProduct.Kind =
-            configuration.lifetimeProductIDs.contains(productID) ? .lifetime : .subscription
+        let kind: StoreKitProduct.Kind
+        if configuration.lifetimeProductIDs.contains(productID) {
+            #if DEBUG
+            warnIfUnexpectedLifetimeProductType(item)
+            #endif
+            kind = .lifetime
+        } else {
+            kind = .subscription
+        }
         return StoreKitProduct(
             id: item.id,
             displayName: item.displayName,
@@ -425,12 +431,7 @@ public actor StoreKitPaywallService: PaywallService {
         fatalError("Use purchase(_:confirmIn:) on visionOS.")
         #else
         if let mockConfiguration {
-            guard
-                mockConfiguration.products.contains(where: { $0.id == productID })
-                    || configuration.allProductIDs.contains(productID)
-            else {
-                throw StoreKitPaywallError.unconfiguredProduct(productID)
-            }
+            try validateMockProductID(productID, mock: mockConfiguration)
             broadcast(mockConfiguration.snapshot)
             return .purchased(mockConfiguration.snapshot)
         }
@@ -471,12 +472,7 @@ public actor StoreKitPaywallService: PaywallService {
         confirmIn scene: UIScene
     ) async throws -> StoreKitPurchaseResult {
         if let mockConfiguration {
-            guard
-                mockConfiguration.products.contains(where: { $0.id == productID })
-                    || configuration.allProductIDs.contains(productID)
-            else {
-                throw StoreKitPaywallError.unconfiguredProduct(productID)
-            }
+            try validateMockProductID(productID, mock: mockConfiguration)
             broadcast(mockConfiguration.snapshot)
             return .purchased(mockConfiguration.snapshot)
         }
@@ -538,13 +534,8 @@ public actor StoreKitPaywallService: PaywallService {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
                 broadcast(snapshot)
-                return .purchased(snapshot)
             }
-            let committed = latestCommittedSnapshot ?? lastBroadcast ?? snapshot
-            if endEpoch == startEpoch, committed != lastBroadcast {
-                broadcast(committed)
-            }
-            return .purchased(committed)
+            return .purchased(snapshot)
         case .pending:
             return .pending
         case .userCancelled:
@@ -614,14 +605,6 @@ public actor StoreKitPaywallService: PaywallService {
             trialExpiryTask = nil
             trialExpiryTaskID = nil
             scheduledTrialExpiryDate = nil
-            if !explicitlyListening {
-                updatesTask?.cancel()
-                updatesTask = nil
-                updatesTaskID = nil
-                statusUpdatesTask?.cancel()
-                statusUpdatesTask = nil
-                statusUpdatesTaskID = nil
-            }
         }
     }
 
@@ -828,6 +811,7 @@ public actor StoreKitPaywallService: PaywallService {
         guard endEpoch == startEpoch else {
             return EntitlementSnapshot()
         }
+        let postFetchTime = max(currentTime, now())
         for record in records {
             if record.revocationDate != nil || record.isUpgraded {
                 invalidatedPurchasedTransactionIDs.insert(record.id)
@@ -835,26 +819,26 @@ public actor StoreKitPaywallService: PaywallService {
             inFlightPurchasedTransactions.removeValue(forKey: record.id)
         }
         let liveRecords = records
-        pruneInFlightPurchases(at: currentTime, liveRecords: liveRecords)
+        pruneInFlightPurchases(at: postFetchTime, liveRecords: liveRecords)
         var seenIDs = Set(records.map(\.id))
         if let justPurchased,
             !invalidatedPurchasedTransactionIDs.contains(justPurchased.id),
             justPurchased.revocationDate == nil,
             !justPurchased.isUpgraded,
-            justPurchased.expirationDate.map({ $0 > currentTime }) ?? true,
+            justPurchased.expirationDate.map({ $0 > postFetchTime }) ?? true,
             seenIDs.insert(justPurchased.id).inserted
         {
             records.append(justPurchased)
         }
         for entry in inFlightPurchasedTransactions.values
-        where isInFlightValid(entry, at: currentTime, liveRecords: liveRecords)
+        where isInFlightValid(entry, at: postFetchTime, liveRecords: liveRecords)
             && seenIDs.insert(entry.transaction.id).inserted
         {
             records.append(entry.transaction)
         }
         if syncEpoch == startSyncEpoch {
             for entry in preAwaitPending
-            where isInFlightValid(entry, at: currentTime, liveRecords: liveRecords)
+            where isInFlightValid(entry, at: postFetchTime, liveRecords: liveRecords)
                 && seenIDs.insert(entry.transaction.id).inserted
             {
                 records.append(entry.transaction)
@@ -876,7 +860,7 @@ public actor StoreKitPaywallService: PaywallService {
                 continue
             }
             guard record.revocationDate == nil, !record.isUpgraded else { continue }
-            if let expiration = record.expirationDate, expiration <= currentTime {
+            if let expiration = record.expirationDate, expiration <= postFetchTime {
                 if configuration.subscriptionProductIDs.contains(record.productID),
                     let groupID = record.subscriptionGroupID
                 {
@@ -908,6 +892,7 @@ public actor StoreKitPaywallService: PaywallService {
         {
             if let appTx = await resolvedAppTransaction(),
                 appTx.environment == .production,
+                appTx.revocationDate == nil,
                 let cutoff = grandfather.cutoff(for: appTx.originalPlatform),
                 StoreKitAppVersion.isEarlier(appTx.originalAppVersion, than: cutoff)
             {
@@ -927,7 +912,7 @@ public actor StoreKitPaywallService: PaywallService {
                 if try await backend.isInBillingGracePeriod(
                     for: configuration.subscriptionProductIDs,
                     groupIDs: expiredSubscriptionGroupIDs,
-                    now: currentTime
+                    now: postFetchTime
                 ) {
                     isPro = true
                     isInBillingGracePeriod = true
@@ -949,7 +934,8 @@ public actor StoreKitPaywallService: PaywallService {
             isPro: isPro,
             hasPermanentLicense: hasPermanentLicense,
             nativeSubTrial: hasPaidSubscription ? nil : nativeSubTrial,
-            now: currentTime
+            expectedEpoch: startEpoch,
+            now: postFetchTime
         )
 
         return EntitlementSnapshot(
@@ -965,6 +951,7 @@ public actor StoreKitPaywallService: PaywallService {
         isPro: Bool,
         hasPermanentLicense: Bool,
         nativeSubTrial: (startedAt: Date, expiresAt: Date)?,
+        expectedEpoch: UInt64,
         now currentTime: Date
     ) async -> TrialStatus {
         // Lifetime / grandfathered owners are permanently unlocked; suppress
@@ -989,7 +976,13 @@ public actor StoreKitPaywallService: PaywallService {
         guard let trialConfig = configuration.trial else {
             return .none
         }
-        guard let startedAt = await resolveTrialStartDate(using: trialConfig, now: currentTime)
+        guard
+            let startedAt = await resolveTrialStartDate(
+                using: trialConfig,
+                expectedEpoch: expectedEpoch,
+                now: currentTime
+            ),
+            reconcileCacheClearIfNeeded() == expectedEpoch
         else {
             return .none
         }
@@ -1020,7 +1013,12 @@ public actor StoreKitPaywallService: PaywallService {
                 "Unable to read trial last-seen date from SecureKeyValueStore; trial inactive until readable."
             )
             return .none
-        case .missing, .undecodable:
+        case .undecodable:
+            logger.warning(
+                "Corrupt trial last-seen date in SecureKeyValueStore; failing closed until cleared or overwritten."
+            )
+            return .none
+        case .missing:
             break
         }
 
@@ -1030,15 +1028,25 @@ public actor StoreKitPaywallService: PaywallService {
             return .expired(endedAt: expiresAt)
         }
 
+        guard reconcileCacheClearIfNeeded() == expectedEpoch else {
+            return .none
+        }
+
         highestObservedClock = highWater.map { max($0, currentTime) } ?? currentTime
         switch lastSeenLookup {
         case .found(let persistedLastSeen):
-            if currentTime > persistedLastSeen {
+            let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
+            if currentTime.timeIntervalSince(persistedLastSeen) >= writeInterval {
                 _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
             }
-        case .missing, .undecodable:
-            _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
-        case .unreadable:
+        case .missing:
+            guard anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate) else {
+                logger.warning(
+                    "Unable to persist trial last-seen date in SecureKeyValueStore; trial inactive until store is writable."
+                )
+                return .none
+            }
+        case .unreadable, .undecodable:
             break
         }
 
@@ -1053,10 +1061,17 @@ public actor StoreKitPaywallService: PaywallService {
     /// Store Review receipts.
     static let sandboxPlaceholderPurchaseDate = Date(timeIntervalSince1970: 1_375_340_400)
 
-    private func resolveTrialStartDate(using trial: Trial, now currentTime: Date) async -> Date? {
+    private func resolveTrialStartDate(
+        using trial: Trial,
+        expectedEpoch: UInt64,
+        now currentTime: Date
+    ) async -> Date? {
         switch trial.anchor.storage {
         case .appTransaction(let fallbackStore):
             let appTx = await resolvedAppTransaction()
+            guard reconcileCacheClearIfNeeded() == expectedEpoch else {
+                return nil
+            }
             // In Apple's Sandbox and Xcode testing environments,
             // `AppTransaction.originalPurchaseDate` is hardcoded to August 1,
             // 2013 rather than the real install date. Ignore it for trial
@@ -1073,8 +1088,13 @@ public actor StoreKitPaywallService: PaywallService {
             switch fallbackStore.lookup(.storeKitTrialStartDate) {
             case .found(let date):
                 storedDate = date
-            case .missing, .undecodable:
+            case .missing:
                 storedDate = nil
+            case .undecodable:
+                logger.warning(
+                    "Corrupt fallback trial start date in SecureKeyValueStore; failing closed."
+                )
+                return nil
             case .unreadable:
                 logger.warning(
                     "Unable to read fallback trial start date from SecureKeyValueStore; trial inactive until readable."
@@ -1117,8 +1137,13 @@ public actor StoreKitPaywallService: PaywallService {
             switch store.lookup(.storeKitTrialStartDate) {
             case .found(let storedDate):
                 return storedDate
-            case .missing, .undecodable:
+            case .missing:
                 break
+            case .undecodable:
+                logger.warning(
+                    "Corrupt trial start date in SecureKeyValueStore; failing closed."
+                )
+                return nil
             case .unreadable:
                 logger.warning(
                     "Unable to read trial start date from SecureKeyValueStore; trial inactive until readable."
@@ -1159,12 +1184,11 @@ public actor StoreKitPaywallService: PaywallService {
             return false
         }
         let age = currentTime.timeIntervalSince(entry.recordedAt)
-        if age < 0 || age >= Self.inFlightPurchaseTTL {
+        if age < -60 || age >= Self.inFlightPurchaseTTL {
             return false
         }
         let isSuperseded = liveRecords.contains { record in
             guard record.id != entry.transaction.id,
-                configuration.allProductIDs.contains(record.productID),
                 record.isVerified,
                 record.revocationDate == nil,
                 !record.isUpgraded,
@@ -1187,6 +1211,26 @@ public actor StoreKitPaywallService: PaywallService {
         return !isSuperseded
     }
 
+    private func validateMockProductID(_ productID: String, mock: StoreKitMockBehavior) throws {
+        guard
+            mock.products.contains(where: { $0.id == productID })
+                || configuration.allProductIDs.contains(productID)
+        else {
+            throw StoreKitPaywallError.unconfiguredProduct(productID)
+        }
+    }
+
+    #if DEBUG
+    private func warnIfUnexpectedLifetimeProductType(_ item: StoreKitProductMetadata) {
+        if item.productType == .consumable || item.productType == .autoRenewable {
+            let kindLabel = item.productType == .consumable ? "consumable" : "auto-renewable subscription"
+            logger.warning(
+                "Lifetime product '\(item.id, privacy: .public)' is configured as Lifetime but StoreKit reports it as \(kindLabel, privacy: .public)."
+            )
+        }
+    }
+    #endif
+
     private func resolvedAppTransaction() async -> StoreKitAppTransactionInfo? {
         _ = reconcileCacheClearIfNeeded()
         if let cachedAppTransaction {
@@ -1208,8 +1252,6 @@ struct StoreKitMockBehavior: Sendable {
 }
 
 private struct MockStoreKitBackend: StoreKitBackend {
-    let behavior: StoreKitMockBehavior
-
     func currentEntitlements() async -> [StoreKitTransactionRecord] { [] }
 
     func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
@@ -1223,7 +1265,7 @@ private struct MockStoreKitBackend: StoreKitBackend {
         groupIDs: Set<String>,
         now: Date
     ) async throws -> Bool {
-        behavior.snapshot.isInBillingGracePeriod
+        false
     }
 
     func products(for ids: Set<String>) async throws -> [StoreKitProductMetadata] { [] }

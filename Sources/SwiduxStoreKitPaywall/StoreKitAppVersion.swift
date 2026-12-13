@@ -23,6 +23,10 @@ enum StoreKitAppVersion {
         return false
     }
 
+    static func isValid(_ raw: String) -> Bool {
+        parse(raw) != nil
+    }
+
     private static func parse(_ raw: String) -> [UInt64]? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

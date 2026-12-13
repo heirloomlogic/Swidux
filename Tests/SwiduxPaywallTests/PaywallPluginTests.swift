@@ -147,7 +147,14 @@ struct PaywallPluginTests {
         #expect(PaywallAction.request(reason: "pro") == PaywallAction.request(reason: "pro"))
         #expect(PaywallAction.request(reason: "pro") != PaywallAction.request(reason: "other"))
         #expect(PaywallAction.refreshCancelled(requestID: id) == PaywallAction.refreshCancelled(requestID: id))
-        #expect(PaywallAction.customerInfoStreamEnded == PaywallAction.customerInfoStreamEnded)
+        #expect(
+            PaywallAction.customerInfoStreamEnded(streamID: id)
+                == PaywallAction.customerInfoStreamEnded(streamID: id)
+        )
+        #expect(
+            PaywallAction.customerInfoStreamEnded(streamID: id)
+                != PaywallAction.customerInfoStreamEnded(streamID: UUID())
+        )
         #expect(
             PaywallAction.customerInfoUpdated(EntitlementSnapshot(isPro: true))
                 == PaywallAction.customerInfoUpdated(EntitlementSnapshot(isPro: true))
@@ -391,14 +398,17 @@ struct PaywallPluginTests {
         let effect = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
 
         let actions = try await collectActions(from: effect)
+        #expect(actions.count == 2)
         #expect(
-            actions == [
-                .customerInfoUpdated(
+            actions.first
+                == .customerInfoUpdated(
                     EntitlementSnapshot(isPro: true, isInBillingGracePeriod: true)
-                ),
-                .customerInfoStreamEnded,
-            ]
+                )
         )
+        guard case .customerInfoStreamEnded = try #require(actions.last) else {
+            Issue.record("MockPaywallService stream must report stream end")
+            return
+        }
     }
 
     @Test("a finished stream releases the guard, so observation can restart")
@@ -410,7 +420,17 @@ struct PaywallPluginTests {
         #expect(first != nil)
         #expect(plugin.isObservingCustomerInfo)
 
-        _ = plugin.reduce(state: &state, action: .paywall(.customerInfoStreamEnded))
+        let actions = try await collectActions(from: first)
+        guard case .customerInfoStreamEnded(let streamID) = try #require(actions.first) else {
+            Issue.record("Expected customerInfoStreamEnded(streamID:)")
+            return
+        }
+
+        // A stale streamID from another stream must not release the active guard.
+        _ = plugin.reduce(state: &state, action: .paywall(.customerInfoStreamEnded(streamID: UUID())))
+        #expect(plugin.isObservingCustomerInfo)
+
+        _ = plugin.reduce(state: &state, action: .paywall(.customerInfoStreamEnded(streamID: streamID)))
         #expect(!plugin.isObservingCustomerInfo)
 
         let second = plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo))
@@ -543,6 +563,108 @@ struct PaywallPluginTests {
         ]
         #expect(services.count == 2)
     }
+
+    @Test("EntitlementSnapshot and PaywallState normalize isPro when billing grace period is active")
+    func billingGracePeriodNormalizesIsPro() {
+        let snapshot = EntitlementSnapshot(isPro: false, isInBillingGracePeriod: true)
+        #expect(snapshot.isPro == true)
+        #expect(snapshot.isInBillingGracePeriod == true)
+
+        let state = PaywallState(isPro: false, isInBillingGracePeriod: true)
+        #expect(state.isPro == true)
+        #expect(state.isInBillingGracePeriod == true)
+
+        let cached = CachedEntitlement(isPro: false, hasPermanentLicense: false, isInBillingGracePeriod: true)
+        #expect(cached.isPro == true)
+    }
+
+    @Test("PaywallState.hydrated restores valid cache, expires trials, rejects rollbacks, and drops undecodable")
+    func paywallStateHydratedEnforcesGuards() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+
+        let store = InMemoryKeyValueStore()
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: start),
+            for: .lastKnownEntitlement
+        )
+        let activeSub = PaywallState.hydrated(from: store, now: { start.addingTimeInterval(120) })
+        #expect(activeSub.isPro == true)
+        #expect(activeSub.isGateSatisfied == true)
+
+        // Rolled-back subscription fails closed to free state.
+        let rolledBack = PaywallState.hydrated(from: store, now: { start.addingTimeInterval(-120) })
+        #expect(rolledBack == PaywallState())
+
+        // Stale cache preserves permanent license.
+        store.setValue(
+            CachedEntitlement(isPro: false, hasPermanentLicense: true, cachedAt: start),
+            for: .lastKnownEntitlement
+        )
+        let staleLifetime = PaywallState.hydrated(
+            from: store,
+            maxCacheAge: .seconds(60),
+            now: { start.addingTimeInterval(120) }
+        )
+        #expect(staleLifetime.hasPermanentLicense == true)
+        #expect(staleLifetime.isPro == false)
+
+        // Expired offline trial clears both isPro and isInBillingGracePeriod.
+        store.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                isInBillingGracePeriod: true,
+                trial: .active(startedAt: start, expiresAt: expiry),
+                cachedAt: start
+            ),
+            for: .lastKnownEntitlement
+        )
+        let expiredTrial = PaywallState.hydrated(from: store, now: { expiry.addingTimeInterval(1) })
+        #expect(expiredTrial.isPro == false)
+        #expect(expiredTrial.isInBillingGracePeriod == false)
+        #expect(expiredTrial.trial == .expired(endedAt: expiry))
+
+        // Undecodable Keychain payloads are cleared and fail closed.
+        let undecodableStore = UndecodableLastKnownStore()
+        let corruptHydrated = PaywallState.hydrated(from: undecodableStore, now: { start })
+        #expect(corruptHydrated == PaywallState())
+        #expect(undecodableStore.removedKeys == [KVKey<CachedEntitlement>.lastKnownEntitlement.name])
+    }
+
+    @Test("dismiss is idempotent when paywall is not presented")
+    func dismissIdempotentWhenNotPresented() async throws {
+        let plugin = makePlugin()
+        var state = TestState()
+
+        let redundantEffect = plugin.reduce(state: &state, action: .paywall(.dismiss))
+        #expect(redundantEffect == nil)
+
+        state.paywall.requestedReason = "pro"
+        let activeEffect = plugin.reduce(state: &state, action: .paywall(.dismiss))
+        #expect(state.paywall.requestedReason == nil)
+        let actions = try await collectActions(from: activeEffect)
+        #expect(actions == [.refreshCustomerInfo])
+    }
+
+    @Test("refreshFailed clears in-flight read without stranding restore loading")
+    func refreshFailedClearsCurrentRead() {
+        let plugin = makePlugin()
+        var state = TestState()
+
+        _ = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
+        #expect(state.paywall.isLoading == true)
+
+        _ = plugin.reduce(state: &state, action: .paywall(.refreshFailed("offline")))
+        #expect(state.paywall.isLoading == false)
+        #expect(state.paywall.error == "offline")
+
+        _ = plugin.reduce(state: &state, action: .paywall(.restorePurchases))
+        _ = plugin.reduce(state: &state, action: .paywall(.refreshCustomerInfo))
+        _ = plugin.reduce(state: &state, action: .paywall(.refreshFailed("timeout")))
+        #expect(state.paywall.isLoading == true)
+        #expect(state.paywall.error == "timeout")
+    }
 }
 
 // MARK: - Test fixtures
@@ -604,4 +726,32 @@ private struct StreamingPaywallService: PaywallService {
 private actor URLCaptureBox {
     private(set) var urls: [URL] = []
     func record(_ url: URL) { urls.append(url) }
+}
+
+private final class UndecodableLastKnownStore: SecureKeyValueStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var removed: [String] = []
+
+    var removedKeys: [String] {
+        lock.withLock { removed }
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        .undecodable(Data([0xFF]))
+    }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        true
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool {
+        lock.withLock { removed.append(key.name) }
+        return true
+    }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool {
+        false
+    }
 }

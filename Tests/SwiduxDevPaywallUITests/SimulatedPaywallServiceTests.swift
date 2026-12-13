@@ -316,6 +316,80 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(streamed?.trial == .expired(endedAt: expiry))
         #expect(streamed?.isGateSatisfied == false)
     }
+
+    @Test("init normalizes expired active trial and grantTrial/expireTrial preserve permanent license")
+    func initNormalizesExpiredAndTrialPreservesPermanentLicense() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+        let expiredInit = SimulatedPaywallService(
+            isPro: true,
+            hasPermanentLicense: true,
+            isInBillingGracePeriod: true,
+            trial: .active(startedAt: start, expiresAt: expiry),
+            now: { expiry.addingTimeInterval(5) }
+        )
+        let initial = try await expiredInit.customerInfo()
+        #expect(initial.isPro == false)
+        #expect(initial.isInBillingGracePeriod == false)
+        #expect(initial.hasPermanentLicense == true)
+        #expect(initial.trial == .expired(endedAt: expiry))
+
+        let clock = Mutex(start)
+        let service = SimulatedPaywallService(
+            hasPermanentLicense: true,
+            now: { clock.withLock { $0 } }
+        )
+        await service.grantTrial(duration: .seconds(600))
+        let duringTrial = try await service.customerInfo()
+        #expect(duringTrial.hasPermanentLicense == true)
+        #expect(duringTrial.trial.isActive == true)
+
+        await service.expireTrial()
+        let afterExpire = try await service.customerInfo()
+        #expect(afterExpire.hasPermanentLicense == true)
+        #expect(afterExpire.trial.isExpired == true)
+    }
+
+    @Test("live trialExpiryTask broadcasts expired snapshot when sleep completes")
+    func liveTrialExpiryTaskBroadcastsExpiration() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+        let clock = Mutex(start)
+        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let service = SimulatedPaywallService(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    sleepGate.withLock { $0 = continuation }
+                    sleepStarted.withLock {
+                        $0?.resume()
+                        $0 = nil
+                    }
+                }
+            }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        _ = await iterator.next()  // initial free snapshot
+
+        await withCheckedContinuation { started in
+            sleepStarted.withLock { $0 = started }
+            Task { await service.grantTrial(duration: .seconds(600)) }
+        }
+        let active = await iterator.next()
+        #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
+
+        clock.withLock { $0 = expiry.addingTimeInterval(1) }
+        sleepGate.withLock {
+            $0?.resume()
+            $0 = nil
+        }
+
+        let expired = await iterator.next()
+        #expect(expired?.trial == .expired(endedAt: expiry))
+        #expect(expired?.isPro == false)
+    }
 }
 
 private struct TestState: Sendable, Equatable {

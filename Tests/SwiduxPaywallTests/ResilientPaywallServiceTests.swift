@@ -658,6 +658,79 @@ struct ResilientPaywallServiceTests {
         #expect(service.clearCache() == false)
         #expect(spy.clearCacheCount == 2)
     }
+
+    @Test("lastSeenAt advances throttled offline and rejects clock rollback past lastSeenAt")
+    func lastSeenAtAdvancesThrottledAndRejectsRollback() async throws {
+        let anchor = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(anchor)
+        let store = WriteCountingSecureKeyValueStore()
+        store.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: anchor),
+            for: .lastKnownEntitlement
+        )
+        store.resetWriteCount()
+
+        let service = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store,
+            maxAttempts: 1,
+            now: { clock.withLock { $0 } }
+        )
+
+        // Advance < 30s write throttle: serves cache without rewriting lastSeenAt.
+        clock.withLock { $0 = anchor.addingTimeInterval(20) }
+        _ = try await service.customerInfo()
+        #expect(store.writeCount(for: KVKey<CachedEntitlement>.lastKnownEntitlement.name) == 0)
+
+        // Advance >= 30s write throttle: persists updated lastSeenAt high-water mark.
+        clock.withLock { $0 = anchor.addingTimeInterval(100) }
+        _ = try await service.customerInfo()
+        #expect(store.writeCount(for: KVKey<CachedEntitlement>.lastKnownEntitlement.name) == 1)
+
+        // New service instance with clock rewound to anchor + 10s (still >= cachedAt,
+        // yet 90s before persisted lastSeenAt) must fail closed.
+        let freshService = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store,
+            maxAttempts: 1,
+            now: { anchor.addingTimeInterval(10) }
+        )
+        do {
+            _ = try await freshService.customerInfo()
+            Issue.record("Expected clock rollback past lastSeenAt to fail closed")
+        } catch let error as TestError {
+            #expect(error == .boom)
+        }
+    }
+
+    @Test("expired offline trial clears both isPro and billing grace period even with permanent license")
+    func expiredOfflineTrialClearsIsProAndGraceWithPermanentLicense() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let end = start.addingTimeInterval(600)
+        let store = InMemoryKeyValueStore()
+        store.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: true,
+                isInBillingGracePeriod: true,
+                trial: .active(startedAt: start, expiresAt: end),
+                cachedAt: start.addingTimeInterval(60)
+            ),
+            for: .lastKnownEntitlement
+        )
+
+        let service = ResilientPaywallService(
+            base: FlakyPaywallService(failuresBeforeSuccess: 10),
+            store: store,
+            maxAttempts: 1,
+            now: { end.addingTimeInterval(1) }
+        )
+        let snapshot = try await service.customerInfo()
+        #expect(snapshot.isPro == false)
+        #expect(snapshot.isInBillingGracePeriod == false)
+        #expect(snapshot.hasPermanentLicense == true)
+        #expect(snapshot.trial == .expired(endedAt: end))
+    }
 }
 
 // MARK: - Test fixtures
@@ -831,5 +904,37 @@ private actor CancellingRestoreService: PaywallService {
     func finishRestore(snapshot: EntitlementSnapshot) {
         pendingRestore?.resume(returning: snapshot)
         pendingRestore = nil
+    }
+}
+
+private final class WriteCountingSecureKeyValueStore: SecureKeyValueStore {
+    private let backing = InMemoryKeyValueStore()
+    private let counts = Mutex<[String: Int]>([:])
+
+    func writeCount(for keyName: String) -> Int {
+        counts.withLock { $0[keyName, default: 0] }
+    }
+
+    func resetWriteCount() {
+        counts.withLock { $0.removeAll() }
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        backing.lookup(key)
+    }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        counts.withLock { $0[key.name, default: 0] += 1 }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool {
+        backing.removeValue(for: key)
+    }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool {
+        backing.contains(key)
     }
 }
