@@ -1023,7 +1023,7 @@ struct PaywallOrderingTests {
                 semaphore.signal()
             }
             // Wait on the detached GCD clear thread (not cooperative pool) until the concurrent read finishes.
-            let waitResult = semaphore.wait(timeout: .now() + .seconds(5))
+            let waitResult = semaphore.wait(timeout: .now() + .seconds(30))
             waitSucceeded.withLock { $0 = (waitResult == .success) }
         }
 

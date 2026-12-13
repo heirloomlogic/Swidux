@@ -3,6 +3,7 @@
 //  SwiduxFeatureFlagsTests
 //
 
+import Dispatch
 import Testing
 
 @testable import SwiduxFeatureFlags
@@ -164,25 +165,40 @@ struct BucketingTests {
     /// leave room around the independent rate (N × p²), and the 1.x hash
     /// falls outside them at both 1% and 2%.
     @Test("small cohorts of different flags overlap at about the independent rate")
-    func smallCohortsOverlapIndependently() {
-        let keys = ["checkout", "onboarding", "new_paywall", "dark_mode"]
-        let pairs = keys.indices.flatMap { a in (a + 1..<keys.count).map { b in (a, b) } }
+    func smallCohortsOverlapIndependently() async {
         let userCount = 200_000
-        var overlapAt1 = [Int](repeating: 0, count: pairs.count)
-        var overlapAt2 = [Int](repeating: 0, count: pairs.count)
-        for i in 0..<userCount {
-            let id = "user-\(i)"
-            let buckets = keys.map { Bucketing.bucket(id: id, flagKey: $0) }
-            for (index, (a, b)) in pairs.enumerated() {
-                let both = max(buckets[a], buckets[b])
-                if Bucketing.isInRollout(bucket: both, rollout: 1) { overlapAt1[index] += 1 }
-                if Bucketing.isInRollout(bucket: both, rollout: 2) { overlapAt2[index] += 1 }
+        let pairCount = 6
+        let (overlapAt1, overlapAt2) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                var at1 = [Int](repeating: 0, count: pairCount)
+                var at2 = [Int](repeating: 0, count: pairCount)
+                @inline(__always)
+                func tally(_ pairIndex: Int, _ lhs: Int, _ rhs: Int) {
+                    let both = max(lhs, rhs)
+                    if Bucketing.isInRollout(bucket: both, rollout: 1) { at1[pairIndex] += 1 }
+                    if Bucketing.isInRollout(bucket: both, rollout: 2) { at2[pairIndex] += 1 }
+                }
+
+                for i in 0..<userCount {
+                    let id = "user-\(i)"
+                    let b0 = Bucketing.bucket(id: id, flagKey: "checkout")
+                    let b1 = Bucketing.bucket(id: id, flagKey: "onboarding")
+                    let b2 = Bucketing.bucket(id: id, flagKey: "new_paywall")
+                    let b3 = Bucketing.bucket(id: id, flagKey: "dark_mode")
+                    tally(0, b0, b1)
+                    tally(1, b0, b2)
+                    tally(2, b0, b3)
+                    tally(3, b1, b2)
+                    tally(4, b1, b3)
+                    tally(5, b2, b3)
+                }
+                continuation.resume(returning: (at1, at2))
             }
         }
 
         #expect(overlapAt1.allSatisfy { $0 > 0 }, "1% overlaps per pair: \(overlapAt1)")
         for (percent, overlap) in [(1, overlapAt1), (2, overlapAt2)] {
-            let expected = Double(pairs.count * userCount * percent * percent) / 10_000
+            let expected = Double(pairCount * userCount * percent * percent) / 10_000
             let observed = Double(overlap.reduce(0, +))
             #expect(
                 (0.75 * expected...1.25 * expected).contains(observed),

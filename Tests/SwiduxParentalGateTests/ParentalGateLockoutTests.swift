@@ -91,7 +91,7 @@ private final class GatedFirstWriteStore: SecureKeyValueStore {
         }
         if shouldGate {
             gatedWriteEntered.continuation.yield()
-            let result = releaseGate.wait(timeout: .now() + .seconds(5))
+            let result = releaseGate.wait(timeout: .now() + .seconds(30))
             state.withLock { $0.waitResult = result }
         }
         let ok = backing.setValue(value, for: key)

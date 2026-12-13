@@ -813,6 +813,48 @@ struct SwiduxMacroCompiledTests {
         #expect(store.`Self` == 0)
         #expect(store.`self` == 0)
     }
+
+    @Test(
+        "Stored properties matching enclosing namespace, observer class name, or Observer compile and project cleanly"
+    )
+    func propertiesMatchingNamespaceOrObserverNameCompile() {
+        let nestedUndo = UndoPlugin<ShadowedNamespace.State, String>(isUndoable: { _ in true })
+        let nestedStore = Store<ShadowedNamespace.State, String>(
+            initialState: ShadowedNamespace.State(),
+            reducer: { state, next in
+                state.ShadowedNamespace = next
+                state.StateObserver += 1
+                state.Observer += 10
+                return nil
+            },
+            undo: nestedUndo
+        )
+        nestedStore.send("updated")
+        #expect(nestedStore.ShadowedNamespace == "updated")
+        #expect(nestedStore.StateObserver == 1)
+        #expect(nestedStore.Observer == 10)
+        nestedStore.undo()
+        #expect(nestedStore.ShadowedNamespace == "initial")
+        #expect(nestedStore.StateObserver == 0)
+        #expect(nestedStore.Observer == 0)
+
+        let topUndo = UndoPlugin<ShadowedObserverPeerState, String>(isUndoable: { _ in true })
+        let topStore = Store<ShadowedObserverPeerState, String>(
+            initialState: ShadowedObserverPeerState(),
+            reducer: { state, next in
+                state.ShadowedObserverPeerStateObserver = next
+                state.Observer += 5
+                return nil
+            },
+            undo: topUndo
+        )
+        topStore.send("updated")
+        #expect(topStore.ShadowedObserverPeerStateObserver == "updated")
+        #expect(topStore.Observer == 5)
+        topStore.undo()
+        #expect(topStore.ShadowedObserverPeerStateObserver == "initial")
+        #expect(topStore.Observer == 0)
+    }
 }
 
 @Swidux
@@ -1069,4 +1111,24 @@ private nonisolated struct BacktickSelfPropertyState: Equatable, Sendable {
     // swift-format-ignore: AlwaysUseLowerCamelCase
     var `Self`: Int = 0
     var `self`: Int = 0
+}
+
+private enum ShadowedNamespace {
+    @Swidux
+    nonisolated struct State: Equatable, Sendable {
+        // swift-format-ignore: AlwaysUseLowerCamelCase
+        var ShadowedNamespace: String = "initial"
+        // swift-format-ignore: AlwaysUseLowerCamelCase
+        var StateObserver: Int = 0
+        // swift-format-ignore: AlwaysUseLowerCamelCase
+        var Observer: Int = 0
+    }
+}
+
+@Swidux
+private nonisolated struct ShadowedObserverPeerState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var ShadowedObserverPeerStateObserver: String = "initial"
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var Observer: Int = 0
 }

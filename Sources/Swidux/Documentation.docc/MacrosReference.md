@@ -102,7 +102,7 @@ extension AppState: SwiduxObservable {
 
     @MainActor
     static func makeObserver(from state: Self) -> AppStateObserver {
-        AppStateObserver(
+        self.Observer(
             state.counters,
             Swift.type(of: state.ui).makeObserver(from: state.ui)
         )
