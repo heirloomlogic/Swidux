@@ -7,19 +7,19 @@ import Testing
 @MainActor
 struct EffectCancellationRaceTests {
     @Test("Immediate cancellation reaches an effect before it registers its key")
-    func immediateCancellation() async {
+    func immediateCancellation() async throws {
         let ran = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             Effect.cancellable(id: "work") { _ in ran.value = true }
         }
         store.send(.noOp)
         store.cancel(id: "work")
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!ran.value)
     }
 
     @Test("Declared latest-wins scopes are registered in dispatch order")
-    func reversedRegistrationOrder() async {
+    func reversedRegistrationOrder() async throws {
         let oldRan = SendableBox(false)
         let newRan = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
@@ -32,13 +32,13 @@ struct EffectCancellationRaceTests {
         // Neither task can enter its scope before these synchronous launches.
         store.send(.noOp)
         store.send(.effectAction("new"))
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!oldRan.value)
         #expect(newRan.value)
     }
 
     @Test("A cancelled operation cannot dispatch a stale successful result")
-    func cancelledResultIsSuppressed() async {
+    func cancelledResultIsSuppressed() async throws {
         let started = AsyncStream<Void>.makeStream()
         let resume = AsyncStream<Void>.makeStream()
         let entity = TestEntity(name: "stale")
@@ -57,7 +57,7 @@ struct EffectCancellationRaceTests {
         for await _ in started.stream { break }
         store.cancel(id: "fetch")
         resume.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(store.items.isEmpty)
     }
 }
@@ -69,7 +69,7 @@ private final class CancellationReference: Hashable, @unchecked Sendable {
 
 extension EffectCancellationRaceTests {
     @Test("No-op cancellations do not retain IDs on unrelated raw streams")
-    func noOpCancellationReleasesID() async {
+    func noOpCancellationReleasesID() async throws {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
@@ -88,7 +88,7 @@ extension EffectCancellationRaceTests {
         }
         #expect(released == nil)
         release.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
     }
 
     @Test("Completed cancellation scopes cannot cancel a later scope")
@@ -112,14 +112,14 @@ extension EffectCancellationRaceTests {
         for await _ in playbackStarted.stream { break }
         store.cancel(id: "download")
         release.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!cancelled.value)
     }
 }
 
 extension EffectCancellationRaceTests {
     @Test("An outer same-key scope remains active after its nested scope ends")
-    func nestedSameKeyScopeSurvives() async {
+    func nestedSameKeyScopeSurvives() async throws {
         let outerParked = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let cancelled = SendableBox(false)
@@ -136,12 +136,12 @@ extension EffectCancellationRaceTests {
         for await _ in outerParked.stream { break }
         store.cancel(id: "scope")
         release.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(cancelled.value)
     }
 
     @Test("Mapping an effect preserves declared cancellation")
-    func mappedMetadataIsPreserved() async {
+    func mappedMetadataIsPreserved() async throws {
         let ran = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             let effect: Effect<String> = Effect.cancellable(id: "mapped") { _ in ran.value = true }
@@ -149,12 +149,12 @@ extension EffectCancellationRaceTests {
         }
         store.send(.noOp)
         store.cancel(id: "mapped")
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!ran.value)
     }
 
     @Test("Cancellation ignores a future dynamically declared scope")
-    func undeclaredWorkIsNotCancelled() async {
+    func undeclaredWorkIsNotCancelled() async throws {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let ran = SendableBox(false)
@@ -170,7 +170,7 @@ extension EffectCancellationRaceTests {
         for await _ in started.stream { break }
         store.cancel(id: "future")
         release.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(ran.value)
     }
 }
@@ -215,7 +215,7 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("Store.cancel(id:) from view code dispatches the scope's onCancel")
-    func imperativeCancelReports() async {
+    func imperativeCancelReports() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
         let store = makeSearchStore(log: log, started: started)
@@ -225,7 +225,7 @@ extension EffectCancellationRaceTests {
         store.cancel(id: "search")  // `.onDisappear`, where no reducer runs
 
         #expect(log.value == ["cancelled"], "the in-flight flag would stay set forever")
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(log.value == ["cancelled"], "the catch-block send is still suppressed")
     }
 
@@ -273,7 +273,7 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("onCancel is dispatched once, and not for a scope that already finished")
-    func onCancelOnlyForLiveScopes() async {
+    func onCancelOnlyForLiveScopes() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
         let store = makeSearchStore(log: log, started: started)
@@ -284,7 +284,7 @@ extension EffectCancellationRaceTests {
         store.cancel(id: "search")
         #expect(log.value == ["cancelled"])
 
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         store.cancel(id: "search")
         #expect(log.value == ["cancelled"])
     }
@@ -685,7 +685,7 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("An effect launched by an onCancel action still suppresses stale sends when cancelled")
-    func onCancelLaunchedEffectSuppressesStaleSends() async {
+    func onCancelLaunchedEffectSuppressesStaleSends() async throws {
         let startedA = AsyncStream<Void>.makeStream()
         let startedB = AsyncStream<Void>.makeStream()
         let resumeB = AsyncStream<Void>.makeStream()
@@ -721,7 +721,7 @@ extension EffectCancellationRaceTests {
 
         store.cancel(id: "B")
         resumeB.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
         #expect(store.items.isEmpty)
     }
@@ -762,7 +762,7 @@ extension EffectCancellationRaceTests {
         #expect(cancellation.isCancelled, "rejected dynamic scope must be marked cancelled")
         #expect(log.value.isEmpty)
         parked.continuation.yield()
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
     }
 }
 
