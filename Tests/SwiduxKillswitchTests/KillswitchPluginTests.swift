@@ -1301,6 +1301,45 @@ struct KillswitchPluginTests {
         #expect(state.killswitch.verdict == .unknown)
         #expect(state.killswitch.lastFetchError == nil)
     }
+
+    @Test("cancelled openUpdateURL skips openURL on store and direct cancellation")
+    func cancelledOpenUpdateURLSkipsOpenURL() async throws {
+        let opened = Mutex<[URL]>([])
+        let updateURL = try #require(URL(string: "https://example.com/update"))
+        let initialState = KillswitchSliceRoot(
+            killswitch: KillswitchState(
+                verdict: .blocked(title: "Update", message: "Required", updateURL: updateURL)
+            )
+        )
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: .mock(),
+            appVersion: { "1.0.0" },
+            openURL: { url in opened.withLock { $0.append(url) } }
+        )
+
+        let store = Store(
+            initialState: initialState,
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+        defer { store.cancelEffects() }
+        store.send(.killswitch(.openUpdateURL))
+        store.cancelEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(opened.withLock { $0 }.isEmpty)
+
+        var state = initialState
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.openUpdateURL)))
+        let task = Task { @MainActor in
+            try await effect { _ in }
+        }
+        task.cancel()
+        try await task.value
+        #expect(opened.withLock { $0 }.isEmpty)
+    }
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.

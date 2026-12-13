@@ -198,9 +198,20 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 : state.verdict.defaultPlatformOpenableUpdateURL
             guard let url else { return nil }
             let openURL = self.openURL
-            return Effect { _ in await openURL(url) }
+            return Effect { _ in
+                guard !Task.isCancelled else { return }
+                await Self.openURLIfNotCancelled(openURL, url: url)
+            }
         }
         return nil
+    }
+
+    private static func openURLIfNotCancelled(
+        _ openURL: @MainActor (URL) async -> Void,
+        url: URL
+    ) async {
+        guard !Task.isCancelled else { return }
+        await openURL(url)
     }
 
     /// Marks a network fetch in flight and returns it. The fetch ends in

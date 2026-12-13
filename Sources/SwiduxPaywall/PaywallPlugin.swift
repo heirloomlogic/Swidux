@@ -107,14 +107,18 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                 cancelInFlight: true,
                 onCancel: .customerInfoStreamEnded(streamID: streamID)
             ) { send in
-                for await snapshot in service.customerInfoStream() {
-                    if Task.isCancelled { break }
-                    await MainActor.run {
-                        guard !Task.isCancelled, requests.isCurrentStream(streamID) else { return }
-                        if snapshot.source == .live { requests.acceptStreamUpdate() }
-                        send(.customerInfoUpdated(snapshot))
+                if !Task.isCancelled {
+                    for await snapshot in service.customerInfoStream() {
+                        if Task.isCancelled { break }
+                        await MainActor.run {
+                            guard !Task.isCancelled, requests.isCurrentStream(streamID) else {
+                                return
+                            }
+                            if snapshot.source == .live { requests.acceptStreamUpdate() }
+                            send(.customerInfoUpdated(snapshot))
+                        }
+                        if Task.isCancelled { break }
                     }
-                    if Task.isCancelled { break }
                 }
                 // A finished stream is not an entitlement update, so dispatch
                 // stream termination for the reducer to clear stream tracking.
@@ -188,7 +192,8 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
         case .openManageSubscriptions:
             let openURL = self.openURL
             return Effect { _ in
-                await openURL(URL(static: "itms-apps://apps.apple.com/account/subscriptions"))
+                guard !Task.isCancelled else { return }
+                await Self.openManageSubscriptionsURL(using: openURL)
             }
 
         case .reset:
@@ -274,6 +279,13 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                 }
             }
         }
+    }
+
+    private static func openManageSubscriptionsURL(
+        using openURL: @MainActor (URL) async -> Void
+    ) async {
+        guard !Task.isCancelled else { return }
+        await openURL(URL(static: "itms-apps://apps.apple.com/account/subscriptions"))
     }
 }
 
