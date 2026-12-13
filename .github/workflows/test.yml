@@ -1,22 +1,24 @@
 name: Tests
 
-# PR-only. The `push: [main]` trigger was removed: it re-ran the same suite the
-# PR had already run. It did have one residual value — merges here are squashes,
-# so the commit that lands on main is a new commit no PR run tested, and the main
-# run caught a semantic conflict between two PRs merged in sequence. Nothing
-# catches that now until the next PR runs, or until the Documentation build fails
-# if the break is a compile error. Restore this trigger if one slips through.
+# Runs on PRs, pushes to main (catching post-squash semantic conflicts across
+# stacked or concurrent merges), release version tags, and manual dispatch.
 on:
+  push:
+    branches:
+      - main
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
   pull_request:
     branches:
       - "**"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test-macos:

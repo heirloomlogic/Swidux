@@ -1,4 +1,4 @@
-import Swidux
+public import Swidux
 
 private let internalDefault = 7
 

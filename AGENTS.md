@@ -79,7 +79,8 @@ Prefer `TestStore` for exhaustive, deterministic feature tests:
 @Test func loadPopulatesItems() async throws {
     let testStore = TestStore(
         initialState: AppState(deviceID: "test-device"),
-        reducer: { state, action in AppReducer().reduce(state: &state, action: action, environment: .mock) }
+        reducer: AppReducer(),
+        environment: .mock
     )
 
     try testStore.send(.load)
@@ -120,7 +121,7 @@ Built-in test/preview doubles across targets:
 - **Parental gate policy**: `ParentalGatePlugin` defaults to `passPolicy: .everyRequest` (Kids Category compliant); opt into `.perSession` only when appropriate and clear with `.clearPassedReasons`.
 - **Never call `store.send` inside a reducer or plugin hook**: return an `Effect`.
 - **Never block inside `Effect` closures**: effects run on `@concurrent` cooperative threads; never call `waitUntilExit()`, `DispatchSemaphore.wait()`, or blocking I/O there.
-- **Security storage rule**: `ResilientPaywallService` and `StoreKitPaywallService` trial fallback/anchors enforce `SecureKeyValueStore` at compile time (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests — never `UserDefaults`); also use `KeychainKeyValueStore` for `KeyValueStore.deviceIdentity()` in shipping apps so device identity survives reinstall.
+- **Security storage rule**: `ResilientPaywallService`, `StoreKitPaywallService` trial fallback/anchors, and `ParentalGatePlugin` / `ParentalGateState.hydrated` enforce `SecureKeyValueStore` at compile time (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests — never `UserDefaults`); also use `KeychainKeyValueStore` for `KeyValueStore.deviceIdentity()` in shipping apps so device identity survives reinstall.
 - **Import discipline**: `@_exported` only brings `Swidux` core (and `Observation`); views touching plugin slices must `import SwiduxPaywall`, `import SwiduxFeatureFlags`, etc.
 - **Multiplatform & SemVer 3.x**: targets macOS 15+, iOS 18+, tvOS 18+, watchOS 11+, visionOS 2+, and Mac Catalyst 18+; changes to Swidux itself must stay source-compatible with 3.x.
 

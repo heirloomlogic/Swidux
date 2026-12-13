@@ -1,23 +1,24 @@
 name: Lint
 
-# PR-only. The `push: [main]` trigger was removed: it re-linted the exact source
-# the PR had already linted. swift-format is per-file and deterministic, so the
-# post-squash commit cannot fail a check the PR passed unless two PRs reformat
-# the same file, which the next PR's run catches.
-#
 # Stays on macos-26 deliberately. This repo is public, so Actions minutes are
 # free and there is no cost argument for moving to Linux; measured queue latency
 # is 2-3s, so there is no speed argument either. The lint step also shells out
 # to xcrun, which a Linux runner does not have.
 on:
+  push:
+    branches:
+      - main
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   swift-format-lint:

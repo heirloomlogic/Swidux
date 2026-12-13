@@ -34,7 +34,7 @@ extension BoolFlag {
     static let showCelebrationEmoji = BoolFlag("show_celebration_emoji")
 }
 
-enum CounterButtonStyle: String { case control, treatment }
+nonisolated enum CounterButtonStyle: String, Sendable { case control, treatment }
 
 extension VariantFlag where Variant == CounterButtonStyle {
     static let counterButtonStyle = VariantFlag("counter_button_style", default: .control)
