@@ -73,4 +73,68 @@ extension AnalyticsIdentity {
             userProperties: userProperties
         )
     }
+
+    /// Creates an identity source that projects `State` into an `Equatable`
+    /// sub-value and memoizes `userID` and `userProperties` while the
+    /// projection stays equal across dispatches.
+    ///
+    /// Use this when `userProperties` builds a derived dictionary from state
+    /// slices so unrelated high-frequency actions do not rebuild and compare
+    /// the dictionary on every dispatch.
+    ///
+    /// - Parameters:
+    ///   - projection: Pure `Equatable` projection of root state.
+    ///   - userID: Derives the active user ID from the projected value, or `nil`.
+    ///   - userProperties: Derives people-properties from the projected value.
+    /// - Returns: A memoizing ``AnalyticsIdentity``.
+    @MainActor
+    public static func observing<Projection: Equatable & Sendable>(
+        _ projection: @escaping @MainActor (State) -> Projection,
+        userID: @escaping @MainActor (Projection) -> String?,
+        userProperties: @escaping @MainActor (Projection) -> [String: AnalyticsValue] = { _ in [:] }
+    ) -> AnalyticsIdentity<State> {
+        let cache = ObservedIdentityCache<Projection>()
+        return AnalyticsIdentity(
+            userID: { state in
+                cache.userID(for: projection(state), compute: userID)
+            },
+            userProperties: { state in
+                cache.userProperties(for: projection(state), compute: userProperties)
+            }
+        )
+    }
+}
+
+@MainActor
+private final class ObservedIdentityCache<Projection: Equatable> {
+    private var lastUserIDProjection: Projection?
+    private var lastUserID: String??
+    private var lastPropertiesProjection: Projection?
+    private var lastProperties: [String: AnalyticsValue]?
+
+    func userID(
+        for projection: Projection,
+        compute: @MainActor (Projection) -> String?
+    ) -> String? {
+        if lastUserIDProjection == projection, let cached = lastUserID {
+            return cached
+        }
+        let nextID = compute(projection)
+        lastUserIDProjection = projection
+        lastUserID = .some(nextID)
+        return nextID
+    }
+
+    func userProperties(
+        for projection: Projection,
+        compute: @MainActor (Projection) -> [String: AnalyticsValue]
+    ) -> [String: AnalyticsValue] {
+        if lastPropertiesProjection == projection, let cached = lastProperties {
+            return cached
+        }
+        let nextProperties = compute(projection)
+        lastPropertiesProjection = projection
+        lastProperties = nextProperties
+        return nextProperties
+    }
 }

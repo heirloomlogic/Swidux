@@ -150,4 +150,67 @@ struct FlagGovernanceTests {
         #expect(issues.contains { $0.contains("variant weights must sum to 100") })
         #expect(issues.contains { $0.contains("Remote config key 'ab' is missing") })
     }
+
+    @Test("audit cross-checks manifest flag types and variant enum arms against knownConfig")
+    func auditChecksRemoteTypesAndVariants() {
+        let manifest: [FlagDescriptor] = [
+            .bool(
+                BoolFlag("bool_key"),
+                owner: "growth",
+                expires: Self.days(30),
+                purpose: "bool"
+            ),
+            .variant(
+                VariantFlag<Layout>("variant_key", default: .control),
+                owner: "checkout",
+                expires: Self.days(30),
+                purpose: "variant"
+            ),
+            .value(
+                ValueFlag<Int>("int_key", default: 1),
+                owner: "platform",
+                expires: Self.days(30),
+                purpose: "int"
+            ),
+        ]
+
+        let mismatchedRemote = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "bool_key": .value(.string("yes")),
+                "variant_key": .variant(variants: [
+                    .init(value: "control", weight: 50),
+                    .init(value: "wizard", weight: 50),
+                ]),
+                "int_key": .value(.string("five")),
+            ]
+        )
+        let issues = FlagGovernance.audit(manifest, knownConfig: mismatchedRemote, asOf: Self.now)
+        #expect(issues.count == 3)
+        #expect(issues.contains { $0.contains("bool_key") && $0.contains("BoolFlag") })
+        #expect(issues.contains { $0.contains("variant_key") && $0.contains("wizard") })
+        #expect(issues.contains { $0.contains("int_key") && $0.contains("Int") })
+
+        // Healthy matching config has zero issues, and extreme dates do not trap expirationReport.
+        let matchingRemote = FeatureFlagsConfig(
+            version: 1,
+            flags: [
+                "bool_key": .boolean(rollout: 50),
+                "variant_key": .variant(variants: [
+                    .init(value: "control", weight: 50),
+                    .init(value: "treatment", weight: 50),
+                ]),
+                "int_key": .value(.int(10)),
+            ]
+        )
+        #expect(FlagGovernance.audit(manifest, knownConfig: matchingRemote, asOf: Self.now).isEmpty)
+
+        let extremeExpired = FlagDescriptor.bool(
+            BoolFlag("ancient"),
+            owner: "ops",
+            expires: Date(timeIntervalSinceReferenceDate: -1e20),
+            purpose: "ancient"
+        )
+        #expect(FlagGovernance.expirationReport([extremeExpired], asOf: Self.now) != nil)
+    }
 }

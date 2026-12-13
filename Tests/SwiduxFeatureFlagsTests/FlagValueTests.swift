@@ -121,4 +121,26 @@ struct FlagValueTests {
         )
         #expect(state.value(of: flag) == 2.5)
     }
+
+    @Test("FlagValue literal conformances and typed accessors extract values safely")
+    func flagValueLiteralsAndAccessors() {
+        let boolVal: FlagValue = true
+        let intVal: FlagValue = 42
+        let doubleVal: FlagValue = 3.5
+        let stringVal: FlagValue = "hello"
+
+        #expect(boolVal == .bool(true))
+        #expect(intVal == .int(42))
+        #expect(doubleVal == .double(3.5))
+        #expect(stringVal == .string("hello"))
+
+        #expect(boolVal.boolValue == true)
+        #expect(boolVal.intValue == nil)
+        #expect(intVal.intValue == 42)
+        #expect(intVal.doubleValue == 42.0)
+        #expect(doubleVal.doubleValue == 3.5)
+        #expect(doubleVal.intValue == nil)
+        #expect(stringVal.stringValue == "hello")
+        #expect(FlagValue.double(.nan).scalar(as: Double.self) == nil)
+    }
 }

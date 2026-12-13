@@ -31,7 +31,7 @@ public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
 /// The limit is per process unless you pass a `keyValueStore`: without one,
 /// force-quitting the app starts the next launch with no attempts counted and
 /// no cooldown. With one, hydrate the slice from the same store with
-/// ``ParentalGateState/hydrated(from:now:)``.
+/// ``ParentalGateState/hydrated(from:now:systemUptime:)``.
 @MainActor
 public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
@@ -45,12 +45,15 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     private let challengeSource: ParentalChallengeSource
     private let attemptLimit: Int
     private let cooldown: Duration
+    private let maxRegenerations: Int
     private let passPolicy: ParentalGatePassPolicy
     private let now: @MainActor () -> Date
+    private let uptime: @MainActor () -> TimeInterval
     private let persister: LockoutPersister?
     private let onAccepted: (@MainActor (String) -> RootAction?)?
     private let cooldownClock = CooldownClock()
     private let expiryID = UUID()
+    private var activeCooldownMeta: (until: Date, startedAtUptime: TimeInterval, duration: TimeInterval)?
 
     private static var maxRemainingSeconds: TimeInterval { 31_536_000 }
 
@@ -63,14 +66,19 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     ///   - challengeSource: Source of math challenges; defaults to `.standard`.
     ///   - attemptLimit: Consecutive wrong answers before a cooldown starts.
     ///   - cooldown: How long answers are refused after the limit is reached.
+    ///   - maxRegenerations: Maximum times a challenge may be cycled before
+    ///     passing or waiting out a cooldown; defaults to `2`.
     ///   - passPolicy: Whether passed reasons are re-challenged per request
     ///     (`.everyRequest`, default) or remembered for the session (`.perSession`).
     ///   - now: Wall-clock read that stamps ``ParentalGateState/cooldownUntil``;
     ///     injectable for tests. Once this process has seen a deadline, its
     ///     expiry runs on the monotonic clock, so moving the device clock
     ///     neither skips nor extends it.
-    ///   - keyValueStore: Where the attempt count and cooldown are persisted so
-    ///     they survive a relaunch, or `nil` to keep them in memory only.
+    ///   - uptime: Monotonic system-uptime reader stored alongside persisted
+    ///     cooldowns so wall-clock jumps across relaunches cannot bypass or
+    ///     extend a cooldown. Defaults to `ProcessInfo.processInfo.systemUptime`.
+    ///   - keyValueStore: Secure store where the attempt count and cooldown are
+    ///     persisted so they survive a relaunch, or `nil` to keep them in memory only.
     ///   - onAccepted: Optional mapping from a newly validated `reason` to a
     ///     follow-up root action dispatched right after `.answerAccepted`.
     public init(
@@ -80,9 +88,11 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         challengeSource: ParentalChallengeSource = .standard,
         attemptLimit: Int = 3,
         cooldown: Duration = .seconds(30),
+        maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
         now: @escaping @MainActor () -> Date = { Date() },
-        keyValueStore: (any KeyValueStore)? = nil,
+        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        keyValueStore: (any SecureKeyValueStore)? = nil,
         onAccepted: (@MainActor (String) -> RootAction?)? = nil
     ) {
         self.stateKeyPath = state
@@ -91,24 +101,54 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         self.challengeSource = challengeSource
         self.attemptLimit = max(1, attemptLimit)
         self.cooldown = min(max(.zero, cooldown), .seconds(31_536_000))
+        self.maxRegenerations = max(0, maxRegenerations)
         self.passPolicy = passPolicy
         self.now = now
+        self.uptime = uptime
         self.persister = keyValueStore.map(LockoutPersister.init)
         self.onAccepted = onAccepted
     }
 
+    /// Seeds initial ``ParentalGateState/canRegenerate`` configuration into the slice.
+    public func prepare(state: inout RootState) {
+        syncConfiguration(into: &state)
+    }
+
     /// Routes parental-gate actions and returns effects for async work.
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
+        syncConfiguration(into: &state)
         guard let local = extractAction(action) else { return nil }
-        let before = ParentalGateLockout(state[keyPath: stateKeyPath])
+        let before = makeLockout(for: state[keyPath: stateKeyPath])
         let lifted = reduceLocal(state: &state[keyPath: stateKeyPath], action: local)
-        let after = ParentalGateLockout(state[keyPath: stateKeyPath])
+        let after = makeLockout(for: state[keyPath: stateKeyPath])
         guard let persister, after != before else { return lifted }
         persister.stage(after)
         let persist = Effect<RootAction> { _ in
             await persister.flush()
         }
         return .merge(persist, lifted)
+    }
+
+    /// Re-synchronizes plugin configuration after external state edits.
+    public func afterReduce(state: inout RootState, action: RootAction) {
+        syncConfiguration(into: &state)
+    }
+
+    private func syncConfiguration(into state: inout RootState) {
+        if state[keyPath: stateKeyPath].maxRegenerations != maxRegenerations {
+            state[keyPath: stateKeyPath].maxRegenerations = maxRegenerations
+        }
+    }
+
+    private func makeLockout(for slice: ParentalGateState) -> ParentalGateLockout {
+        if let meta = activeCooldownMeta, meta.until == slice.cooldownUntil {
+            return ParentalGateLockout(
+                slice,
+                cooldownStartedAtUptime: meta.startedAtUptime,
+                cooldownDuration: meta.duration
+            )
+        }
+        return ParentalGateLockout(slice)
     }
 
     /// Flushes any pending lockout persistence to the configured key-value store.
@@ -166,9 +206,10 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 (hadCooldown && activeDeadline == nil)
                 ? Effect.cancel(id: expiryID).map(toRootAction)
                 : nil
-            guard state.pendingReason != nil, activeDeadline == nil else {
+            guard state.pendingReason != nil, activeDeadline == nil, state.regenerations < maxRegenerations else {
                 return cancelStaleExpiry
             }
+            state.regenerations += 1
             state.challenge = nextDistinctChallenge(from: state.challenge)
             return cancelStaleExpiry
 
@@ -179,6 +220,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 // so the limit can't be raced. `.cooldownExpired` clears it.
                 guard ContinuousClock.now >= deadline else { return nil }
                 state.cooldownUntil = nil
+                activeCooldownMeta = nil
                 cooldownClock.clear()
             }
             let expiredCooldown = hadCooldown && state.cooldownUntil == nil
@@ -194,6 +236,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 state.pendingReason = nil
                 state.challenge = nil
                 state.attempts = 0
+                state.regenerations = 0
                 return .merge(cancelStaleExpiry, acceptedEffect(for: reason))
             }
 
@@ -204,9 +247,13 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
             var deadline: ContinuousClock.Instant?
             if state.attempts >= attemptLimit {
                 state.attempts = 0
+                state.regenerations = 0
                 if cooldown > .zero {
-                    let until = now().addingTimeInterval(cooldown.timeInterval)
+                    let durationSeconds = cooldown.timeInterval
+                    let startedAt = uptime()
+                    let until = now().addingTimeInterval(durationSeconds)
                     state.cooldownUntil = until
+                    activeCooldownMeta = (until, startedAt, durationSeconds)
                     deadline = cooldownClock.pin(until, remaining: cooldown)
                 }
             }
@@ -230,6 +277,8 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                 return expiry(at: deadline).map(toRootAction)
             }
             state.cooldownUntil = nil
+            state.regenerations = 0
+            activeCooldownMeta = nil
             cooldownClock.clear()
             if state.pendingReason != nil {
                 state.challenge = nextDistinctChallenge(from: state.challenge)
@@ -264,12 +313,14 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         guard var until = state.cooldownUntil else { return nil }
         guard cooldown > .zero else {
             state.cooldownUntil = nil
+            activeCooldownMeta = nil
             cooldownClock.clear()
             return nil
         }
         if let pinned = cooldownClock.deadline(for: until) {
             if ContinuousClock.now >= pinned {
                 state.cooldownUntil = nil
+                activeCooldownMeta = nil
                 cooldownClock.clear()
                 return nil
             }
@@ -278,6 +329,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         let now = self.now()
         guard until > now else {
             state.cooldownUntil = nil
+            activeCooldownMeta = nil
             cooldownClock.clear()
             return nil
         }
@@ -285,6 +337,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         if until > latest {
             until = latest
             state.cooldownUntil = latest
+            activeCooldownMeta = (latest, uptime(), cooldown.timeInterval)
         }
         let rawRemaining = until.timeIntervalSince(now)
         let boundedRemaining =
@@ -341,10 +394,10 @@ private final class CooldownClock {
 /// `Mutex`, and actor-serialized flushes always write whatever is newest when
 /// the persistence turn runs.
 private actor LockoutPersister {
-    private let store: any KeyValueStore
+    private let store: any SecureKeyValueStore
     private let latest = Mutex<ParentalGateLockout?>(nil)
 
-    init(_ store: any KeyValueStore) {
+    init(_ store: any SecureKeyValueStore) {
         self.store = store
     }
 
@@ -354,6 +407,18 @@ private actor LockoutPersister {
 
     func flush() {
         guard let lockout = latest.withLock({ $0.take() }) else { return }
-        _ = store.setValue(lockout, for: .parentalGateLockout)
+        let succeeded =
+            if lockout.attempts == 0 && lockout.cooldownUntil == nil {
+                store.removeValue(for: .parentalGateLockout)
+            } else {
+                store.setValue(lockout, for: .parentalGateLockout)
+            }
+        if !succeeded {
+            latest.withLock {
+                if $0 == nil {
+                    $0 = lockout
+                }
+            }
+        }
     }
 }

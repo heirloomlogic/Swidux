@@ -31,6 +31,13 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// `.request` so the gate can't be reset by reopening it. Host UIs should
     /// disable the submit control and show a countdown while non-`nil`.
     public internal(set) var cooldownUntil: Date? = nil
+    /// Number of challenge regenerations used since the last accepted answer or
+    /// cooldown (persists across `.dismiss` and `.request` so cycling problems
+    /// cannot hunt for an easier question indefinitely).
+    public internal(set) var regenerations: Int = 0
+    /// Synced by ``ParentalGatePlugin`` to compute ``canRegenerate`` without
+    /// breaking ``Equatable`` comparisons inside `TestStore`.
+    var maxRegenerations: Int = 2
 
     /// Creates a parental-gate state with default values.
     ///
@@ -41,18 +48,33 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     ///     answer or cooldown.
     ///   - passedReasons: Reasons already passed this session.
     ///   - cooldownUntil: Time until which answers are refused, or `nil`.
+    ///   - regenerations: Challenge regenerations used since the last reset.
     public init(
         pendingReason: String? = nil,
         challenge: MathChallenge? = nil,
         attempts: Int = 0,
         passedReasons: Set<String> = [],
-        cooldownUntil: Date? = nil
+        cooldownUntil: Date? = nil,
+        regenerations: Int = 0
     ) {
         self.pendingReason = pendingReason
         self.challenge = challenge
         self.attempts = attempts
         self.passedReasons = passedReasons
         self.cooldownUntil = cooldownUntil
+        self.regenerations = regenerations
+    }
+
+    /// Compares public gate state fields, excluding internal plugin
+    /// configuration (`maxRegenerations`) so `TestStore` assertions remain
+    /// independent of plugin configuration.
+    public static func == (lhs: ParentalGateState, rhs: ParentalGateState) -> Bool {
+        lhs.pendingReason == rhs.pendingReason
+            && lhs.challenge == rhs.challenge
+            && lhs.attempts == rhs.attempts
+            && lhs.passedReasons == rhs.passedReasons
+            && lhs.cooldownUntil == rhs.cooldownUntil
+            && lhs.regenerations == rhs.regenerations
     }
 
     /// `true` when a parental-gate sheet is currently requested (`pendingReason != nil`).
@@ -61,29 +83,72 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// `true` while answers are temporarily paused behind a cooldown.
     public var isInCooldown: Bool { cooldownUntil != nil }
 
+    /// `true` when the user may still request another challenge via
+    /// ``ParentalGateAction/regenerateChallenge``.
+    public var canRegenerate: Bool { !isInCooldown && regenerations < maxRegenerations }
+
     /// Builds an initial state carrying persisted attempt counts and cooldown,
-    /// discarding any cooldown that has already elapsed by `now`.
+    /// discarding any cooldown that has already elapsed by `now` (and
+    /// reconciling against `systemUptime` when monotonic metadata from the same
+    /// boot session is present).
     ///
-    /// Pass the same store to the plugin's `keyValueStore:`. Everything else —
-    /// the pending gate, the challenge, `passedReasons` — starts fresh; only
-    /// the rate limit outlives the process.
+    /// Pass the same `SecureKeyValueStore` to the plugin's `keyValueStore:`.
+    /// Everything else — the pending gate, the challenge, `passedReasons` —
+    /// starts fresh; only the rate limit outlives the process.
     ///
     /// - Parameters:
-    ///   - store: Key-value store holding persisted lockout state.
+    ///   - store: Secure key-value store holding persisted lockout state.
     ///   - now: Reference wall-clock timestamp used to prune expired cooldowns.
+    ///   - systemUptime: Monotonic uptime since boot (`ProcessInfo.processInfo.systemUptime`).
     /// - Returns: Hydrated ``ParentalGateState``.
     public static func hydrated(
-        from store: any KeyValueStore,
-        now: Date = Date()
+        from store: any SecureKeyValueStore,
+        now: Date = Date(),
+        systemUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> ParentalGateState {
-        guard let lockout = store.value(.parentalGateLockout) else {
+        switch store.lookup(.parentalGateLockout) {
+        case .missing, .unreadable:
             return ParentalGateState()
+        case .undecodable:
+            _ = store.removeValue(for: .parentalGateLockout)
+            return ParentalGateState()
+        case .found(let lockout):
+            let cooldown = reconciledCooldown(for: lockout, now: now, systemUptime: systemUptime)
+            return ParentalGateState(
+                attempts: max(0, lockout.attempts),
+                cooldownUntil: cooldown
+            )
         }
-        let cooldown = lockout.cooldownUntil.flatMap { $0 > now ? $0 : nil }
-        return ParentalGateState(
-            attempts: max(0, lockout.attempts),
-            cooldownUntil: cooldown
-        )
+    }
+
+    private static func reconciledCooldown(
+        for lockout: ParentalGateLockout,
+        now: Date,
+        systemUptime: TimeInterval
+    ) -> Date? {
+        guard let rawUntil = lockout.cooldownUntil else { return nil }
+        if let startedUptime = lockout.cooldownStartedAtUptime,
+            let duration = lockout.cooldownDuration,
+            duration.isFinite,
+            duration > 0,
+            startedUptime.isFinite,
+            startedUptime >= 0,
+            systemUptime.isFinite,
+            systemUptime >= startedUptime
+        {
+            let monotonicRemaining = duration - (systemUptime - startedUptime)
+            guard monotonicRemaining > 0 else { return nil }
+            let wallRemaining = rawUntil.timeIntervalSince(now)
+            if wallRemaining > 0, abs(wallRemaining - monotonicRemaining) <= 1.0 {
+                return rawUntil
+            }
+            return now.addingTimeInterval(min(monotonicRemaining, duration))
+        }
+        guard rawUntil > now else { return nil }
+        if let duration = lockout.cooldownDuration, duration.isFinite, duration > 0 {
+            return min(rawUntil, now.addingTimeInterval(duration))
+        }
+        return rawUntil
     }
 }
 
@@ -93,6 +158,10 @@ extension ParentalGateStateObserver {
 
     /// `true` while answers are temporarily paused behind a cooldown.
     public var isInCooldown: Bool { cooldownUntil != nil }
+
+    /// `true` when the user may still request another challenge via
+    /// ``ParentalGateAction/regenerateChallenge``.
+    public var canRegenerate: Bool { !isInCooldown && regenerations < maxRegenerations }
 }
 
 /// The part of the gate that has to outlive the process: without it,
@@ -100,10 +169,18 @@ extension ParentalGateStateObserver {
 struct ParentalGateLockout: Codable, Equatable, Sendable {
     var attempts: Int
     var cooldownUntil: Date?
+    var cooldownStartedAtUptime: TimeInterval?
+    var cooldownDuration: TimeInterval?
 
-    init(_ state: ParentalGateState) {
+    init(
+        _ state: ParentalGateState,
+        cooldownStartedAtUptime: TimeInterval? = nil,
+        cooldownDuration: TimeInterval? = nil
+    ) {
         attempts = state.attempts
         cooldownUntil = state.cooldownUntil
+        self.cooldownStartedAtUptime = state.cooldownUntil == nil ? nil : cooldownStartedAtUptime
+        self.cooldownDuration = state.cooldownUntil == nil ? nil : cooldownDuration
     }
 }
 

@@ -43,10 +43,10 @@ struct KillswitchServiceLiveTests {
         #expect(error?.code == .badServerResponse)
     }
 
-    @Test("throws when the body exceeds the 1 MB cap")
+    @Test("throws when the body exceeds the 64 KB cap")
     func throwsOnOversizedBody() async {
         let url = URL(static: "https://example.test/killswitch.json")
-        let oversized = Data(repeating: 0x7B, count: 1_000_001)
+        let oversized = Data(repeating: 0x7B, count: 65_537)
         let session = StubURLSession.with(data: oversized, response: .ok(url: url))
         let service = KillswitchService.live(endpoint: url, session: session)
 
@@ -54,6 +54,13 @@ struct KillswitchServiceLiveTests {
             _ = try await service.fetch()
         }
         #expect(error?.code == .dataLengthExceedsMaximum)
+
+        let defaultService = KillswitchService(
+            fetch: { KillswitchConfig() },
+            loadCached: { nil },
+            saveCached: { _ in }
+        )
+        #expect(defaultService.cacheLifetime == .seconds(3600))
     }
 
     @Test("rejects early on an oversized declared Content-Length")

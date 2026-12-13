@@ -67,14 +67,14 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         self.isFetching = isFetching
         self.localOverrides = localOverrides
         self.resolvedDeviceID = resolvedDeviceID
-        self.resolvedUserID = resolvedUserID
+        self.resolvedUserID = Self.normalizedIdentity(resolvedUserID)
     }
 
     /// Builds an initial state scoped to `service` while seeding the bucketing
     /// device and optional user identities.
     ///
     /// Only cache entries written for the same `service.cacheScope` are honored;
-    /// mismatched or missing caches fall back to `defaultConfig` (or `.empty`).
+    /// mismatched, corrupt, or missing caches fall back to `defaultConfig` (or `.empty`).
     ///
     /// - Parameters:
     ///   - store: Key-value store holding previously fetched configuration.
@@ -90,41 +90,17 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         service: any FeatureFlagsService,
         defaultConfig: FeatureFlagsConfig? = nil
     ) -> FeatureFlagsState {
-        let isValidConfig: (FeatureFlagsConfig) -> Bool = { $0.isValid }
         let v3Lookup = store.lookup(.featureFlagsConfigV3)
         let config: FeatureFlagsConfig
-        if case .found(let cached) = v3Lookup,
-            cached.cacheScope == service.cacheScope,
-            isValidConfig(cached.config)
-        {
+        switch v3Lookup {
+        case .found(let cached)
+        where cached.cacheScope == service.cacheScope && cached.config.isValid:
             config = cached.config
-        } else if case .missing = v3Lookup,
-            let scope = service.cacheScope,
-            let legacyV2 = store.value(.legacyFeatureFlagsConfigV2),
-            legacyV2.endpointDigest == scope,
-            isValidConfig(legacyV2.config)
-        {
-            config = legacyV2.config
-        } else if case .missing = v3Lookup,
-            service.cacheScope == nil,
-            case .missing = store.lookup(.legacyFeatureFlagsConfigV2),
-            let legacyV1 = store.value(.legacyFeatureFlagsConfigV1),
-            isValidConfig(legacyV1)
-        {
-            config = legacyV1
-        } else {
-            if let defaultConfig {
-                if let errorMessage = defaultConfig.validationErrorMessage() {
-                    stateLogger.error(
-                        "Ignored invalid defaultConfig during hydration: \(errorMessage, privacy: .public)"
-                    )
-                    config = .empty
-                } else {
-                    config = defaultConfig
-                }
-            } else {
-                config = .empty
-            }
+        case .undecodable:
+            _ = store.removeValue(for: .featureFlagsConfigV3)
+            config = validatedDefaultConfig(defaultConfig)
+        default:
+            config = validatedDefaultConfig(defaultConfig)
         }
 
         return FeatureFlagsState(
@@ -134,9 +110,23 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         )
     }
 
-    static func clearLegacyCaches(in store: any KeyValueStore) {
-        _ = store.removeValue(for: .legacyFeatureFlagsConfigV2)
-        _ = store.removeValue(for: .legacyFeatureFlagsConfigV1)
+    private static func validatedDefaultConfig(_ defaultConfig: FeatureFlagsConfig?) -> FeatureFlagsConfig {
+        guard let defaultConfig else { return .empty }
+        guard !defaultConfig.isValid, let errorMessage = defaultConfig.validationErrorMessage() else {
+            return defaultConfig
+        }
+        stateLogger.error("Ignored invalid defaultConfig during hydration: \(errorMessage, privacy: .public)")
+        return .empty
+    }
+
+    /// Returns `raw` unchanged if it contains at least one non-whitespace
+    /// character, or `nil` for `nil`, empty, or whitespace-only identities.
+    static func normalizedIdentity(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if raw.utf8.contains(where: { $0 > 0x20 && $0 < 0x7F }) {
+            return raw
+        }
+        return raw.contains(where: { !$0.isWhitespace }) ? raw : nil
     }
 
     /// SHA-256 hex digest of `endpoint.absoluteString` used to isolate cached
@@ -157,24 +147,6 @@ struct CachedFeatureFlagsConfig: Codable, Equatable, Sendable {
 extension KVKey where Value == CachedFeatureFlagsConfig {
     /// Service-scoped cached feature-flags envelope.
     static let featureFlagsConfigV3 = KVKey<CachedFeatureFlagsConfig>("swidux.featureFlags.config.v3")
-}
-
-/// Legacy v2 endpoint-scoped cache format for one-way hydration fallback.
-private struct LegacyV2CachedFeatureFlagsConfig: Codable, Sendable {
-    let endpointDigest: String
-    let config: FeatureFlagsConfig
-}
-
-extension KVKey where Value == LegacyV2CachedFeatureFlagsConfig {
-    fileprivate static let legacyFeatureFlagsConfigV2 = KVKey<LegacyV2CachedFeatureFlagsConfig>(
-        "swidux.featureFlags.config.v2"
-    )
-}
-
-extension KVKey where Value == FeatureFlagsConfig {
-    fileprivate static let legacyFeatureFlagsConfigV1 = KVKey<FeatureFlagsConfig>(
-        "swidux.featureFlags.config"
-    )
 }
 
 // MARK: - Read API (shared evaluation)
@@ -269,29 +241,29 @@ enum FlagEvaluator {
 extension FeatureFlagsState {
     /// The identity used for bucketing when the caller doesn't pass one:
     /// the plugin-resolved user ID when present, else the device ID.
-    var defaultBucketingID: String { resolvedUserID ?? resolvedDeviceID }
+    var defaultBucketingID: String {
+        FeatureFlagsState.normalizedIdentity(resolvedUserID) ?? resolvedDeviceID
+    }
 
     /// Reads a boolean flag.
     ///
     /// Evaluation order:
     /// 1. Local override (if any),
     /// 2. Remote config (rollout bucketing against `bucketingID`),
-    /// 3. `defaultOverride` if passed, otherwise ``BoolFlag/defaultValue``.
+    /// 3. ``BoolFlag/defaultValue``.
     ///
-    /// When `bucketingID` is omitted, the plugin-resolved user ID is used if
-    /// the host configured a `userIDKeyPath` and a user is signed in;
-    /// otherwise the stable device ID.
+    /// When `bucketingID` is omitted (or blank/whitespace-only), the
+    /// plugin-resolved user ID is used if signed in; otherwise the stable device ID.
     public func isEnabled(
         _ flag: BoolFlag,
-        bucketingID: String? = nil,
-        default defaultOverride: Bool? = nil
+        bucketingID: String? = nil
     ) -> Bool {
         FlagEvaluator.isEnabled(
             flag,
             config: config,
             localOverrides: localOverrides,
-            bucketingID: bucketingID ?? defaultBucketingID
-        ) ?? defaultOverride ?? flag.defaultValue
+            bucketingID: FeatureFlagsState.normalizedIdentity(bucketingID) ?? defaultBucketingID
+        ) ?? flag.defaultValue
     }
 
     /// Reads a variant flag.
@@ -299,9 +271,8 @@ extension FeatureFlagsState {
     /// Returns the host's `defaultValue` if the flag is missing or the JSON
     /// ships a string the enum doesn't recognize.
     ///
-    /// When `bucketingID` is omitted, the plugin-resolved user ID is used if
-    /// the host configured a `userIDKeyPath` and a user is signed in;
-    /// otherwise the stable device ID.
+    /// When `bucketingID` is omitted (or blank/whitespace-only), the
+    /// plugin-resolved user ID is used if signed in; otherwise the stable device ID.
     public func variant<Variant>(
         of flag: VariantFlag<Variant>,
         bucketingID: String? = nil
@@ -310,7 +281,7 @@ extension FeatureFlagsState {
             of: flag,
             config: config,
             localOverrides: localOverrides,
-            bucketingID: bucketingID ?? defaultBucketingID
+            bucketingID: FeatureFlagsState.normalizedIdentity(bucketingID) ?? defaultBucketingID
         ) ?? flag.defaultValue
     }
 
@@ -333,20 +304,21 @@ extension FeatureFlagsState {
 extension FeatureFlagsStateObserver {
     /// The identity used for bucketing when the caller doesn't pass one:
     /// the plugin-resolved user ID when present, else the device ID.
-    var defaultBucketingID: String { resolvedUserID ?? resolvedDeviceID }
+    var defaultBucketingID: String {
+        FeatureFlagsState.normalizedIdentity(resolvedUserID) ?? resolvedDeviceID
+    }
 
     /// Reads a boolean flag against the observer's current state.
     public func isEnabled(
         _ flag: BoolFlag,
-        bucketingID: String? = nil,
-        default defaultOverride: Bool? = nil
+        bucketingID: String? = nil
     ) -> Bool {
         FlagEvaluator.isEnabled(
             flag,
             config: config,
             localOverrides: localOverrides,
-            bucketingID: bucketingID ?? defaultBucketingID
-        ) ?? defaultOverride ?? flag.defaultValue
+            bucketingID: FeatureFlagsState.normalizedIdentity(bucketingID) ?? defaultBucketingID
+        ) ?? flag.defaultValue
     }
 
     /// Reads a variant flag against the observer's current state.
@@ -358,7 +330,7 @@ extension FeatureFlagsStateObserver {
             of: flag,
             config: config,
             localOverrides: localOverrides,
-            bucketingID: bucketingID ?? defaultBucketingID
+            bucketingID: FeatureFlagsState.normalizedIdentity(bucketingID) ?? defaultBucketingID
         ) ?? flag.defaultValue
     }
 

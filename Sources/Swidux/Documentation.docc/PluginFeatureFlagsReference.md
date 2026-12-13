@@ -80,7 +80,7 @@ public init(
     userIDKeyPath: KeyPath<RootState, String?>? = nil,
     refreshPolicy: RefreshPolicy = .automatic,
     fetchTimeout: Duration = .seconds(30),
-    onExposure: (@MainActor (String, FlagValue) -> RootAction?)? = nil,
+    onExposure: (@MainActor (RootState, String, FlagValue) -> RootAction?)? = nil,
     now: @escaping @MainActor () -> Date = { Date() }
 )
 ```
@@ -118,7 +118,7 @@ For each read, in priority:
 ## Persistence
 
 - **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
-- **Last-known config** persisted after every successful refresh in a v3 envelope keyed to `service.cacheScope` (for `HTTPFeatureFlagsService`, a SHA-256 digest of the endpoint URL; `nil` for unscoped services such as `StaticFeatureFlagsService`), with one-way hydration fallback from legacy v2 (`endpointDigest`-matched) and v1 (unscoped) caches and optional `defaultConfig:` support before first network success.
+- **Last-known config** persisted after every successful refresh in a v3 envelope (`swidux.featureFlags.config.v3`) keyed to `service.cacheScope` (for `HTTPFeatureFlagsService`, a precomputed SHA-256 digest of the endpoint URL; `nil` for unscoped services such as `StaticFeatureFlagsService`), with optional `defaultConfig:` support before first network success. Corrupt (`.undecodable`) cache entries are purged automatically at hydration.
 - **Local overrides** *not* persisted by default. Restart = clean state. Use typed convenience factories `.setLocalOverride(.newOnboarding, to: true)` and `.clearLocalOverride(.newOnboarding)` when dispatching overrides.
 - **Exposure deduplication** is session-scoped inside `FeatureFlagsPlugin` and *not* persisted. New session = fresh exposure events.
 
@@ -144,7 +144,7 @@ enum FlagManifest {
 }
 ```
 
-When a flag passes its expiry, duplicates a key, or leaves its `owner` or `purpose` empty/whitespace, the governance test fails naming each issue, flag, and owner — so stale, malformed, or duplicate flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also validates `knownConfig`'s schema version and flag invariants (`validationErrors()`) and catches unmanifested remote keys. This has no effect on runtime evaluation (except `FlagEvaluator`, which enforces `version == 1` even on directly constructed `FeatureFlagsState`).
+When a flag passes its expiry, duplicates a key, leaves its `owner` or `purpose` empty/whitespace, or disagrees with `knownConfig` (missing flag type, unparsable variant arm, incompatible scalar type, or unmanifested remote key), the governance test fails naming each issue, flag, and owner — so stale, malformed, or mismatched flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also validates `knownConfig`'s schema version and flag invariants (`validationErrors()`). This has no effect on runtime evaluation (except `FlagEvaluator`, which enforces `version == 1` even on directly constructed `FeatureFlagsState`).
 
 > The manifest is the single declaration site, so a typed flag key never added to it escapes governance. Closing that gap fully would need a macro; until then, convention plus code review covers it.
 
@@ -173,7 +173,7 @@ Pass the typed flag, not its key. The plugin evaluates the exposure through the 
 
 The plugin records the first exposure of each `(bucketingID, flag, value)` tuple per session and fires `onExposure` (passed at plugin init) for it. A reassignment — sign-in switching the bucketing identity, or a refresh changing the rollout — records an exposure for the new identity or rendered value, whereas alternating between already-exposed identities or toggling a local override off and back on does not re-fire.
 
-Returning an `AppAction` from `onExposure` dispatches through the `Store` after plugin construction — avoiding a circular reference to `Store` while honoring `AnalyticsPlugin`'s opt-out consent gate, auto-identify ordering, and current-screen enrichment:
+Returning an `AppAction` from `onExposure` dispatches through the `Store` after plugin construction — avoiding a circular reference to `Store` while honoring `AnalyticsPlugin`'s opt-out consent gate, auto-identify ordering, and current-screen enrichment. The callback receives `(rootState, flagKey, renderedValue)` so you can read adjacent slices without extra plumbing:
 
 ```swift
 let flags = FeatureFlagsPlugin<AppState, AppAction>(
@@ -183,7 +183,7 @@ let flags = FeatureFlagsPlugin<AppState, AppAction>(
     service: service,
     deviceIDKeyPath: \.deviceID,
     keyValueStore: kv,
-    onExposure: { key, value in
+    onExposure: { _, key, value in
         let analyticsValue: AnalyticsValue = switch value {
         case .bool(let v): .bool(v)
         case .int(let v): .int(v)
@@ -207,7 +207,7 @@ public enum RefreshPolicy: Sendable, Equatable, Hashable {
 }
 ```
 
-Apps dispatch `.refresh` from `App.scenePhase` transitions (or `.forceRefresh` to bypass `RefreshPolicy.automatic`); the plugin's debouncing makes `.refresh` safe to call frequently. The plugin does not subscribe to `UIApplication` notifications — wiring stays in the host app.
+Apps dispatch `.refresh` from `App.scenePhase` transitions (or `.forceRefresh` to bypass `RefreshPolicy.automatic` and supersede any in-flight `.refresh`); the plugin's debouncing makes `.refresh` safe to call frequently. The plugin does not subscribe to `UIApplication` notifications — wiring stays in the host app.
 
 ## Service protocol
 
@@ -226,7 +226,7 @@ The plugin bounds every fetch with its `fetchTimeout:` init parameter (default `
 
 `HTTPFeatureFlagsService` decodes remote JSON over an ephemeral `URLSession` by default (persistent caches and cookies disabled when `session:` is `nil`) and exposes a SHA-256 hex digest of its endpoint URL as `cacheScope`. Apps host their JSON anywhere — static file on a CDN, Cloudflare Worker, their own server. Zero backend infrastructure required. See <doc:HostingRemoteConfig> for what the server must return in each case.
 
-The URL must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure at init). Responses over 1 MB, non-2xx statuses, `version != 1`, and malformed variant definitions (empty array, > 256 variants, negative weights, weights not summing to 100) fail decoding — in every case the plugin keeps its last-known-good cached config.
+The URL must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure at init). Responses over 1 MB, non-2xx statuses, `version != 1`, configs exceeding `2_048` flags, and malformed variant definitions (empty array, > 256 variants, negative weights, weights not summing to 100) fail decoding (and unknown-type warnings are sanitized and capped at five per decode plus a remainder summary) — in every case the plugin keeps its last-known-good cached config.
 
 For Xcode Previews, deterministic tests, or bundled-config prototypes, pass `StaticFeatureFlagsService(config:)` to return an in-memory `FeatureFlagsConfig` without hitting the network.
 
@@ -251,13 +251,14 @@ public struct VariantFlag<Variant>: Sendable
 where Variant: RawRepresentable & Sendable, Variant.RawValue == String // Equatable & Hashable when Variant is
 public struct ValueFlag<Value: FlagScalar>: Sendable, Equatable, Hashable
 public struct FlagExposure: Sendable, Equatable, Hashable, CustomStringConvertible
+public enum FlagValue: Sendable, Hashable, Codable // also conforms to ExpressibleByBoolean/Integer/Float/StringLiteral, exposes boolValue/intValue/doubleValue/stringValue & scalar(as:)
 public enum FeatureFlagsAction: Sendable, Equatable, Hashable
 ```
 
 Read API on `FeatureFlagsState`:
 
 ```swift
-state.isEnabled(.newOnboarding, default: false)
+state.isEnabled(.newOnboarding)
 state.variant(of: .checkoutLayout)
 state.value(of: .maxFreeUploads)
 ```
@@ -266,4 +267,4 @@ Reads are pure synchronous functions. Observation is per *property* of the slice
 
 ## Action semantics (selected)
 
-`refreshSucceeded(FeatureFlagsConfig, fetchedAt:)` validates all `FeatureFlagsConfig` invariants — rejecting configs whose `version != 1`, boolean rollouts outside `0...100`, empty or `> 256` variant arrays, variant weights outside `0...100` or not summing to `100`, or non-finite `Double` values — and is otherwise dispatched for every fetch that succeeds, including one that returns an unchanged config. Cancelling an in-flight refresh dispatches `.refreshCancelled`, clearing `isFetching` without altering `config` or `lastFetchError`. A `.refresh` that is debounced by `RefreshPolicy.automatic`, or that arrives while a fetch is already in flight, does not fetch and dispatches nothing. Consume config transitions by observing `FeatureFlagsState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.
+`refreshSucceeded(FeatureFlagsConfig, fetchedAt:)` validates all `FeatureFlagsConfig` invariants — rejecting configs whose `version != 1`, exceed `2_048` flags, contain boolean rollouts outside `0...100`, empty or `> 256` variant arrays, variant weights outside `0...100` or not summing to `100`, or non-finite `Double` values — and is otherwise dispatched for every fetch that succeeds, including one that returns an unchanged config. Cancelling an in-flight refresh (or superseding an earlier `.refresh` via `.forceRefresh`) dispatches `.refreshCancelled` once for that generation, clearing `isFetching` without altering `config` or `lastFetchError`. Dispatch `.resetExposures` to clear session exposure deduplication (for instance on sign-out). A `.refresh` that is debounced by `RefreshPolicy.automatic`, or that arrives while a fetch is already in flight, does not fetch and dispatches nothing. Consume config transitions by observing `FeatureFlagsState` or a value derived from it — not by mapping this action. See <doc:PluginArchitecture#Service-Result-Actions-and-Transition-Observation>.

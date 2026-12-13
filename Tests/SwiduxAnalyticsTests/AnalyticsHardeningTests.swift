@@ -412,49 +412,132 @@ struct AnalyticsHardeningTests {
         _ = TrackScreenTestView(store: store).body
     }
 
-    @Test("ScreenVisibilityGate ignores offscreen trigger changes and re-triggers when store changes while visible")
+    @Test("ScreenVisibilityGate deduplicates equal triggers, ignores offscreen changes, and emits enter/exit actions")
     func screenVisibilityGateBlocksOffscreenAndTracksVisibleStoreChanges() {
         let storeA = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
         let storeB = Store(initialState: HardeningAppState(), reducer: reduceHardeningApp)
         var gate = ScreenVisibilityGate()
+        let id = gate.screenID
 
-        // Change before initial appear or after disappear does not fire phantom screenView.
+        // Change before initial appear or after disappear does not fire phantom screenEntered.
         let triggerBeforeAppear = ScreenTrigger(
             storeID: ObjectIdentifier(storeA),
             name: "List",
             properties: ["count": .int(1)]
         )
-        #expect(gate.onChange(trigger: triggerBeforeAppear) == nil)
+        let beforeAppearResult = gate.onChange(trigger: triggerBeforeAppear)
+        #expect(beforeAppearResult == nil)
+        let duplicateDisappear = gate.onDisappear()
+        #expect(duplicateDisappear == nil)
 
-        #expect(
-            gate.onAppear(name: "List", properties: ["count": .int(0)])
-                == .screenView("List", properties: ["count": .int(0)])
+        let appearAction = gate.onAppear(
+            storeID: ObjectIdentifier(storeA),
+            name: "List",
+            properties: ["count": .int(0)]
         )
-        #expect(
-            gate.onChange(trigger: triggerBeforeAppear)
-                == .screenView("List", properties: ["count": .int(1)])
-        )
+        #expect(appearAction == .screenEntered(id: id, "List", properties: ["count": .int(0)]))
 
-        gate.onDisappear()
+        // Duplicate identical trigger after appear is deduplicated.
+        let duplicateTrigger = ScreenTrigger(
+            storeID: ObjectIdentifier(storeA),
+            name: "List",
+            properties: ["count": .int(0)]
+        )
+        let dupResult = gate.onChange(trigger: duplicateTrigger)
+        #expect(dupResult == nil)
+
+        let changedAction = gate.onChange(trigger: triggerBeforeAppear)
+        #expect(changedAction == .screenEntered(id: id, "List", properties: ["count": .int(1)]))
+
+        let disappearAction = gate.onDisappear()
+        #expect(disappearAction == .screenExited(id: id))
         let offscreenChange = ScreenTrigger(
             storeID: ObjectIdentifier(storeA),
             name: "List",
             properties: ["count": .int(2)]
         )
-        #expect(gate.onChange(trigger: offscreenChange) == nil)
+        let offscreenResult = gate.onChange(trigger: offscreenChange)
+        #expect(offscreenResult == nil)
 
-        // Re-appearing and swapping Store triggers screenView on the new store.
-        _ = gate.onAppear(name: "List", properties: ["count": .int(2)])
+        // Re-appearing and swapping Store triggers screenEntered on the new store.
+        _ = gate.onAppear(storeID: ObjectIdentifier(storeA), name: "List", properties: ["count": .int(2)])
         let swappedStoreTrigger = ScreenTrigger(
             storeID: ObjectIdentifier(storeB),
             name: "List",
             properties: ["count": .int(2)]
         )
         #expect(offscreenChange != swappedStoreTrigger)
-        #expect(
-            gate.onChange(trigger: swappedStoreTrigger)
-                == .screenView("List", properties: ["count": .int(2)])
+        let swappedAction = gate.onChange(trigger: swappedStoreTrigger)
+        #expect(swappedAction == .screenEntered(id: id, "List", properties: ["count": .int(2)]))
+    }
+
+    @Test("Modal screen stack restores underlying currentScreen on exit and ignores occluded updates")
+    func modalScreenStackRestoresUnderlyingScreen() async {
+        let service = RecordingAnalyticsService()
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let action) = $0 { return action }
+                return nil
+            },
+            service: service
         )
+        var state = HardeningAppState()
+        let homeID = UUID()
+        let modalID = UUID()
+
+        _ = plugin.reduce(state: &state, action: .analytics(.screenEntered(id: homeID, "Home")))
+        #expect(state.analytics.currentScreen == "Home")
+
+        _ = plugin.reduce(
+            state: &state,
+            action: .analytics(.screenEntered(id: modalID, "Paywall", properties: ["source": "banner"]))
+        )
+        #expect(state.analytics.currentScreen == "Paywall")
+
+        // Occluded screen update records new name in stack without overwriting active modal or emitting event.
+        _ = plugin.reduce(state: &state, action: .analytics(.screenEntered(id: homeID, "HomeUpdated")))
+        #expect(state.analytics.currentScreen == "Paywall")
+
+        // Dismissing modal restores underlying screen name cleanly without re-emitting.
+        _ = plugin.reduce(state: &state, action: .analytics(.screenExited(id: modalID)))
+        #expect(state.analytics.currentScreen == "HomeUpdated")
+
+        _ = plugin.reduce(state: &state, action: .analytics(.screenExited(id: homeID)))
+        #expect(state.analytics.currentScreen == nil)
+
+        await plugin.flush()
+        let events = await service.trackedEvents
+        #expect(events.map(\.name) == ["screen_view", "screen_view"])
+        #expect(events[0].properties["screen"] == .string("Home"))
+        #expect(events[1].properties["screen"] == .string("Paywall"))
+        #expect(events[1].properties["source"] == .string("banner"))
+    }
+
+    @Test("Store dispatch invokes extractAction once via willReduce cache and skips .none mapper")
+    func storeDispatchCachesExtractActionOnce() async {
+        let extractCalls = LockedCounter()
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: { action in
+                extractCalls.increment()
+                if case .analytics(let local) = action { return local }
+                return nil
+            },
+            service: RecordingAnalyticsService(),
+            mapper: .none
+        )
+        let store = Store(
+            initialState: HardeningAppState(),
+            reducer: reduceHardeningApp,
+            plugins: [plugin]
+        )
+
+        store.send(.analytics(.screenView("Counter")))
+        #expect(extractCalls.value == 1)
+
+        store.send(.increment)
+        #expect(extractCalls.value == 2)
     }
 
     @Test("flush(timeout:) returns true on completion and false on timeout or cancellation")
@@ -501,4 +584,11 @@ struct AnalyticsHardeningTests {
         #expect(overSanitized.count == 512)
         #expect(overSanitized.hasSuffix("\u{2026}"))
     }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private var raw = 0
+    private let lock = NSLock()
+    var value: Int { lock.withLock { raw } }
+    func increment() { lock.withLock { raw += 1 } }
 }

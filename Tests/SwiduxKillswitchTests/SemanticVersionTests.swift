@@ -217,4 +217,12 @@ struct SemanticVersionTests {
         #expect(SemanticVersion(input) == nil)
         #expect(SemanticVersion(tolerant: input) == nil)
     }
+
+    @Test("tolerant parser trims surrounding whitespace while strict parser rejects it")
+    func tolerantTrimsWhitespace() {
+        #expect(SemanticVersion(tolerant: "  2.1  ") == SemanticVersion(major: 2, minor: 1, patch: 0))
+        #expect(SemanticVersion(tolerant: "\n1.2.3\t") == SemanticVersion(major: 1, minor: 2, patch: 3))
+        #expect(SemanticVersion(" 1.2.3 ") == nil)
+        #expect(SemanticVersion(tolerant: "   ") == nil)
+    }
 }

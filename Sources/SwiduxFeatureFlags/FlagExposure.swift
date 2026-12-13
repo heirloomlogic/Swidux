@@ -37,7 +37,7 @@ public struct FlagExposure: Sendable, Equatable, Hashable, CustomStringConvertib
         evaluate: @escaping Evaluation
     ) {
         self.key = key
-        self.bucketingID = bucketingID
+        self.bucketingID = FeatureFlagsState.normalizedIdentity(bucketingID)
         self.flagType = ObjectIdentifier(flagType)
         self.evaluate = evaluate
     }

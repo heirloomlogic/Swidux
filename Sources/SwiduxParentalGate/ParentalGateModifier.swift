@@ -15,15 +15,23 @@ extension View {
     /// - Parameters:
     ///   - store: The app's root ``/Swidux/Store``.
     ///   - gate: Key path to the observed `ParentalGateStateObserver` slice.
+    ///   - allowsNegativeAnswers: Controls keyboard layout (`numbersAndPunctuation`
+    ///     when `true`, `numberPad` when `false`). Defaults to `false`.
     ///   - toRootAction: Lifts a ``ParentalGateAction`` into `RootAction`.
     /// - Returns: A view that presents the parental-gate prompt when requested.
     public func parentalGate<RootState: SwiduxObservable, RootAction: Sendable>(
         store: Store<RootState, RootAction>,
         state gate: KeyPath<RootState.Observer, ParentalGateStateObserver>,
-        action toRootAction: @escaping (ParentalGateAction) -> RootAction
+        allowsNegativeAnswers: Bool = false,
+        action toRootAction: @escaping @MainActor (ParentalGateAction) -> RootAction
     ) -> some View {
         parentalGate(store: store, state: gate, action: toRootAction) {
-            ParentalGateStoreSheet(store: store, gate: gate, toRootAction: toRootAction)
+            ParentalGateStoreSheet(
+                store: store,
+                gate: gate,
+                allowsNegativeAnswers: allowsNegativeAnswers,
+                toRootAction: toRootAction
+            )
         }
     }
 
@@ -40,8 +48,8 @@ extension View {
     public func parentalGate<RootState: SwiduxObservable, RootAction: Sendable, Content: View>(
         store: Store<RootState, RootAction>,
         state gate: KeyPath<RootState.Observer, ParentalGateStateObserver>,
-        action toRootAction: @escaping (ParentalGateAction) -> RootAction,
-        @ViewBuilder content: @escaping () -> Content
+        action toRootAction: @escaping @MainActor (ParentalGateAction) -> RootAction,
+        @ViewBuilder content: @escaping @MainActor () -> Content
     ) -> some View {
         sheet(
             isPresented: store.binding(
@@ -57,15 +65,22 @@ extension View {
     ///
     /// - Parameters:
     ///   - gate: Observed `ParentalGateStateObserver` slice.
+    ///   - allowsNegativeAnswers: Controls keyboard layout (`numbersAndPunctuation`
+    ///     when `true`, `numberPad` when `false`). Defaults to `false`.
     ///   - onAction: Dispatches a ``ParentalGateAction`` back into the store.
     /// - Returns: A view that presents the parental-gate prompt while
     ///   `gate.isPresented` is `true`.
     public func parentalGate(
         state gate: ParentalGateStateObserver,
-        onAction: @escaping (ParentalGateAction) -> Void
+        allowsNegativeAnswers: Bool = false,
+        onAction: @escaping @MainActor (ParentalGateAction) -> Void
     ) -> some View {
         parentalGate(state: gate, onAction: onAction) {
-            ParentalGateSheetContent(gate: gate, onAction: onAction)
+            ParentalGateSheetContent(
+                gate: gate,
+                allowsNegativeAnswers: allowsNegativeAnswers,
+                onAction: onAction
+            )
         }
     }
 
@@ -80,8 +95,8 @@ extension View {
     ///   `true`.
     public func parentalGate<Content: View>(
         state gate: ParentalGateStateObserver,
-        onAction: @escaping (ParentalGateAction) -> Void,
-        @ViewBuilder content: @escaping () -> Content
+        onAction: @escaping @MainActor (ParentalGateAction) -> Void,
+        @ViewBuilder content: @escaping @MainActor () -> Content
     ) -> some View {
         let isPresented = Binding(
             get: { gate.isPresented },
@@ -98,17 +113,35 @@ extension View {
 private struct ParentalGateStoreSheet<RootState: SwiduxObservable, RootAction: Sendable>: View {
     let store: Store<RootState, RootAction>
     let gate: KeyPath<RootState.Observer, ParentalGateStateObserver>
-    let toRootAction: (ParentalGateAction) -> RootAction
+    let allowsNegativeAnswers: Bool
+    let toRootAction: @MainActor (ParentalGateAction) -> RootAction
 
     var body: some View {
-        ParentalGateSheetContent(gate: store.observer[keyPath: gate]) { action in
+        ParentalGateSheetContent(
+            gate: store.observer[keyPath: gate],
+            allowsNegativeAnswers: allowsNegativeAnswers
+        ) { action in
             store.send(toRootAction(action))
         }
     }
 }
 
+private func isUnicodeBidiScalar(_ scalar: UnicodeScalar) -> Bool {
+    switch scalar.value {
+    case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069:
+        true
+    default:
+        false
+    }
+}
+
 func parseParentalAnswer(_ raw: String) -> Int? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    var cleaned = String.UnicodeScalarView()
+    cleaned.reserveCapacity(raw.unicodeScalars.count)
+    for scalar in raw.unicodeScalars where !isUnicodeBidiScalar(scalar) {
+        cleaned.append(scalar)
+    }
+    let trimmed = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     var normalized = ""
     var scalars = trimmed.unicodeScalars[...]
@@ -141,9 +174,11 @@ func parentalGateCooldownSeconds(until cooldownUntil: Date, now: Date) -> Int {
 
 private struct ParentalGateSheetContent: View {
     let gate: ParentalGateStateObserver
-    let onAction: (ParentalGateAction) -> Void
+    let allowsNegativeAnswers: Bool
+    let onAction: @MainActor (ParentalGateAction) -> Void
 
     @State private var answerText = ""
+    @State private var showWrongAnswerFeedback = false
 
     #if os(watchOS)
     private let sheetPadding: CGFloat = 12
@@ -164,7 +199,7 @@ private struct ParentalGateSheetContent: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
 
-                if let challenge = gate.challenge {
+                if !gate.isInCooldown, let challenge = gate.challenge {
                     Text("What is \(challenge.prompt)?")
                         .font(.title2.monospacedDigit())
                         .fontWeight(.semibold)
@@ -179,7 +214,21 @@ private struct ParentalGateSheetContent: View {
                         Text("Too many incorrect attempts. Try again in \(seconds)s.")
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.updatesFrequently)
                     }
+                    .task(id: cooldownUntil) {
+                        let rawDelay = cooldownUntil.timeIntervalSinceNow
+                        guard rawDelay.isFinite else { return }
+                        if rawDelay > 0 {
+                            try? await Task.sleep(for: .seconds(min(rawDelay, 31_536_000)))
+                        }
+                        guard !Task.isCancelled else { return }
+                        onAction(.cooldownExpired)
+                    }
+                } else if showWrongAnswerFeedback {
+                    Text("Incorrect answer. Try again.")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
 
                 HStack(spacing: 8) {
@@ -188,10 +237,9 @@ private struct ParentalGateSheetContent: View {
                     .textFieldStyle(.roundedBorder)
                         #endif
                         #if os(iOS) || os(tvOS) || os(visionOS)
-                    .keyboardType(
-                        (gate.challenge?.expected ?? 0) < 0 ? .numbersAndPunctuation : .numberPad
-                    )
+                    .keyboardType(allowsNegativeAnswers ? .numbersAndPunctuation : .numberPad)
                     #endif
+                    .autocorrectionDisabled()
                     .disabled(gate.isInCooldown)
                     .onSubmit(submitAnswer)
                     .accessibilityLabel("Answer")
@@ -202,7 +250,7 @@ private struct ParentalGateSheetContent: View {
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 44, minHeight: 44)
                     }
-                    .disabled(gate.isInCooldown)
+                    .disabled(!gate.canRegenerate)
                     .accessibilityLabel("New problem")
                     .accessibilityHint("Generates a different math problem.")
                 }
@@ -225,9 +273,31 @@ private struct ParentalGateSheetContent: View {
         #if os(macOS)
         .frame(minWidth: 320)
         #endif
+        #if !os(watchOS) && !os(tvOS)
         .presentationDetents([.medium, .large])
+        .presentationSizing(.fitted)
+        #else
+        .presentationDetents([.medium, .large])
+        #endif
         .onChange(of: gate.challenge) { _, _ in
             answerText = ""
+        }
+        .onChange(of: gate.attempts) { previous, current in
+            if current > previous && !gate.isInCooldown {
+                showWrongAnswerFeedback = true
+            } else if current == 0 {
+                showWrongAnswerFeedback = false
+            }
+        }
+        .onChange(of: gate.isInCooldown) { _, inCooldown in
+            if inCooldown {
+                showWrongAnswerFeedback = false
+            }
+        }
+        .onChange(of: answerText) { _, newValue in
+            if !newValue.isEmpty {
+                showWrongAnswerFeedback = false
+            }
         }
     }
 

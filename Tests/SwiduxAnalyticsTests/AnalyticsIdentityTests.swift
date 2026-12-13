@@ -131,4 +131,53 @@ struct AnalyticsIdentityTests {
         #expect(device.userID(state) == "d1")
         #expect(auth.userID(state) == nil)
     }
+
+    // MARK: - Memoizing observing projection
+
+    @Test("observing skips re-evaluating userID and userProperties while projection is unchanged")
+    func observingMemoizesUntilProjectionChanges() async {
+        struct IdentityProjection: Equatable, Sendable {
+            let userID: String?
+            let deviceID: String
+        }
+
+        var idCalls = 0
+        var propsCalls = 0
+        let identity = AnalyticsIdentity<State>.observing(
+            { IdentityProjection(userID: $0.userID, deviceID: $0.deviceID) },
+            userID: { proj in
+                idCalls += 1
+                return proj.userID
+            },
+            userProperties: { proj in
+                propsCalls += 1
+                return ["device": .string(proj.deviceID)]
+            }
+        )
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(service: service, identity: identity)
+        var state = State()
+        state.deviceID = "dev-1"
+        state.userID = "user-1"
+
+        // Unrelated analytics field changes must not invalidate the projection.
+        plugin.afterReduce(state: &state, action: .touch)
+        state.analytics.currentScreen = "Home"
+        plugin.afterReduce(state: &state, action: .touch)
+        state.analytics.currentScreen = "Settings"
+        plugin.afterReduce(state: &state, action: .touch)
+
+        #expect(idCalls == 1)
+        #expect(propsCalls == 1)
+
+        // Changing projected userID recomputes and triggers a new identify.
+        state.userID = "user-2"
+        plugin.afterReduce(state: &state, action: .touch)
+        #expect(idCalls == 2)
+        #expect(propsCalls == 2)
+
+        await plugin.flush()
+        let calls = await service.identifyCalls
+        #expect(calls.map(\.userID) == ["user-1", "user-2"])
+    }
 }

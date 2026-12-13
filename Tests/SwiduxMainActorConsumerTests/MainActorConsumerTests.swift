@@ -491,7 +491,7 @@ struct MainActorConsumerTests {
             service: StaticFeatureFlagsService(),
             deviceIDKeyPath: \.deviceID,
             keyValueStore: kv,
-            onExposure: { _, _ in
+            onExposure: { _, _, _ in
                 box.count += 1
                 return nil
             },

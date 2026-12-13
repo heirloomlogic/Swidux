@@ -102,7 +102,7 @@ public struct KillswitchService: Sendable {
         fetch: @escaping @Sendable () async throws -> KillswitchConfig,
         loadCached: @escaping @Sendable () -> KillswitchConfig?,
         saveCached: @escaping @Sendable (KillswitchConfig) -> Void,
-        cacheLifetime: Duration,
+        cacheLifetime: Duration = .seconds(3600),
         fetchTimeout: Duration = .seconds(10)
     )
 
@@ -126,7 +126,7 @@ When `session` is `nil`, `live(endpoint:)` uses a shared ephemeral `URLSession` 
 
 `fetchTimeout` is the plugin's own bound on `fetch`, whatever the service does inside it. Only one network fetch runs at a time, so a custom `fetch` that never returned would otherwise hold `isFetching`, and every later `.fetch` and `.forceFetch`, for the session. Past the bound the plugin abandons the call, even one that ignores cancellation, and handles it as a failure (`URLError.timedOut`): cache fallback plus `.fetchFailed`. A non-positive `Duration` sets no bound.
 
-The endpoint must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure) — the killswitch is a remote control channel and must not be tamperable in transit. Non-2xx responses, payloads over 1 MB, and fetches that run past `fetchTimeout` are treated as fetch failures, which fall back to the cache (and ultimately fail open). `fetchTimeout` bounds the whole fetch, headers and body together; it is not just an idle timeout, so a response trickled in a byte at a time still fails on schedule.
+The endpoint must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure) — the killswitch is a remote control channel and must not be tamperable in transit. Non-2xx responses, payloads over 64 KB, and fetches that run past `fetchTimeout` are treated as fetch failures, which fall back to the cache (and ultimately fail open). `fetchTimeout` bounds the whole fetch, headers and body together; it is not just an idle timeout, so a response trickled in a byte at a time still fails on schedule.
 
 ### KillswitchConfig
 
@@ -231,7 +231,7 @@ Both initializers fail and return `nil` if the lower bound is not strictly less 
 | Action | Effect on state | Returned effect |
 |---|---|---|
 | `.fetch` | ignored while `isFetching`. If the window is fresh (`0 <= now() - lastFetchedAt < cacheLifetime`) and `loadCached()` returns a config, sets `verdict` from it and clears `lastFetchError` right there in the reducer, leaving `lastFetchedAt` alone; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | none for a fresh-window cache hit — the verdict is already applied, so no later action can land after, and overwrite, a newer network verdict. Otherwise behaves like `.forceFetch`. `lastFetchedAt` is session state, so every cold launch goes to the network |
-| `.forceFetch` | ignored while `isFetching`; otherwise sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, rejects any config with `version != 1`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On `CancellationError`, `URLError.cancelled`, or task cancellation, dispatches `.fetchCancelled` without logging or cache fallback. On any other error, falls back to `service.loadCached()` (also validating `version == 1`) if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
+| `.forceFetch` | supersedes any in-flight `.fetch` (cancelling it and discarding late arrivals); sets `isFetching` and synchronously evaluates any cached config if `verdict == .unknown` | calls `service.fetch()`, rejects any config with `version != 1`, persists the result via `service.saveCached(_:)`, and dispatches `.verdictReceived(..., fromNetwork: true)`. On `CancellationError`, `URLError.cancelled`, or task cancellation, dispatches `.fetchCancelled` without logging or cache fallback. On any other error, falls back to `service.loadCached()` (also validating `version == 1`) if cache wasn't already previewed — dispatching `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)` |
 | `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `lastFetchError`; sets `lastFetchedAt = now()` and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window | none |
 | `.fetchFailed(message)` | sets `lastFetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetchedAt`) | none |
 | `.fetchCancelled` | clears `isFetching` without changing `verdict`, `lastFetchedAt`, or `lastFetchError` | none |
@@ -307,11 +307,11 @@ extension View {
     public func killswitchBlocker<RootState, RootAction: Sendable, Blocker: View>(
         store: Store<RootState, RootAction>,
         state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
-        action: @escaping (KillswitchAction) -> RootAction,
-        @ViewBuilder blocker: @escaping (
+        action: @escaping @MainActor (KillswitchAction) -> RootAction,
+        @ViewBuilder blocker: @escaping @MainActor (
             _ title: String?,
             _ message: String?,
-            _ onUpdate: (() -> Void)?
+            _ onUpdate: (@MainActor () -> Void)?
         ) -> Blocker
     ) -> some View
 
@@ -321,14 +321,16 @@ extension View {
         onUpdate: (() -> Void)?
     ) -> some View
 
-    /// Custom blocker — receives the title, message, and `hasUpdateURL`
-    /// flag and renders whatever you return.
+    /// Custom blocker — receives the title, message, and an optional
+    /// update callback (`nil` when there is no openable URL or `onUpdate`
+    /// is omitted).
     public func killswitchBlocker<Blocker: View>(
         verdict: KillswitchVerdict,
-        @ViewBuilder blocker: @escaping (
+        onUpdate: (@MainActor () -> Void)? = nil,
+        @ViewBuilder blocker: @escaping @MainActor (
             _ title: String?,
             _ message: String?,
-            _ hasUpdateURL: Bool
+            _ onUpdate: (() -> Void)?
         ) -> Blocker
     ) -> some View
 }

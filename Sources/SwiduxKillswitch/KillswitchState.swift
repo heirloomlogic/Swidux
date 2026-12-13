@@ -24,20 +24,31 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
     public internal(set) var lastFetchError: String? = nil
     /// `true` while a network fetch is in flight.
     ///
-    /// A `.fetch` or `.forceFetch` dispatched meanwhile is dropped, so two
-    /// requests can't overlap and apply in completion order rather than issue
-    /// order, with a slow, stale answer overwriting a newer verdict and its
-    /// cache. Cleared by the fetch's own outcome:
-    /// `.verdictReceived(_, fromNetwork: true)` or `.fetchFailed`.
+    /// A `.fetch` dispatched meanwhile is dropped, whereas `.forceFetch`
+    /// supersedes any in-flight fetch so explicit retries aren't stuck behind
+    /// a stalled request. Cleared by the active fetch's outcome:
+    /// `.verdictReceived(_, fromNetwork: true)`, `.fetchFailed`, or `.fetchCancelled`.
     public internal(set) var isFetching: Bool = false
+    /// Synced by ``KillswitchPlugin`` to reflect whether a custom `openURL`
+    /// handler bypasses platform-default opener scheme restrictions.
+    var hasCustomURLOpener: Bool = false
+
+    /// Compares public killswitch state properties, excluding internal plugin
+    /// opener configuration so `TestStore` assertions remain agnostic to URL openers.
+    public static func == (lhs: KillswitchState, rhs: KillswitchState) -> Bool {
+        lhs.verdict == rhs.verdict
+            && lhs.lastFetchedAt == rhs.lastFetchedAt
+            && lhs.lastFetchError == rhs.lastFetchError
+            && lhs.isFetching == rhs.isFetching
+    }
 
     /// `true` when the verdict is `.blocked`.
     public var isBlocked: Bool { verdict.isBlocked }
 
-    /// `true` when the verdict is `.blocked` and includes an update URL with
-    /// an openable scheme (`https`, `itms-apps`, `macappstore`).
+    /// `true` when the verdict is `.blocked` and includes an update URL that
+    /// can be opened cleanly on the current platform (or via custom `openURL`).
     public var canOpenUpdateURL: Bool {
-        verdict.openableUpdateURL != nil
+        (hasCustomURLOpener ? verdict.openableUpdateURL : verdict.defaultPlatformOpenableUpdateURL) != nil
     }
 
     /// Creates a killswitch state with default values.
@@ -82,7 +93,9 @@ extension KillswitchStateObserver {
     /// `true` when the verdict is `.blocked`.
     public var isBlocked: Bool { verdict.isBlocked }
 
-    /// `true` when the verdict is `.blocked` and includes an openable update URL
-    /// (`https`, `itms-apps`, or `macappstore`).
-    public var canOpenUpdateURL: Bool { verdict.openableUpdateURL != nil }
+    /// `true` when the verdict is `.blocked` and includes an update URL that
+    /// can be opened cleanly on the current platform (or via custom `openURL`).
+    public var canOpenUpdateURL: Bool {
+        (hasCustomURLOpener ? verdict.openableUpdateURL : verdict.defaultPlatformOpenableUpdateURL) != nil
+    }
 }

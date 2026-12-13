@@ -29,7 +29,7 @@ private final class MovableClock: Sendable {
 /// A key-value store whose first write is slow — a Keychain `SecItemAdd` →
 /// `errSecDuplicateItem` → `SecItemUpdate` under load — so a later write can
 /// overtake it.
-private final class SlowFirstWriteStore: KeyValueStore {
+private final class SlowFirstWriteStore: SecureKeyValueStore {
     private let backing = InMemoryKeyValueStore()
     private let writes = Mutex(0)
     private let landed = Mutex(0)
@@ -273,8 +273,118 @@ extension ParentalGatePluginTests {
 
         var freshState = TestState()
         _ = plugin.reduce(state: &freshState, action: .parental(.request(reason: "purchase")))
-        let limitEffect = plugin.reduce(state: &freshState, action: .parental(.submitAnswer(99)))
+        let limitEffect = plugin.reduce(state: &freshState, action: .parental(.submitAnswer(999)))
         #expect(limitEffect != nil)
         #expect(freshState.parental.cooldownUntil != nil)
     }
+
+    @Test(
+        "monotonic uptime across relaunch resists forward and backward wall-clock jumps and undecodable lockouts purge cleanly"
+    )
+    func monotonicUptimeAndUndecodableAndPersisterHardening() async throws {
+        let kv = InMemoryKeyValueStore([
+            KVKey<ParentalGateLockout>.parentalGateLockout.name: Data("corrupt-lockout".utf8)
+        ])
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        // Corrupt entry is purged on hydration instead of lingering.
+        #expect(ParentalGateState.hydrated(from: kv, now: t0, systemUptime: 100) == ParentalGateState())
+        #expect(!kv.contains(.parentalGateLockout))
+
+        // Unreadable entry is NOT deleted on hydration.
+        kv.setValue(ParentalGateLockout(ParentalGateState(attempts: 2)), for: .parentalGateLockout)
+        kv.setUnreadable(true, for: .parentalGateLockout)
+        #expect(ParentalGateState.hydrated(from: kv, now: t0, systemUptime: 100) == ParentalGateState())
+        kv.setUnreadable(false, for: .parentalGateLockout)
+        #expect(ParentalGateState.hydrated(from: kv, now: t0, systemUptime: 100).attempts == 2)
+
+        // Start a 30s cooldown at monotonic uptime = 500s.
+        let kv2 = InMemoryKeyValueStore()
+        let clockBox = MovableClock(t0)
+        let uptimeBox = Mutex(500.0)
+        let plugin = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            maxRegenerations: 2,
+            now: { clockBox.now },
+            uptime: { uptimeBox.withLock { $0 } },
+            keyValueStore: kv2
+        )
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        await plugin.flush()
+
+        // Even if the user jumps wall clock +1 hour forward after only 10s of uptime,
+        // 20s remain monotonically and cooldown is rebased rather than skipped.
+        let jumpedForward = ParentalGateState.hydrated(
+            from: kv2,
+            now: t0.addingTimeInterval(3_600),
+            systemUptime: 510.0
+        )
+        #expect(jumpedForward.cooldownUntil == t0.addingTimeInterval(3_620))
+
+        // Conversely, if the wall clock moves back 1 hour but 35s of monotonic uptime elapsed,
+        // the cooldown has expired.
+        let jumpedBackwardExpired = ParentalGateState.hydrated(
+            from: kv2,
+            now: t0.addingTimeInterval(-3_600),
+            systemUptime: 535.0
+        )
+        #expect(jumpedBackwardExpired.cooldownUntil == nil)
+
+        // When cooldown clears and attempts == 0, persistence removes the lockout item cleanly.
+        let cleanupPlugin = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            maxRegenerations: 2,
+            now: { t0.addingTimeInterval(35) },
+            uptime: { 535.0 },
+            keyValueStore: kv2
+        )
+        var expiredState = TestState(
+            parental: ParentalGateState(attempts: 0, cooldownUntil: t0.addingTimeInterval(30))
+        )
+        _ = cleanupPlugin.reduce(state: &expiredState, action: .parental(.cooldownExpired))
+        #expect(expiredState.parental.cooldownUntil == nil)
+        await cleanupPlugin.flush()
+        #expect(!kv2.contains(.parentalGateLockout))
+    }
+
+    @Test("LockoutPersister re-stages failed writes so a subsequent flush persists them")
+    func persisterRestagesFailedWrites() async throws {
+        let kv = FailableSecureKeyValueStore()
+        let plugin = makePlugin(attemptLimit: 2, keyValueStore: kv)
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        let persist = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        try await persist?({ _ in })
+        #expect(!kv.contains(.parentalGateLockout))
+
+        kv.setAllowWrites(true)
+        await plugin.flush()
+        #expect(kv.value(.parentalGateLockout)?.attempts == 1)
+    }
+}
+
+private final class FailableSecureKeyValueStore: SecureKeyValueStore {
+    private let backing = InMemoryKeyValueStore()
+    private let allowWrites = Mutex(false)
+
+    func setAllowWrites(_ allowed: Bool) { allowWrites.withLock { $0 = allowed } }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        guard allowWrites.withLock({ $0 }) else { return false }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool {
+        guard allowWrites.withLock({ $0 }) else { return false }
+        return backing.removeValue(for: key)
+    }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool { backing.contains(key) }
 }

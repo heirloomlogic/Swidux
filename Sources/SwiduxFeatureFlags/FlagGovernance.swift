@@ -45,14 +45,57 @@ public struct FlagDescriptor: Sendable, Equatable, Hashable {
     public let expires: Date
     /// A short description of what the flag gates — surfaced in the failure report.
     public let purpose: String
+    private let expectedTypeTag: ObjectIdentifier?
+    private let remoteValidator: (@Sendable (String, FlagDefinition) -> [String])?
 
     /// Creates a descriptor directly. Prefer the typed factories so the key
-    /// stays single-sourced from the flag declaration.
+    /// stays single-sourced from the flag declaration and remote configs are
+    /// validated against the flag's Swift type.
     public init(key: String, owner: String, expires: Date, purpose: String) {
         self.key = key
         self.owner = owner
         self.expires = expires
         self.purpose = purpose
+        self.expectedTypeTag = nil
+        self.remoteValidator = nil
+    }
+
+    private init(
+        key: String,
+        owner: String,
+        expires: Date,
+        purpose: String,
+        expectedTypeTag: ObjectIdentifier,
+        remoteValidator: @escaping @Sendable (String, FlagDefinition) -> [String]
+    ) {
+        self.key = key
+        self.owner = owner
+        self.expires = expires
+        self.purpose = purpose
+        self.expectedTypeTag = expectedTypeTag
+        self.remoteValidator = remoteValidator
+    }
+
+    /// Compares descriptors by governance fields and expected flag type tag.
+    public static func == (lhs: FlagDescriptor, rhs: FlagDescriptor) -> Bool {
+        lhs.key == rhs.key
+            && lhs.owner == rhs.owner
+            && lhs.expires == rhs.expires
+            && lhs.purpose == rhs.purpose
+            && lhs.expectedTypeTag == rhs.expectedTypeTag
+    }
+
+    /// Hashes governance fields and expected flag type tag matching equality.
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(owner)
+        hasher.combine(expires)
+        hasher.combine(purpose)
+        hasher.combine(expectedTypeTag)
+    }
+
+    fileprivate func validateRemote(definition: FlagDefinition) -> [String] {
+        remoteValidator?(key, definition) ?? []
     }
 }
 
@@ -70,7 +113,20 @@ extension FlagDescriptor {
         expires: Date,
         purpose: String
     ) -> FlagDescriptor {
-        FlagDescriptor(key: flag.key, owner: owner, expires: expires, purpose: purpose)
+        FlagDescriptor(
+            key: flag.key,
+            owner: owner,
+            expires: expires,
+            purpose: purpose,
+            expectedTypeTag: ObjectIdentifier(BoolFlag.self)
+        ) { key, definition in
+            guard case .boolean = definition else {
+                return [
+                    "Flag '\(key)' is declared as BoolFlag, but remote config defines \(definition.kindDescription)."
+                ]
+            }
+            return []
+        }
     }
 
     /// Describes a ``VariantFlag``, single-sourcing the key from the typed flag.
@@ -80,7 +136,26 @@ extension FlagDescriptor {
         expires: Date,
         purpose: String
     ) -> FlagDescriptor {
-        FlagDescriptor(key: flag.key, owner: owner, expires: expires, purpose: purpose)
+        FlagDescriptor(
+            key: flag.key,
+            owner: owner,
+            expires: expires,
+            purpose: purpose,
+            expectedTypeTag: ObjectIdentifier(VariantFlag<Variant>.self)
+        ) { key, definition in
+            guard case .variant(let variants) = definition else {
+                return [
+                    "Flag '\(key)' is declared as VariantFlag<\(Variant.self)>, but remote config defines \(definition.kindDescription)."
+                ]
+            }
+            var issues: [String] = []
+            for entry in variants where Variant(rawValue: entry.value) == nil {
+                issues.append(
+                    "VariantFlag '\(key)' remote config defines unknown variant '\(entry.value)' for \(Variant.self)."
+                )
+            }
+            return issues
+        }
     }
 
     /// Describes a ``ValueFlag``, single-sourcing the key from the typed flag.
@@ -90,7 +165,25 @@ extension FlagDescriptor {
         expires: Date,
         purpose: String
     ) -> FlagDescriptor {
-        FlagDescriptor(key: flag.key, owner: owner, expires: expires, purpose: purpose)
+        FlagDescriptor(
+            key: flag.key,
+            owner: owner,
+            expires: expires,
+            purpose: purpose,
+            expectedTypeTag: ObjectIdentifier(ValueFlag<Value>.self)
+        ) { key, definition in
+            guard case .value(let raw) = definition else {
+                return [
+                    "Flag '\(key)' is declared as ValueFlag<\(Value.self)>, but remote config defines \(definition.kindDescription)."
+                ]
+            }
+            guard Value(flagValue: raw) != nil else {
+                return [
+                    "ValueFlag '\(key)' expects \(Value.self), but remote config supplies incompatible value \(raw)."
+                ]
+            }
+            return []
+        }
     }
 }
 
@@ -138,11 +231,12 @@ public enum FlagGovernance {
     }
 
     /// Runs a comprehensive manifest audit checking for duplicate keys, expired
-    /// flags, and optional remote config keys missing from `manifest`.
+    /// flags, and optional remote config schema, key coverage, type matching,
+    /// and variant arm compatibility.
     ///
     /// - Parameters:
     ///   - manifest: Declared flag governance manifest.
-    ///   - knownConfig: Optional bundled or remote config to cross-check for undeclared keys.
+    ///   - knownConfig: Optional bundled or remote config to cross-check.
     ///   - now: Reference timestamp for expiry evaluation.
     /// - Returns: Human-readable issue descriptions (empty when healthy).
     public static func audit(
@@ -172,23 +266,38 @@ public enum FlagGovernance {
         }
         if let knownConfig {
             issues.append(contentsOf: knownConfig.validationErrors())
-            let declaredKeys = Set(manifest.map(\.key))
-            let undeclared = knownConfig.flags.keys.filter { !declaredKeys.contains($0) }.sorted()
-            for key in undeclared {
-                issues.append("Remote config key '\(key)' is missing from the FlagDescriptor manifest.")
+            var descriptorsByKey: [String: FlagDescriptor] = [:]
+            descriptorsByKey.reserveCapacity(manifest.count)
+            for descriptor in manifest where descriptorsByKey[descriptor.key] == nil {
+                descriptorsByKey[descriptor.key] = descriptor
+            }
+            for key in knownConfig.flags.keys.sorted() {
+                guard let definition = knownConfig.flags[key] else { continue }
+                guard let descriptor = descriptorsByKey[key] else {
+                    issues.append("Remote config key '\(key)' is missing from the FlagDescriptor manifest.")
+                    continue
+                }
+                issues.append(contentsOf: descriptor.validateRemote(definition: definition))
             }
         }
         return issues
     }
 
     /// Returns the descriptors that have reached or passed their expiry,
-    /// oldest-expired first. A flag is expired when `now >= expires`.
+    /// oldest-expired first. A flag is expired when `now >= expires` (or when
+    /// `expires` is non-finite).
     public static func expired(
         in manifest: [FlagDescriptor],
         asOf now: Date = Date()
     ) -> [FlagDescriptor] {
-        manifest
-            .filter { now >= $0.expires }
+        let nowInterval = now.timeIntervalSinceReferenceDate
+        return
+            manifest
+            .filter { descriptor in
+                let expiryInterval = descriptor.expires.timeIntervalSinceReferenceDate
+                guard expiryInterval.isFinite, nowInterval.isFinite else { return true }
+                return now >= descriptor.expires
+            }
             .sorted { $0.expires < $1.expires }
     }
 
@@ -203,7 +312,13 @@ public enum FlagGovernance {
         guard !expired.isEmpty else { return nil }
 
         let lines = expired.map { descriptor -> String in
-            let days = Int(now.timeIntervalSince(descriptor.expires) / 86_400)
+            let elapsedSeconds = now.timeIntervalSince(descriptor.expires)
+            let days: Int =
+                if elapsedSeconds.isFinite {
+                    Int(clamping: Int64(max(0.0, min(elapsedSeconds / 86_400, Double(Int32.max)))))
+                } else {
+                    Int(Int32.max)
+                }
             return "• \(descriptor.key) — owner: \(descriptor.owner) — "
                 + "expired \(days)d ago — \(descriptor.purpose)"
         }

@@ -96,6 +96,11 @@ private let maxConsoleStringLength = 512
 /// lines cannot be forged or flooded by arbitrary event values, without splitting
 /// multi-scalar grapheme clusters or multi-character escape sequences.
 func sanitizeConsoleText(_ text: String) -> String {
+    if text.utf8.count <= maxConsoleStringLength,
+        text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F })
+    {
+        return text
+    }
     var kept: [(text: String, width: Int)] = []
     kept.reserveCapacity(min(text.utf8.count, maxConsoleStringLength))
     var totalWidth = 0
@@ -161,24 +166,33 @@ private func controlScalarReplacement(_ scalar: UnicodeScalar) -> String? {
     }
 }
 
+private let maxConsoleNestingDepth = 8
+private let maxConsoleCollectionItems = 32
+
 extension AnalyticsValue {
     fileprivate var containsNonFiniteDouble: Bool {
-        switch self {
-        case .double(let value):
-            !value.isFinite
-        case .array(let elements):
-            elements.contains(where: \.containsNonFiniteDouble)
-        case .dict(let dict):
-            dict.values.contains(where: \.containsNonFiniteDouble)
-        case .string, .int, .bool, .date, .null:
-            false
+        var stack = [self]
+        while let current = stack.popLast() {
+            switch current {
+            case .double(let value):
+                if !value.isFinite { return true }
+            case .array(let elements):
+                stack.append(contentsOf: elements)
+            case .dict(let dict):
+                stack.append(contentsOf: dict.values)
+            case .string, .int, .bool, .date, .null:
+                break
+            }
         }
+        return false
     }
 }
 
 /// Renders a single ``AnalyticsValue`` as a human-readable string for console
-/// output. Dictionary keys are sorted so output is deterministic.
-func consoleAnalyticsDescription(_ value: AnalyticsValue) -> String {
+/// output. Dictionary keys are sorted so output is deterministic; nesting and
+/// collection length are bounded to avoid log flooding.
+func consoleAnalyticsDescription(_ value: AnalyticsValue, depth: Int = 0) -> String {
+    guard depth < maxConsoleNestingDepth else { return "<max-depth>" }
     switch value {
     case .string(let string):
         return sanitizeConsoleText(string)
@@ -193,11 +207,23 @@ func consoleAnalyticsDescription(_ value: AnalyticsValue) -> String {
     case .null:
         return "null"
     case .array(let elements):
-        return "[" + elements.map(consoleAnalyticsDescription).joined(separator: ", ") + "]"
+        let shown = elements.prefix(maxConsoleCollectionItems).map {
+            consoleAnalyticsDescription($0, depth: depth + 1)
+        }
+        let remaining = elements.count - shown.count
+        let body =
+            shown.joined(separator: ", ")
+            + (remaining > 0 ? ", \u{2026}(+\(remaining) more)" : "")
+        return "[" + body + "]"
     case .dict(let dict):
-        let body = dict.sorted { $0.key < $1.key }
-            .map { "\(sanitizeConsoleText($0.key)): \(consoleAnalyticsDescription($0.value))" }
-            .joined(separator: ", ")
+        let sorted = dict.sorted { $0.key < $1.key }
+        let shown = sorted.prefix(maxConsoleCollectionItems).map {
+            "\(sanitizeConsoleText($0.key)): \(consoleAnalyticsDescription($0.value, depth: depth + 1))"
+        }
+        let remaining = sorted.count - shown.count
+        let body =
+            shown.joined(separator: ", ")
+            + (remaining > 0 ? ", \u{2026}(+\(remaining) more)" : "")
         return "{" + body + "}"
     }
 }
@@ -206,7 +232,11 @@ func consoleAnalyticsDescription(_ value: AnalyticsValue) -> String {
 /// Returns `"{}"` for an empty bag.
 func consoleAnalyticsPropertiesDescription(_ properties: [String: AnalyticsValue]) -> String {
     guard !properties.isEmpty else { return "{}" }
-    return properties.sorted { $0.key < $1.key }
-        .map { "\(sanitizeConsoleText($0.key))=\(consoleAnalyticsDescription($0.value))" }
-        .joined(separator: ", ")
+    let sorted = properties.sorted { $0.key < $1.key }
+    let shown = sorted.prefix(maxConsoleCollectionItems).map {
+        "\(sanitizeConsoleText($0.key))=\(consoleAnalyticsDescription($0.value, depth: 0))"
+    }
+    let remaining = sorted.count - shown.count
+    return shown.joined(separator: ", ")
+        + (remaining > 0 ? ", \u{2026}(+\(remaining) more)" : "")
 }

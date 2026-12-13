@@ -233,7 +233,7 @@ struct AnalyticsPluginTests {
         let events = await service.trackedEvents
         #expect(events.count == 1)
         #expect(events.first?.name == "screen_view")
-        #expect(events.first?.properties["screen_name"] == .string("Profile"))
+        #expect(events.first?.properties["screen"] == .string("Profile"))
         #expect(events.first?.properties["origin"] == .string("tab"))
     }
 
@@ -1197,21 +1197,27 @@ struct AnalyticsPluginTests {
         #expect(idSet.count == 1)
     }
 
-    @Test("plugin.cancel cancels all chained opt-out withdrawal hooks, not just the tail")
-    func cancelCancelsAllChainedWithdrawalHooks() async throws {
+    @Test("plugin.cancel preserves chained opt-out withdrawal hooks and queued resets")
+    func cancelPreservesWithdrawalHooksAndResets() async throws {
         let firstEntered = AsyncStream<Void>.makeStream()
         let releaseFirst = AsyncStream<Void>.makeStream()
-        let callLog = Mutex<[Int]>([])
+        let consentLog = Mutex<[Int]>([])
+        let grantLog = Mutex<[Bool]>([])
         let hookNumber = Mutex(0)
+        let service = RecordingAnalyticsService()
 
         let plugin = makePlugin(
-            service: RecordingAnalyticsService(),
-            onConsentChange: { _ in
+            service: service,
+            onConsentChange: { optedOut in
+                if !optedOut {
+                    grantLog.withLock { $0.append(optedOut) }
+                    return
+                }
                 let index = hookNumber.withLock { n -> Int in
                     n += 1
                     return n
                 }
-                callLog.withLock { $0.append(index) }
+                consentLog.withLock { $0.append(index) }
                 if index == 1 {
                     firstEntered.continuation.yield()
                     for await _ in releaseFirst.stream { break }
@@ -1220,9 +1226,13 @@ struct AnalyticsPluginTests {
         )
         var state = TestState()
 
-        // Enqueue W1 <- W2 chained withdrawal hooks.
+        // Enqueue W1 <- W2 chained withdrawal hooks + queued reset, then an
+        // opt-in grant, track, and identify behind them while W1 stalls the worker.
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("dropped"))))
+        _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "dropped-user")))
 
         for await _ in firstEntered.stream { break }
         plugin.cancel()
@@ -1230,8 +1240,83 @@ struct AnalyticsPluginTests {
         releaseFirst.continuation.finish()
         firstEntered.continuation.finish()
 
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(callLog.withLock { $0 } == [1])
+        await plugin.flush()
+        #expect(consentLog.withLock { $0 } == [1, 2])
+        #expect(grantLog.withLock { $0 }.isEmpty)
+        #expect(await service.resetCount == 1)
+        #expect(await service.trackedEvents.isEmpty)
+        #expect(await service.identifyCalls.isEmpty)
+    }
+
+    @Test("plugin.cancel marks unconfirmed identify dirty so the next dispatch resyncs")
+    func cancelMarksUnconfirmedIdentifyForResync() async {
+        let service = StallingIdentifyAnalyticsService()
+        let plugin = makePlugin(
+            service: service,
+            identity: AnalyticsIdentity<TestState>(userID: \.userID)
+        )
+        var state = TestState()
+        state.userID = "u-resync"
+
+        plugin.afterReduce(state: &state, action: .incrementBy(1))
+        await service.identifyStarted()
+        #expect(state.analytics.lastIdentifiedUserID == "u-resync")
+
+        plugin.cancel()
+        await service.releaseIdentify()
+
+        // State still holds "u-resync", yet the interrupted identify triggers a fresh sync.
+        plugin.afterReduce(state: &state, action: .incrementBy(2))
+        await plugin.flush()
+        let calls = await service.recorder.identifyCalls
+        #expect(calls.filter { $0.userID == "u-resync" }.count == 2)
+    }
+}
+
+private actor StallingIdentifyAnalyticsService: AnalyticsService {
+    let recorder = RecordingAnalyticsService()
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+    private var hasStarted = false
+    private var hasReleased = false
+
+    func identifyStarted() async {
+        guard !hasStarted else { return }
+        await withCheckedContinuation { startedContinuation = $0 }
+    }
+
+    func releaseIdentify() {
+        hasReleased = true
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+
+    func track(_ event: AnalyticsEvent) async {
+        await recorder.track(event)
+    }
+
+    func identify(userID: String, properties: [String: AnalyticsValue]) async {
+        await recorder.identify(userID: userID, properties: properties)
+        if !hasStarted {
+            hasStarted = true
+            startedContinuation?.resume()
+            startedContinuation = nil
+            if !hasReleased {
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+        }
+    }
+
+    func alias(newID: String, previousID: String?) async {
+        await recorder.alias(newID: newID, previousID: previousID)
+    }
+
+    func reset() async {
+        await recorder.reset()
+    }
+
+    func flush() async {
+        await recorder.flush()
     }
 }
 

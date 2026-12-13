@@ -132,20 +132,62 @@ struct ServiceCallQueueTests {
         #expect(Array(drained.dropFirst()) == expectedTail)
     }
 
-    @Test("Draining many non-droppable reset calls preserves FIFO order and empties storage")
+    @Test("Draining many interleaved reset and consent calls preserves FIFO order and empties storage")
     func largeDrainPreservesOrder() async {
         var queue = ServiceCallQueue()
-        let count = 5_000
+        let count = 2_000
+        var expected: [Int] = []
         for tag in 1...count {
             queue.append(call(.reset, tag: tag))
+            expected.append(tag)
+            if tag < count {
+                queue.append(call(.consentGrant, tag: -tag))
+                expected.append(-tag)
+            }
         }
-        #expect(queue.count == count)
+        #expect(queue.count == expected.count)
         #expect(queue.droppableCount == 0)
 
         let drained = await drain(&queue)
-        #expect(drained == Array(1...count))
+        #expect(drained == expected)
         #expect(queue.isEmpty)
         #expect(queue.popFirst() == nil)
+    }
+
+    @Test(
+        "Consecutive reset calls coalesce while keeping earliest barrier sequence and non-adjacent resets remain ordered"
+    )
+    func coalescesConsecutiveResetsPreservingSequence() async {
+        var queue = ServiceCallQueue()
+        let ledger = self.ledger
+        queue.append(QueuedServiceCall(kind: .reset, sequence: 10) { await ledger.record(1) })
+        queue.append(QueuedServiceCall(kind: .reset, sequence: 11) { await ledger.record(2) })
+        #expect(queue.count == 1)
+        #expect(queue.firstSequence == 10)
+
+        queue.append(QueuedServiceCall(kind: .track, sequence: 12) { await ledger.record(3) })
+        queue.append(QueuedServiceCall(kind: .reset, sequence: 13) { await ledger.record(4) })
+        #expect(queue.count == 3)
+
+        let drained = await drain(&queue)
+        #expect(drained == [2, 3, 4])
+        #expect(queue.firstSequence == nil)
+    }
+
+    @Test("firstSequence advances past tombstone slots in O(1) when popping head")
+    func firstSequenceAdvancesPastTombstones() async {
+        var queue = ServiceCallQueue()
+        let ledger = self.ledger
+        queue.append(QueuedServiceCall(kind: .identity, sequence: 1) { await ledger.record(0) })
+        for tag in 1...(ServiceCallQueue.droppableCapacity + 1) {
+            let seq = UInt64(tag + 1)
+            queue.append(QueuedServiceCall(kind: .track, sequence: seq) { await ledger.record(tag) })
+        }
+        // Index 1 (`track` seq 2) was evicted to tombstone; index 0 is `identity` (seq 1).
+        #expect(queue.firstSequence == 1)
+        _ = queue.popFirst()
+        // Advancing past tombstone reveals track(tag: 2) with sequence 3 in O(1).
+        #expect(queue.firstSequence == 3)
     }
 
     @Test("Identity calls past identityCapacity evict the oldest identity call while keeping tracks and resets")

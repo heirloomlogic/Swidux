@@ -212,7 +212,7 @@ extension Store where State == AppState, Action == AppAction {
 
 ## Step 7: Track screen views
 
-Attach `.trackScreen(_:properties:store:action:)` to your view — or dispatch `.analytics(.screenView(_:))` directly. `.trackScreen` records a screen view on appearance *and* whenever the screen name or properties change while the view stays mounted (such as detail views reused across items). The plugin updates `state.analytics.currentScreen` and emits a `screen_view` event with `screen_name` plus any extra properties:
+Attach `.trackScreen(_:properties:store:action:)` to your view — or dispatch `.analytics(.screenView(_:))` directly. `.trackScreen` maintains a screen stack via `.screenEntered` / `.screenExited` on appear, visible parameter changes, and disappear so presenting and dismissing a modal sheet restores the underlying screen automatically. The plugin updates `state.analytics.currentScreen` and emits a `screen_view` event with `screen` plus any extra properties:
 
 ```swift
 struct ProfileView: View {
@@ -225,7 +225,7 @@ struct ProfileView: View {
 }
 ```
 
-Subsequent mapper-emitted events are auto-enriched with `screen: "Profile"` until the next `screenView` dispatch — useful for understanding *where* an action originated without manually passing context through every event.
+Subsequent mapper-emitted events are auto-enriched with `screen: "Profile"` until another screen enters or exits — useful for understanding *where* an action originated without manually passing context through every event.
 
 ## Step 8: Track ad-hoc events
 
