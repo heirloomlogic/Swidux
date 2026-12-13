@@ -133,26 +133,40 @@ extension ParentalGatePluginTests {
     func lockoutSurvivesRelaunch() async throws {
         let kv = InMemoryKeyValueStore()
         let fixedNow = Date(timeIntervalSince1970: 1_000_000)
-        let plugin = makePlugin(attemptLimit: 2, now: { fixedNow }, keyValueStore: kv)
+        let fixedUptime: TimeInterval = 1_000
+        let plugin = makePlugin(
+            attemptLimit: 2,
+            now: { fixedNow },
+            uptime: { fixedUptime },
+            keyValueStore: kv
+        )
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .parental(.request(reason: "purchase")))
 
         let wrong = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         try await wrong { _ in }
-        #expect(ParentalGateState.hydrated(from: kv).attempts == 1)
+        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).attempts == 1)
 
         // The limit's effect sleeps out the cooldown; the write comes first.
         let limit = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         let running = Task { try await limit { _ in } }
-        for _ in 0..<400 where ParentalGateState.hydrated(from: kv, now: fixedNow).cooldownUntil == nil {
+        for _ in 0..<400
+        where ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
         running.cancel()
 
         // Swiping the app away used to hand back a fresh set of guesses.
-        var relaunched = TestState(parental: .hydrated(from: kv, now: fixedNow))
+        var relaunched = TestState(
+            parental: .hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime)
+        )
         #expect(relaunched.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
-        let fresh = makePlugin(attemptLimit: 2, now: { fixedNow }, keyValueStore: kv)
+        let fresh = makePlugin(
+            attemptLimit: 2,
+            now: { fixedNow },
+            uptime: { fixedUptime },
+            keyValueStore: kv
+        )
         _ = fresh.reduce(state: &relaunched, action: .parental(.request(reason: "purchase")))
         _ = fresh.reduce(state: &relaunched, action: .parental(.submitAnswer(5)))
         #expect(relaunched.parental.passedReasons.isEmpty)
@@ -364,15 +378,177 @@ extension ParentalGatePluginTests {
         await plugin.flush()
         #expect(kv.value(.parentalGateLockout)?.attempts == 1)
     }
+
+    @Test("monotonic cooldown metadata survives relaunch hydration and subsequent saves against wall-clock jumps")
+    func monotonicMetadataSurvivesRelaunchRequestAndClockJump() async {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        // Launch 1: hit attemptLimit at u0 = 5000, dismiss sheet, flush lockout.
+        let plugin1 = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kv
+        )
+        var state1 = TestState()
+        _ = plugin1.reduce(state: &state1, action: .parental(.request(reason: "buy")))
+        _ = plugin1.reduce(state: &state1, action: .parental(.submitAnswer(999)))
+        _ = plugin1.reduce(state: &state1, action: .parental(.dismiss))
+        await plugin1.flush()
+
+        // Launch 2: hydrate at t = t0 + 5, u = 5005, then tap .request (writes activeChallenge to Keychain).
+        let plugin2 = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { t0.addingTimeInterval(5) },
+            uptime: { 5_005 },
+            keyValueStore: kv
+        )
+        var state2 = TestState(
+            parental: .hydrated(
+                from: kv,
+                now: t0.addingTimeInterval(5),
+                systemUptime: 5_005
+            )
+        )
+        _ = plugin2.reduce(state: &state2, action: .parental(.request(reason: "buy")))
+        await plugin2.flush()
+
+        // Launch 3: wall clock jumped +1h, same boot uptime only +6s (24s remaining monotonically).
+        let state3 = ParentalGateState.hydrated(
+            from: kv,
+            now: t0.addingTimeInterval(3_606),
+            systemUptime: 5_006
+        )
+        #expect(state3.cooldownUntil == t0.addingTimeInterval(3_630))
+    }
+
+    @Test(
+        "lazy .unreadable re-hydration during open sheet actions arms cooldown expiry timer"
+    )
+    func lazyRehydrationDuringSubmitOrRegenerateArmsExpiryTimer() async throws {
+        let backing = FailableSecureKeyValueStore()
+        backing.setAllowWrites(true)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        _ = backing.setValue(
+            ParentalGateLockout(
+                ParentalGateState(cooldownUntil: t0.addingTimeInterval(25)),
+                cooldownStartedAtUptime: 500,
+                cooldownDuration: 25
+            ),
+            for: .parentalGateLockout
+        )
+
+        // Start unreadable so gate opens without cooldown, then unlock before submit/regenerate/answerRejected.
+        let triggerActions: [ParentalGateAction] = [.submitAnswer(5), .regenerateChallenge, .answerRejected]
+        for action in triggerActions {
+            backing.setAllowReads(false)
+            let plugin = makePlugin(
+                attemptLimit: 2,
+                cooldown: .seconds(25),
+                now: { t0 },
+                uptime: { 500 },
+                keyValueStore: backing
+            )
+            var state = TestState(
+                parental: .hydrated(from: backing, now: t0, systemUptime: 500)
+            )
+            #expect(state.parental.needsHydrationRetry == true)
+            _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+
+            backing.setAllowReads(true)
+            let effect = try #require(plugin.reduce(state: &state, action: .parental(action)))
+            #expect(state.parental.cooldownUntil == t0.addingTimeInterval(25))
+
+            // Cancel the 25s expiry timer immediately — we only needed to prove it was returned/armed.
+            let task = Task { try await effect { _ in } }
+            task.cancel()
+            _ = try? await task.value
+        }
+    }
+
+    @Test(
+        "lazy .unreadable re-hydration persists live lockout on no-op actions and cooldownDeadline clears regenerations"
+    )
+    func lazyRehydrationAndExpiredDeadlinePersistence() async throws {
+        let store = FailableSecureKeyValueStore()
+        store.setAllowWrites(true)
+        store.setAllowReads(false)
+        let nowLock = Mutex(Date(timeIntervalSince1970: 1_000_000))
+        let plugin = makePlugin(
+            attemptLimit: 3,
+            cooldown: .seconds(30),
+            maxRegenerations: 2,
+            now: { nowLock.withLock { $0 } },
+            uptime: { 500 },
+            keyValueStore: store
+        )
+
+        var state = TestState(
+            parental: .hydrated(
+                from: store,
+                now: nowLock.withLock { $0 },
+                systemUptime: 500
+            )
+        )
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        #expect(state.parental.attempts == 1)
+        #expect(!store.contains(.parentalGateLockout))
+
+        // Keychain becomes readable (.missing), and next action is .dismiss (after == before).
+        store.setAllowReads(true)
+        _ = plugin.reduce(state: &state, action: .parental(.dismiss))
+        await plugin.flush()
+        #expect(store.value(.parentalGateLockout)?.attempts == 1)
+
+        // Clearing an expired cooldown via cooldownDeadline resets regenerations to 0.
+        var cooldownState = TestState(
+            parental: ParentalGateState(
+                pendingReason: "buy",
+                challenge: fixedChallenge,
+                cooldownUntil: nowLock.withLock { $0 }.addingTimeInterval(10),
+                regenerations: 2
+            )
+        )
+        nowLock.withLock { $0 = $0.addingTimeInterval(20) }
+        _ = plugin.reduce(state: &cooldownState, action: .parental(.regenerateChallenge))
+        #expect(cooldownState.parental.cooldownUntil == nil)
+        #expect(cooldownState.parental.regenerations == 1)
+    }
+
+    @Test("LockoutPersister failed writes retry on subsequent gate actions with identical lockout")
+    func persisterRetriesOnSubsequentNoOpGateAction() async throws {
+        let kv = FailableSecureKeyValueStore()
+        let plugin = makePlugin(attemptLimit: 2, keyValueStore: kv)
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        let persist = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        try await persist?({ _ in })
+        #expect(!kv.contains(.parentalGateLockout))
+
+        // Re-allow writes and dispatch .dismiss (which keeps activeChallenge via retainedChallenge).
+        kv.setAllowWrites(true)
+        let retryEffect = try #require(plugin.reduce(state: &state, action: .parental(.dismiss)))
+        try await retryEffect { _ in }
+        #expect(kv.value(.parentalGateLockout)?.attempts == 1)
+    }
 }
 
 private final class FailableSecureKeyValueStore: SecureKeyValueStore {
     private let backing = InMemoryKeyValueStore()
     private let allowWrites = Mutex(false)
+    private let allowReads = Mutex(true)
 
     func setAllowWrites(_ allowed: Bool) { allowWrites.withLock { $0 = allowed } }
+    func setAllowReads(_ allowed: Bool) { allowReads.withLock { $0 = allowed } }
 
-    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        guard allowReads.withLock({ $0 }) else { return .unreadable }
+        return backing.lookup(key)
+    }
 
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {

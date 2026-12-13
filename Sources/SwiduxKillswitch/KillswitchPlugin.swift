@@ -7,6 +7,7 @@
 
 public import Foundation
 public import Swidux
+import Synchronization
 
 #if os(watchOS)
 import os
@@ -35,6 +36,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     private let now: @MainActor () -> Date
     private let fetchID = UUID()
     private let fetchGeneration = FetchGeneration()
+    private let cacheWriter = CacheWriter()
     /// Logs failed network fetches. Internal so a test can read what it logged.
     let failureLog = FetchFailureLog(channel: "Killswitch", category: "killswitch")
 
@@ -128,7 +130,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
 
     /// Clears active fetch generation tracking when effects are cancelled externally.
     public func cancel() {
-        fetchGeneration.active = nil
+        fetchGeneration.clear()
     }
 
     private func syncURLOpener(into state: inout RootState) {
@@ -177,18 +179,18 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             // does it end a fetch: the cold-launch preview lands while the
             // request is still in flight.
             if fromNetwork {
-                fetchGeneration.active = nil
+                fetchGeneration.clear()
                 state.lastFetchedAt = now()
                 state.isFetching = false
             }
 
         case .fetchFailed(let message):
-            fetchGeneration.active = nil
+            fetchGeneration.clear()
             state.lastFetchError = message
             state.isFetching = false
 
         case .fetchCancelled:
-            fetchGeneration.active = nil
+            fetchGeneration.clear()
             state.isFetching = false
 
         case .openUpdateURL:
@@ -225,8 +227,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             previewedCache = false
         }
         let token = UUID()
-        fetchGeneration.active = token
+        fetchGeneration.set(token)
         let fetchGeneration = self.fetchGeneration
+        let cacheWriter = self.cacheWriter
         return Effect.cancellable(
             id: KillswitchFetchID(id: fetchID),
             cancelInFlight: true,
@@ -238,12 +241,13 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 fallsBackToCache: !previewedCache,
                 failureLog: failureLog,
                 fetchGeneration: fetchGeneration,
+                cacheWriter: cacheWriter,
                 token: token,
                 send: { action in
                     let isCancellationReport =
                         if case .fetchCancelled = action { true } else { false }
                     guard isCancellationReport || !Task.isCancelled,
-                        fetchGeneration.active == token
+                        fetchGeneration.isCurrent(token)
                     else { return }
                     send(action)
                 }
@@ -257,6 +261,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         fallsBackToCache: Bool,
         failureLog: FetchFailureLog,
         fetchGeneration: FetchGeneration,
+        cacheWriter: CacheWriter,
         token: UUID,
         send: @escaping Send<KillswitchAction>
     ) async {
@@ -266,12 +271,19 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 throw UnsupportedKillswitchConfigVersion(version: config.version)
             }
             let stillActive = await MainActor.run {
-                guard !Task.isCancelled, fetchGeneration.active == token else { return false }
+                guard !Task.isCancelled, fetchGeneration.isCurrent(token) else { return false }
                 failureLog.succeeded()
                 return true
             }
             guard stillActive else { return }
-            service.saveCached(config)
+            guard
+                await cacheWriter.save(
+                    config,
+                    token: token,
+                    generation: fetchGeneration,
+                    using: service.saveCached
+                )
+            else { return }
             let verdict = KillswitchVerdict.evaluate(
                 config, against: appVersion
             )
@@ -284,7 +296,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             await send(.fetchCancelled)
         } catch {
             let stillActive = await MainActor.run {
-                guard !Task.isCancelled, fetchGeneration.active == token else { return false }
+                guard !Task.isCancelled, fetchGeneration.isCurrent(token) else { return false }
                 failureLog.failed(error, endpoint: service.endpoint)
                 return true
             }
@@ -352,9 +364,33 @@ private struct KillswitchFetchID: Hashable, Sendable {
     let id: UUID
 }
 
-@MainActor
-private final class FetchGeneration {
-    var active: UUID?
+private final class FetchGeneration: Sendable {
+    private let active = Mutex<UUID?>(nil)
+
+    func set(_ token: UUID) {
+        active.withLock { $0 = token }
+    }
+
+    func clear() {
+        active.withLock { $0 = nil }
+    }
+
+    func isCurrent(_ token: UUID) -> Bool {
+        active.withLock { $0 == token }
+    }
+}
+
+private actor CacheWriter {
+    func save(
+        _ config: KillswitchConfig,
+        token: UUID,
+        generation: FetchGeneration,
+        using saveCached: @Sendable (KillswitchConfig) -> Void
+    ) -> Bool {
+        guard !Task.isCancelled, generation.isCurrent(token) else { return false }
+        saveCached(config)
+        return true
+    }
 }
 
 private struct UnsupportedKillswitchConfigVersion: Error, LocalizedError {

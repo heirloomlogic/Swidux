@@ -88,6 +88,11 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     private var isDraining = false
     /// Active worker task draining ``pending``.
     private var workerTask: Task<Void, Never>?
+    /// Previous worker still unwinding an already-started service call after
+    /// ``cancel()`` so a replacement worker never runs concurrently against
+    /// `service`.
+    private var retiringWorker: (id: UInt64, task: Task<Void, Never>)?
+    private var retiringWorkerSeq: UInt64 = 0
     /// Opt-out hooks not yet finished.
     private var consentInflight = 0
     /// Tail of the withdrawal-hook FIFO while any opt-out hook is in flight.
@@ -98,7 +103,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     /// The opt-in hook currently running, if any. Kept until completion even if
     /// ``cancel()`` cancels it so subsequent opt-out hooks and workers still
     /// observe it in dispatch order.
-    private var runningGrant: (id: UInt64, task: Task<Void, Never>)?
+    private var runningGrant: (id: UInt64, seq: UInt64, task: Task<Void, Never>)?
     private var grantSeq: UInt64 = 0
     /// In-flight `service.reset()` task isolated from `workerTask?.cancel()` so
     /// an active opt-out reset cannot abort mid-flight.
@@ -174,6 +179,8 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
 
     /// Number of service calls waiting for the worker.
     var queuedCallCount: Int { pending.count }
+    /// Number of callers currently parked waiting in ``flush()`` or ``flush(timeout:)``.
+    var parkedFlushWaiterCount: Int { flushWaiters.count }
 
     /// Creates an analytics plugin wired into the host app.
     ///
@@ -383,6 +390,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         guard identity != nil else {
             if extractionCacheStage == .willReduce || extractionCacheStage == .reduce {
                 extractionCacheStage = .afterReduce
+            } else {
+                cachedExtractedAction = nil
+                extractionCacheStage = .idle
             }
             return
         }
@@ -545,8 +555,19 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         extractionCacheStage = .idle
         syncedProjectionGeneration = nil
         syncedProjectionUserID = nil
-        workerTask?.cancel()
-        workerTask = nil
+        if let oldWorker = workerTask {
+            oldWorker.cancel()
+            workerTask = nil
+            let previousRetiring = retiringWorker?.task
+            retiringWorkerSeq &+= 1
+            let wid = retiringWorkerSeq
+            let drainOld = Task { @concurrent [weak self] in
+                await previousRetiring?.value
+                await oldWorker.value
+                await self?.retiringWorkerCompleted(id: wid)
+            }
+            retiringWorker = (id: wid, task: drainOld)
+        }
         runningGrant?.task.cancel()
         isDraining = false
         runningCallSeq = nil
@@ -638,6 +659,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         {
             unconfirmedIdentifySeq = nil
             needsIdentityResync = true
+            explicitIdentityPin = nil
+            syncedProjectionGeneration = nil
+            syncedProjectionUserID = nil
         }
         resumeSatisfiedFlushWaiters()
         startWorkerIfIdle()
@@ -679,6 +703,10 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         guard expectedGeneration == generation, !Task.isCancelled else { return .retire }
         runningCallSeq = nil
         if !pending.isEmpty {
+            if let retiring = retiringWorker?.task {
+                resumeSatisfiedFlushWaiters()
+                return .wait(retiring)
+            }
             if let hook = lastConsentTask {
                 resumeSatisfiedFlushWaiters()
                 return .wait(hook)
@@ -694,14 +722,14 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         }
         if let call = pending.popFirst() {
             if call.kind == .consentGrant {
-                runningCallSeq = call.sequence
                 grantSeq &+= 1
                 let gid = grantSeq
+                let callSeq = call.sequence
                 let grant = Task { @concurrent [weak self] in
                     await call.work()
                     await self?.grantCompleted(id: gid)
                 }
-                runningGrant = (id: gid, task: grant)
+                runningGrant = (id: gid, seq: callSeq, task: grant)
                 resumeSatisfiedFlushWaiters()
                 return .wait(grant)
             }
@@ -725,6 +753,13 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         workerTask = nil
         resumeSatisfiedFlushWaiters()
         return .retire
+    }
+
+    private func retiringWorkerCompleted(id: UInt64) {
+        if retiringWorker?.id == id {
+            retiringWorker = nil
+        }
+        resumeSatisfiedFlushWaiters()
     }
 
     private func grantCompleted(id: UInt64) {
@@ -776,6 +811,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
     private func hasSatisfied(targetCallSeq: UInt64, targetConsentSeq: UInt64) -> Bool {
         let callsSatisfied =
             (runningCallSeq.map { $0 > targetCallSeq } ?? true)
+            && (runningGrant.map { $0.seq > targetCallSeq } ?? true)
             && (runningReset.map { $0.seq > targetCallSeq } ?? true)
             && (pending.firstSequence.map { $0 > targetCallSeq } ?? true)
         let consentsSatisfied = completedConsentSeq >= targetConsentSeq

@@ -427,7 +427,7 @@ struct CounterApp: App {
 
 ## Run it
 
-Build and run. You should see an empty list with "No Counters" placeholder text. Click `+` in the toolbar — a row appears. Click `+` again — a second row. Click on a row — its background tints with the accent color. Click `+` (per-row) to increment the count, `-` to decrement (disabled at `0`), the clock icon to increment after the configured delay, and the trash icon (or swipe to delete) to remove a row. Edit the name field — the rename updates state immediately.
+Build and run. You should see an empty list with "No Counters" placeholder text. Click `+` in the toolbar — a row appears. Click `+` again — a second row. Click on a row — its background tints with the accent color. Click `+` (per-row) to increment the count, `-` to decrement (disabled at `0`), the clock icon to increment after one second (or the slider's configured delay in `Examples/Counter`), and the trash icon (or swipe to delete) to remove a row. Edit the name field — the rename updates state immediately.
 
 On macOS, hit cmd-Z to undo. Each add, remove, increment, decrement, and rename should reverse one step at a time. Renames coalesce — a single undo restores the whole previous name, not one keystroke. Hit shift-cmd-Z to redo.
 

@@ -101,20 +101,20 @@ extension AppState: SwiduxObservable {
     typealias Observer = AppStateObserver
 
     @MainActor
-    static func makeObserver(from state: AppState) -> Self.Observer {
-        Self.Observer(
+    static func makeObserver(from state: Self) -> AppStateObserver {
+        AppStateObserver(
             state.counters,
             Swift.type(of: state.ui).makeObserver(from: state.ui)
         )
     }
 
     @MainActor
-    static func apply(_ snapshot: AppState, to observer: Self.Observer) {
+    static func apply(_ snapshot: Self, to observer: AppStateObserver) {
         observer.counters = snapshot.counters
         Swift.type(of: snapshot.ui).apply(snapshot.ui, to: observer.ui)
     }
 
-    static func applyRestore(from snapshot: AppState, to current: inout Self) {
+    static func applyRestore(from snapshot: Self, to current: inout Self) {
         guard Self.restoresOnUndo else { return }
         current = Self(swiduxRestoring: current, from: snapshot)
     }
