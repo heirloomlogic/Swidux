@@ -125,8 +125,13 @@ struct ResilientPaywallServiceTests {
 
         let read = Task { try await service.customerInfo() }
         // Wait for the first (failing) attempt, then cancel during the backoff.
+        let deadline = ContinuousClock.now + .seconds(5)
         while base.customerInfoCallCount < 1 {
-            await Task.yield()
+            try #require(
+                ContinuousClock.now < deadline,
+                "Timed out waiting for initial customerInfo attempt"
+            )
+            try await Task.sleep(for: .milliseconds(5))
         }
         read.cancel()
 

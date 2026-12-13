@@ -285,6 +285,51 @@ struct FeatureFlagsPluginTests {
         #expect(state.featureFlags.config == .empty)
     }
 
+    @Test("direct task cancellation during failure summary emits refreshCancelled without logging")
+    func directTaskCancelDuringFailureSummaryEmitsRefreshCancelledWithoutLogging() async throws {
+        struct CancellingError: LocalizedError {
+            let cancelTask: @Sendable () -> Void
+            var errorDescription: String? {
+                cancelTask()
+                return "network failed"
+            }
+        }
+        struct ThrowingService: FeatureFlagsService {
+            let error: CancellingError
+            func fetch() async throws -> FeatureFlagsConfig { throw error }
+        }
+        let (ready, readyCont) = AsyncStream<Void>.makeStream()
+        let taskBox = Mutex<Task<[TestAction], any Error>?>(nil)
+        let plugin = makePlugin(
+            service: ThrowingService(
+                error: CancellingError(cancelTask: {
+                    taskBox.withLock { $0 }?.cancel()
+                })
+            )
+        )
+        var state = TestState()
+        let effect = try #require(plugin.reduce(state: &state, action: .featureFlags(.refresh)))
+        #expect(state.featureFlags.isFetching == true)
+
+        let refreshTask = Task {
+            for await _ in ready { break }
+            var dispatched: [TestAction] = []
+            try await effect { dispatched.append($0) }
+            return dispatched
+        }
+        taskBox.withLock { $0 = refreshTask }
+        readyCont.yield()
+
+        let dispatched = try await refreshTask.value
+        #expect(dispatched == [.featureFlags(.refreshCancelled)])
+        #expect(plugin.failureLog.lastLogged == nil)
+        for action in dispatched {
+            _ = plugin.reduce(state: &state, action: action)
+        }
+        #expect(state.featureFlags.isFetching == false)
+        #expect(state.featureFlags.lastFetchError == nil)
+    }
+
     @Test("manual policy never debounces")
     func manualNeverDebounces() async throws {
         let service = MockFeatureFlagsService(outcome: .success(.empty))

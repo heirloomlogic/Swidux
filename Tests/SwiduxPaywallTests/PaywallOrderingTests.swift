@@ -951,7 +951,7 @@ struct PaywallOrderingTests {
         _ = try await resilient.customerInfo()
         #expect(kvStore.value(.lastKnownEntitlement)?.isPro == true)
 
-        let lock = Mutex(false)
+        let waitSucceeded = Mutex(false)
         let semaphore = DispatchSemaphore(value: 0)
         base.setOnClear {
             Task.detached {
@@ -959,8 +959,8 @@ struct PaywallOrderingTests {
                 semaphore.signal()
             }
             // Wait on the detached GCD clear thread (not cooperative pool) until the concurrent read finishes.
-            _ = semaphore.wait(timeout: .now() + .seconds(2))
-            lock.withLock { $0 = true }
+            let waitResult = semaphore.wait(timeout: .now() + .seconds(5))
+            waitSucceeded.withLock { $0 = (waitResult == .success) }
         }
 
         let cleared: Bool = await withCheckedContinuation { continuation in
@@ -969,7 +969,7 @@ struct PaywallOrderingTests {
             }
         }
         #expect(cleared == true)
-        #expect(lock.withLock { $0 } == true)
+        #expect(waitSucceeded.withLock { $0 } == true)
         #expect(kvStore.value(.lastKnownEntitlement) == nil)
     }
 

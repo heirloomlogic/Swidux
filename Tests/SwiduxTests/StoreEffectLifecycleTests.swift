@@ -139,7 +139,7 @@ struct StoreEffectLifecycleTests {
 
     @Test("completed effects remove themselves from the registry")
     @MainActor
-    func completedEffectsSelfRemove() async {
+    func completedEffectsSelfRemove() async throws {
         let (finishedStream, finished) = AsyncStream<Void>.makeStream()
 
         let store = Store<TestState, TestAction>(
@@ -155,16 +155,14 @@ struct StoreEffectLifecycleTests {
         await finishedSignals.next()
 
         // The registry entry is removed on a MainActor hop right after the
-        // effect body returns; yield until it lands.
-        while store.hasInFlightEffects {
-            await Task.yield()
-        }
+        // effect body returns; await idle deterministically with a timeout.
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!store.hasInFlightEffects)
     }
 
     @Test("throwing effect is contained; store keeps dispatching")
     @MainActor
-    func throwingEffectContained() async {
+    func throwingEffectContained() async throws {
         struct EffectError: Error {}
         let (ranStream, ran) = AsyncStream<Void>.makeStream()
 
@@ -189,9 +187,7 @@ struct StoreEffectLifecycleTests {
 
         var ranSignals = ranStream.makeAsyncIterator()
         await ranSignals.next()
-        while store.hasInFlightEffects {
-            await Task.yield()
-        }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
         // The error is logged, not propagated — dispatch keeps working.
         let entity = TestEntity(name: "Still alive")

@@ -104,7 +104,7 @@ struct EffectCancellationTests {
 
     @Test("cancel(id:) cancels only the matching effect")
     @MainActor
-    func cancelTargetsOneEffect() async {
+    func cancelTargetsOneEffect() async throws {
         let (store, startedStream, cancelledStream, _) = Self.makeHarness()
         var started = startedStream.makeAsyncIterator()
         var cancelled = cancelledStream.makeAsyncIterator()
@@ -121,7 +121,7 @@ struct EffectCancellationTests {
 
         store.send(.stop("b"))
         #expect(await cancelled.next() == "b")
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!store.hasInFlightEffects)
     }
 
@@ -143,7 +143,7 @@ struct EffectCancellationTests {
 
     @Test("an effect's id is released when it completes normally")
     @MainActor
-    func idReleasedOnCompletion() async {
+    func idReleasedOnCompletion() async throws {
         let (store, startedStream, cancelledStream, finishedStream) = Self.makeHarness()
         var started = startedStream.makeAsyncIterator()
         var cancelled = cancelledStream.makeAsyncIterator()
@@ -152,7 +152,7 @@ struct EffectCancellationTests {
         // An effect that finishes on its own frees its id.
         store.send(.finishQuick("q"))
         #expect(await finished.next() == "q")
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
 
         // Cancelling the now-freed id is a harmless no-op.
         store.send(.stop("q"))
@@ -166,7 +166,7 @@ struct EffectCancellationTests {
 
     @Test("Store.cancel(id:) cancels from outside a reducer")
     @MainActor
-    func imperativeCancel() async {
+    func imperativeCancel() async throws {
         let (store, startedStream, cancelledStream, _) = Self.makeHarness()
         var started = startedStream.makeAsyncIterator()
         var cancelled = cancelledStream.makeAsyncIterator()
@@ -176,7 +176,7 @@ struct EffectCancellationTests {
 
         store.cancel(id: "x")  // imperative, e.g. from .onDisappear
         #expect(await cancelled.next() == "x")
-        while store.hasInFlightEffects { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(!store.hasInFlightEffects)
     }
 
