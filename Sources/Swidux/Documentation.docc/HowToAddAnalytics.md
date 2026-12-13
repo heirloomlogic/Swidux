@@ -23,8 +23,8 @@ Add the `SwiduxAnalytics` product to your app target in `Package.swift`:
 .target(
     name: "MyApp",
     dependencies: [
-        "Swidux",
-        "SwiduxAnalytics",
+        .product(name: "Swidux", package: "Swidux"),
+        .product(name: "SwiduxAnalytics", package: "Swidux"),
     ]
 )
 ```

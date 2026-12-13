@@ -115,8 +115,8 @@ extension AppState: SwiduxObservable {
     }
 
     static func applyRestore(from snapshot: Self, to current: inout Self) {
-        guard Self.restoresOnUndo else { return }
-        current = Self(swiduxRestoring: current, from: snapshot)
+        guard self.restoresOnUndo else { return }
+        current = self.init(swiduxRestoring: current, from: snapshot)
     }
 
     private init(swiduxRestoring current: Self, from snapshot: Self) {

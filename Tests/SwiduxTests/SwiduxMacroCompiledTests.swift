@@ -767,6 +767,52 @@ struct SwiduxMacroCompiledTests {
         store.send(1)
         #expect(store.`switch` == nil)
     }
+
+    @Test("Explicit SwiduxObservable conformances (inline and extension) compile and honor restoresOnUndo")
+    func explicitSwiduxObservableConformancesCompileAndRestore() {
+        let undo = UndoPlugin<ExplicitConformanceHostState, Int>(isUndoable: { _ in true })
+        let store = Store<ExplicitConformanceHostState, Int>(
+            initialState: ExplicitConformanceHostState(),
+            reducer: { state, delta in
+                state.inline.count += delta
+                if delta > 0 {
+                    state.optedOut.token = "updated-\(delta)"
+                }
+                return nil
+            },
+            undo: undo
+        )
+
+        store.send(2)
+        #expect(store.inline.count == 2)
+        #expect(store.optedOut.token == "updated-2")
+
+        store.undo()
+        #expect(store.inline.count == 0)
+        #expect(store.optedOut.token == "updated-2")
+    }
+
+    @Test("Backtick-escaped Self and self stored properties compile, project, and restore cleanly")
+    func backtickSelfStoredPropertyCompilesProjectsAndRestores() {
+        let undo = UndoPlugin<BacktickSelfPropertyState, Int>(isUndoable: { _ in true })
+        let store = Store<BacktickSelfPropertyState, Int>(
+            initialState: BacktickSelfPropertyState(),
+            reducer: { state, delta in
+                state.`Self` += delta
+                state.`self` += delta * 10
+                return nil
+            },
+            undo: undo
+        )
+
+        store.send(3)
+        #expect(store.`Self` == 3)
+        #expect(store.`self` == 30)
+
+        store.undo()
+        #expect(store.`Self` == 0)
+        #expect(store.`self` == 0)
+    }
 }
 
 @Swidux
@@ -996,4 +1042,31 @@ private nonisolated struct BacktickLeafCollisionState: Equatable, Sendable {
             && lhs.`switch` == rhs.`switch`
             && lhs._swiduxBacking0 == rhs._swiduxBacking0
     }
+}
+
+@Swidux
+private nonisolated struct InlineConformingState: SwiduxObservable, Equatable, Sendable {
+    var count: Int = 0
+}
+
+@Swidux
+private nonisolated struct ExtensionConformingOptOutState: Equatable, Sendable {
+    var token: String = "initial"
+}
+
+extension ExtensionConformingOptOutState: SwiduxObservable {
+    static var restoresOnUndo: Bool { false }
+}
+
+@Swidux
+private nonisolated struct ExplicitConformanceHostState: Equatable, Sendable {
+    @Slice var inline: InlineConformingState = .init()
+    @Slice var optedOut: ExtensionConformingOptOutState = .init()
+}
+
+@Swidux
+private nonisolated struct BacktickSelfPropertyState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var `Self`: Int = 0
+    var `self`: Int = 0
 }

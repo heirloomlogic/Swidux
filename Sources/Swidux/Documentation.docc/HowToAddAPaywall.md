@@ -23,8 +23,8 @@ Add the `SwiduxPaywall` product to your app target in `Package.swift`:
 .target(
     name: "MyApp",
     dependencies: [
-        "Swidux",
-        "SwiduxPaywall",
+        .product(name: "Swidux", package: "Swidux"),
+        .product(name: "SwiduxPaywall", package: "Swidux"),
     ]
 )
 ```
