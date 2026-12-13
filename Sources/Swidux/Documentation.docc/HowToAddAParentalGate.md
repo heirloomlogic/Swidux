@@ -163,20 +163,22 @@ struct CustomParentalGateSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            if let challenge = store.parentalGate.challenge {
+            if !store.parentalGate.isInCooldown, let challenge = store.parentalGate.challenge {
                 Text("What is \(challenge.prompt)?")
                     .font(.title)
+            }
 
+            if let until = store.parentalGate.cooldownUntil {
+                Text("Too many wrong answers. Try again in \(Text(until, style: .timer)).")
+                    .foregroundStyle(.secondary)
+            }
+
+            if store.parentalGate.challenge != nil {
                 TextField("Answer", text: $answer)
                     #if os(iOS)
                     .keyboardType(.numberPad)
                     #endif
                     .disabled(store.parentalGate.isInCooldown)
-
-                if let until = store.parentalGate.cooldownUntil {
-                    Text("Too many wrong answers. Try again in \(Text(until, style: .timer)).")
-                        .foregroundStyle(.secondary)
-                }
 
                 HStack {
                     Button("New question") {

@@ -671,6 +671,7 @@ struct KillswitchPluginTests {
     @Test("cancelling an in-flight bounded fetch unblocks promptly without waiting for fetchTimeout")
     func cancellationUnblocksBoundedFetchPromptly() async throws {
         let pending = PendingKillswitchFetch(honorsCancellation: false)
+        defer { pending.release() }
         let service = KillswitchService(
             fetch: { try await pending.fetch() },
             loadCached: { nil },
@@ -687,13 +688,12 @@ struct KillswitchPluginTests {
         let task = Task {
             try await effect { _ in }
         }
-        var iterator = pending.started.makeAsyncIterator()
-        _ = await iterator.next()
+        defer { task.cancel() }
+        try await pending.waitUntilStarted()
 
         task.cancel()
         _ = await task.result
         #expect(clock.now - started < .seconds(5))
-        pending.release()
     }
     @Test("with Observation and store-wired killswitchBlocker modifier compiles")
     func storeWiredBlockerModifier() {
@@ -833,6 +833,7 @@ struct KillswitchPluginTests {
 
         // Zero fetchTimeout still honors cancellation after fetch() returns unblocked.
         let gate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { gate.release() }
         let cancelledService = KillswitchService(
             fetch: { try await gate.fetch() },
             loadCached: { nil },
@@ -846,7 +847,8 @@ struct KillswitchPluginTests {
             cancelPlugin.reduce(state: &cancelState, action: .killswitch(.forceFetch))
         )
         let fetchTask = Task { try await collectActions(from: cancelEffect) }
-        for await _ in gate.started { break }
+        defer { fetchTask.cancel() }
+        try await gate.waitUntilStarted()
         fetchTask.cancel()
         gate.release()
         let cancelledActions = try await fetchTask.value
@@ -1290,6 +1292,8 @@ struct KillswitchPluginTests {
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.
+private struct KillswitchTestTimeoutError: Error {}
+
 private final class PendingKillswitchFetch: Sendable {
     private struct State {
         var continuation: CheckedContinuation<KillswitchConfig, any Error>?
@@ -1334,5 +1338,23 @@ private final class PendingKillswitchFetch: Sendable {
             return state.continuation
         }
         continuation?.resume(returning: config)
+    }
+
+    func waitUntilStarted(timeout: Duration = .seconds(5)) async throws {
+        let stream = self.started
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                guard await iterator.next() != nil else {
+                    throw KillswitchTestTimeoutError()
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw KillswitchTestTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
     }
 }

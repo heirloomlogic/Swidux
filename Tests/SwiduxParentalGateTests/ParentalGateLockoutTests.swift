@@ -278,11 +278,14 @@ extension ParentalGatePluginTests {
         // The limit's effect sleeps out the cooldown; the write comes first.
         let limit = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         let running = Task { try await limit { _ in } }
+        defer { running.cancel() }
         for _ in 0..<400
         where ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
+        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil != nil)
         running.cancel()
+        _ = await running.result
 
         // Swiping the app away used to hand back a fresh set of guesses.
         var relaunched = TestState(
@@ -291,12 +294,16 @@ extension ParentalGatePluginTests {
         #expect(relaunched.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
         let fresh = makePlugin(
             attemptLimit: 2,
+            passPolicy: .perSession,
             now: { fixedNow },
             uptime: { fixedUptime },
             keyValueStore: kv
         )
         _ = fresh.reduce(state: &relaunched, action: .parental(.request(reason: "purchase")))
-        _ = fresh.reduce(state: &relaunched, action: .parental(.submitAnswer(5)))
+        let submitEffect = fresh.reduce(state: &relaunched, action: .parental(.submitAnswer(5)))
+        #expect(submitEffect == nil)
+        #expect(relaunched.parental.pendingReason == "purchase")
+        #expect(relaunched.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
         #expect(relaunched.parental.passedReasons.isEmpty)
     }
 
@@ -337,14 +344,16 @@ extension ParentalGatePluginTests {
     @Test("moving the clock forward does not skip the cooldown")
     func clockForwardDoesNotSkipCooldown() {
         let clock = MovableClock(Date(timeIntervalSince1970: 1_000_000))
-        let plugin = makePlugin(attemptLimit: 1, now: { clock.now })
+        let plugin = makePlugin(attemptLimit: 1, passPolicy: .perSession, now: { clock.now })
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .parental(.request(reason: "purchase")))
         _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(99)))
 
         clock.move(by: 3_600)
-        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(5)))
+        let submitEffect = plugin.reduce(state: &state, action: .parental(.submitAnswer(5)))
 
+        #expect(submitEffect == nil)
+        #expect(state.parental.pendingReason == "purchase")
         #expect(state.parental.passedReasons.isEmpty)
         #expect(state.parental.cooldownUntil != nil)
     }

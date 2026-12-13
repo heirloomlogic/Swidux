@@ -116,7 +116,7 @@ struct StoreKitPaywallServiceTests {
         #expect(first.isGateSatisfied == true)
 
         // Advance past the 14-day trial window and release the expiry timer.
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
         clock.withLock { $0 = start.addingTimeInterval(14 * 86_400 + 1) }
         await gate.release()
 
@@ -989,7 +989,7 @@ struct StoreKitPaywallServiceTests {
         )
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
         // Wait briefly so the slow stream registration evaluation is suspended;
         // meanwhile simulate an immediate purchase / restore completion.
         await backend.setEntitlements([
@@ -1037,7 +1037,7 @@ struct StoreKitPaywallServiceTests {
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
         _ = await iterator.next()
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
         #expect(sleepStarts.withLock { $0 } == 1)
 
         // Calling customerInfo() while the deadline is unchanged should not
@@ -1182,7 +1182,11 @@ struct StoreKitPaywallServiceTests {
         )
 
         let staleTask = Task { try await service.customerInfo() }
-        await gate.waitUntilSleeping()
+        defer {
+            staleTask.cancel()
+            Task { await gate.release() }
+        }
+        try await gate.waitUntilSleeping()
 
         await backend.setEntitlements([
             StoreKitTransactionRecord(
@@ -1528,6 +1532,10 @@ struct StoreKitPaywallServiceTests {
         )
         let receivedSnapshots = Mutex<[EntitlementSnapshot]>([])
         let (firstSignal, firstSignalCont) = AsyncStream<Void>.makeStream()
+        defer {
+            firstSignalCont.finish()
+            Task { await gate.release() }
+        }
         let streamTask = Task {
             for await snapshot in gatedService.customerInfoStream() {
                 let count = receivedSnapshots.withLock { list -> Int in
@@ -1539,7 +1547,8 @@ struct StoreKitPaywallServiceTests {
                 }
             }
         }
-        await gate.waitUntilSleeping()
+        defer { streamTask.cancel() }
+        try await gate.waitUntilSleeping()
 
         let tx = StoreKitTransactionRecord(id: 99, productID: "com.example.life", purchaseDate: Date())
         await gatedBackend.setEntitlements([tx])
@@ -1547,10 +1556,10 @@ struct StoreKitPaywallServiceTests {
         #expect(restored.hasPermanentLicense == true)
 
         await gate.release()
-        var firstSigIter = firstSignal.makeAsyncIterator()
-        _ = await firstSigIter.next()
+        try await awaitSignal(firstSignal)
         try? await Task.sleep(for: .milliseconds(30))
         streamTask.cancel()
+        await streamTask.value
         firstSignalCont.finish()
 
         let snapshots = receivedSnapshots.withLock { $0 }
@@ -1588,7 +1597,11 @@ struct StoreKitPaywallServiceTests {
         )
 
         let purchaseTask = Task { try await service.purchase("com.example.life") }
-        await gate.waitUntilSleeping()
+        defer {
+            purchaseTask.cancel()
+            Task { await gate.release() }
+        }
+        try await gate.waitUntilSleeping()
 
         // Concurrent read completes while purchase evaluation is suspended and
         // while `backend.currentEntitlements()` still returns `[]`.
@@ -1667,6 +1680,7 @@ struct StoreKitPaywallServiceTests {
                 received.withLock { $0.append(snapshot) }
             }
         }
+        defer { streamTask.cancel() }
         try await waitForCondition { await storeKit.activeContinuationCount > 0 }
         #expect(await backend.gracePeriodCheckCount > 0)
         await Task.yield()
@@ -1744,7 +1758,9 @@ struct StoreKitPaywallServiceTests {
                 postResetReceived.withLock { $0.append(snapshot) }
             }
         }
+        defer { postResetTask.cancel() }
         try await waitForCondition { await resetService.activeContinuationCount > 0 }
+        await Task.yield()
         postResetTask.cancel()
         await postResetTask.value
         #expect(postResetReceived.withLock { $0 }.isEmpty)
@@ -1792,12 +1808,20 @@ struct StoreKitPaywallServiceTests {
 
         // G1 (`purchase`) enters `evaluateSnapshot` next and pauses at `purchaseGate`.
         let purchaseTask = Task { try await service.purchase("com.example.life") }
-        await purchaseGate.waitUntilSleeping()
+        defer {
+            purchaseTask.cancel()
+            Task { await purchaseGate.release() }
+        }
+        try await purchaseGate.waitUntilSleeping()
 
         // G2 (`customerInfo`) enters `evaluateSnapshot` after G1 (`G2 > G1`) and pauses at
         // `readGate` while `backend.currentEntitlements()` will still return `[]`.
         let readTask = Task { try await service.customerInfo() }
-        await readGate.waitUntilSleeping()
+        defer {
+            readTask.cancel()
+            Task { await readGate.release() }
+        }
+        try await readGate.waitUntilSleeping()
 
         // Let G1 complete and exit `completePurchase` BEFORE G2 resumes from `currentEntitlements()`.
         await purchaseGate.release()
@@ -1932,7 +1956,7 @@ struct StoreKitPaywallServiceTests {
         var iterator = service.customerInfoStream().makeAsyncIterator()
         let first = try #require(await iterator.next())
         #expect(first.trial.isActive == true)
-        await gate1.waitUntilSleeping()
+        try await gate1.waitUntilSleeping()
 
         // Reset and begin a later trial deadline so task 2 supersedes task 1.
         service.clearCache()
@@ -1942,7 +1966,7 @@ struct StoreKitPaywallServiceTests {
         _ = try await service.customerInfo()
         let secondActive = try #require(await iterator.next())
         #expect(secondActive.trial.isActive == true)
-        await gate2.waitUntilSleeping()
+        try await gate2.waitUntilSleeping()
         #expect(sleepCount.withLock { $0 } == 2)
 
         // Superseded expiry callbacks with a stale taskID must neither clear the live
@@ -2088,8 +2112,15 @@ struct StoreKitPaywallServiceTests {
         var iterator = concurrentService.customerInfoStream().makeAsyncIterator()
         _ = try #require(await iterator.next())
         let purchaseTask = Task { try await concurrentService.purchase("com.example.life") }
-        await finishGate.waitUntilSleeping()
         let updateFinished = SleepGate()
+        defer {
+            purchaseTask.cancel()
+            Task {
+                await finishGate.release()
+                await updateFinished.release()
+            }
+        }
+        try await finishGate.waitUntilSleeping()
         await concurrentRevokeBackend.emitTransactionUpdate(
             StoreKitTransactionRecord(
                 id: 905,
@@ -2102,7 +2133,7 @@ struct StoreKitPaywallServiceTests {
             )
         )
         // Wait deterministically for handleTransactionUpdate to record invalidation & finish tx.
-        try await updateFinished.wait()
+        try await updateFinished.wait(timeout: .seconds(5))
         await finishGate.release()
         let result = try await purchaseTask.value
         guard case .purchased(let snapshot) = result else {
@@ -2154,12 +2185,17 @@ struct StoreKitPaywallServiceTests {
         )
 
         let taskA = Task { try await service.customerInfo() }
-        await appTxGate.waitUntilSleeping()
+        defer {
+            taskA.cancel()
+            Task { await appTxGate.release() }
+        }
+        try await appTxGate.waitUntilSleeping()
 
         // Account A signs out and Account B updates the receipt.
         receiptBox.withLock { $0 = accountBReceipt }
         _ = service.clearCache()
         let taskB = Task { try await service.customerInfo() }
+        defer { taskB.cancel() }
         // Let taskA finish first so it attempts to write Account A's receipt into cachedAppTransaction.
         await appTxGate.release()
         _ = try await taskA.value
@@ -2208,7 +2244,11 @@ struct StoreKitPaywallServiceTests {
         )
 
         let infoTask = Task { try await service.customerInfo() }
-        await entitlementsGate.waitUntilSleeping()
+        defer {
+            infoTask.cancel()
+            Task { await entitlementsGate.release() }
+        }
+        try await entitlementsGate.waitUntilSleeping()
         await backend.setAppTransaction(accountBReceipt)
         _ = service.clearCache()
         await entitlementsGate.release()
@@ -2245,7 +2285,7 @@ struct StoreKitPaywallServiceTests {
         )
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
-        await graceGate.waitUntilSleeping()
+        try await graceGate.waitUntilSleeping()
 
         // Switch to a grandfathered Account B and clear cache before Account A's offline failure returns.
         await backend.setAppTransaction(
@@ -2390,7 +2430,11 @@ struct StoreKitPaywallServiceTests {
         )
 
         let task = Task { try await service.customerInfo() }
-        await fetchGate.waitUntilSleeping()
+        defer {
+            task.cancel()
+            Task { await fetchGate.release() }
+        }
+        try await fetchGate.waitUntilSleeping()
         // Advance clock past expiredSub's expiration while backend.currentEntitlements() awaits;
         // postFetchTime sees the advanced clock and expires the stale subscription immediately.
         clock.withLock { $0 = baseTime.addingTimeInterval(5) }
@@ -2424,7 +2468,11 @@ struct StoreKitPaywallServiceTests {
             now: { clock2.withLock { $0 } }
         )
         let readTask = Task { try await service2.customerInfo() }
-        await gate2.waitUntilSleeping()
+        defer {
+            readTask.cancel()
+            Task { await gate2.release() }
+        }
+        try await gate2.waitUntilSleeping()
 
         clock2.withLock { $0 = baseTime.addingTimeInterval(120) }
         await backend2.setNextPurchaseOutcome(
@@ -2519,7 +2567,11 @@ struct StoreKitPaywallServiceTests {
         )
 
         let purchaseTask = Task { try await service.purchase("com.example.monthly") }
-        await purchaseGate.waitUntilSleeping()
+        defer {
+            purchaseTask.cancel()
+            Task { await purchaseGate.release() }
+        }
+        try await purchaseGate.waitUntilSleeping()
 
         // Concurrent restorePurchases evicts pre-sync in-flight purchases and commits a newer free generation.
         let concurrent = try await service.restorePurchases()
@@ -2692,7 +2744,11 @@ struct StoreKitPaywallServiceTests {
             now: { now }
         )
         let purchaseTask = Task { try await retryService.purchase("com.example.life") }
-        await evalGate.waitUntilSleeping()
+        defer {
+            purchaseTask.cancel()
+            Task { await evalGate.release() }
+        }
+        try await evalGate.waitUntilSleeping()
         // New account already owns lifetime after clearCache.
         await retryBackend.setEntitlements([
             StoreKitTransactionRecord(id: 402, productID: "com.example.life", purchaseDate: now)
@@ -2758,7 +2814,7 @@ struct StoreKitPaywallServiceTests {
         )
         var iter1 = service1.customerInfoStream().makeAsyncIterator()
         _ = try #require(await iter1.next())
-        await gate1.waitUntilSleeping()
+        try await gate1.waitUntilSleeping()
 
         // Roll wall clock backward > 60s.
         clock1.withLock { $0 = start.addingTimeInterval(-3_600) }
@@ -2803,13 +2859,13 @@ struct StoreKitPaywallServiceTests {
         var iter2 = service2.customerInfoStream().makeAsyncIterator()
         let active2 = try #require(await iter2.next())
         #expect(active2.trial.isActive == true)
-        await initialSleepGate.waitUntilSleeping()
+        try await initialSleepGate.waitUntilSleeping()
 
         // Move past expiry with expired sub triggering transient offline grace error first.
         clock2.withLock { $0 = subExpiry.addingTimeInterval(1) }
         await retryBackend.setGracePeriodError(URLError(.notConnectedToInternet))
         await initialSleepGate.release()
-        await retrySleepGate.waitUntilSleeping()
+        try await retrySleepGate.waitUntilSleeping()
 
         #expect(sleepRecorder.withLock { $0.count } == 2)
         #expect(sleepRecorder.withLock { $0[1] } == .seconds(5))
@@ -2854,12 +2910,12 @@ struct StoreKitPaywallServiceTests {
         var iter = service.customerInfoStream().makeAsyncIterator()
         let initial = try #require(await iter.next())
         #expect(initial.trial.isActive == true)
-        await chunk1Gate.waitUntilSleeping()
+        try await chunk1Gate.waitUntilSleeping()
 
         // Advance forward to Day 3 before the 24h chunk wakes up, then sleep again.
         clock.withLock { $0 = start.addingTimeInterval(3 * 86_400) }
         await chunk1Gate.release()
-        await chunk2Gate.waitUntilSleeping()
+        try await chunk2Gate.waitUntilSleeping()
 
         // Roll backward to Day 1 (still after startedAt) while chunk 2 sleeps.
         clock.withLock { $0 = start.addingTimeInterval(86_400) }
@@ -2906,7 +2962,7 @@ struct StoreKitPaywallServiceTests {
         var iter = service.customerInfoStream().makeAsyncIterator()
         let initial = try #require(await iter.next())
         #expect(initial.trial.isActive == true)
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
 
         // After 3600s real monotonic time, rewind wall clock 59m back to start + 23h + 60s.
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
@@ -2968,13 +3024,13 @@ struct StoreKitPaywallServiceTests {
 
         var iter = service.customerInfoStream().makeAsyncIterator()
         _ = try #require(await iter.next())
-        await chunk1Gate.waitUntilSleeping()
+        try await chunk1Gate.waitUntilSleeping()
 
         // Wake after advancing to Day 3; chunk 2 wakeup records Day 3 to persistent storage.
         let day3 = start.addingTimeInterval(3 * 86_400)
         clock.withLock { $0 = day3 }
         await chunk1Gate.release()
-        await chunk2Gate.waitUntilSleeping()
+        try await chunk2Gate.waitUntilSleeping()
         #expect(kvStore.value(.storeKitTrialLastSeenDate) == day3)
 
         // Roll back to Day 1, release chunk 2, then test clearCache() and relaunch at Day 1.
@@ -3076,7 +3132,7 @@ struct StoreKitPaywallServiceTests {
         )
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
 
         // While register() is stalled on failing billing-grace check, lifetime entitlement commits.
         await backend.setEntitlements([
@@ -3119,7 +3175,7 @@ struct StoreKitPaywallServiceTests {
 
         var iter = service.customerInfoStream().makeAsyncIterator()
         _ = try #require(await iter.next())
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
 
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
         clock.withLock { $0 = start.addingTimeInterval(-3_600) }
@@ -3185,7 +3241,7 @@ struct StoreKitPaywallServiceTests {
         )
         var iter2 = service2.customerInfoStream().makeAsyncIterator()
         _ = try #require(await iter2.next())
-        await gate2.waitUntilSleeping()
+        try await gate2.waitUntilSleeping()
 
         // Make evaluateSnapshot throw during refreshAfterTrialExpiry while advancing monotonic 3600s and rewinding clock.
         await backend2.setGracePeriodError(URLError(.notConnectedToInternet))
@@ -3223,7 +3279,7 @@ struct StoreKitPaywallServiceTests {
         var iter = service.customerInfoStream().makeAsyncIterator()
         let initial = try #require(await iter.next())
         #expect(initial.trial == .active(startedAt: start, expiresAt: expiresAt))
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
 
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(50)) }
         clock.withLock { $0 = expiresAt.addingTimeInterval(-50) }
@@ -3341,6 +3397,10 @@ struct StoreKitPaywallServiceTests {
         do {
             let finishEntered = AsyncStream<Void>.makeStream()
             let finishGate = SleepGate()
+            defer {
+                finishEntered.continuation.finish()
+                Task { await finishGate.release() }
+            }
             let backend = FakeStoreKitBackend(products: [product])
             let tx = StoreKitTransactionRecord(
                 id: 901,
@@ -3360,7 +3420,8 @@ struct StoreKitPaywallServiceTests {
             )
 
             let task = Task { try await service.purchase("com.example.life") }
-            for await _ in finishEntered.stream { break }
+            defer { task.cancel() }
+            try await awaitSignal(finishEntered.stream)
             service.clearCache()
             await finishGate.release()
 
@@ -3379,6 +3440,11 @@ struct StoreKitPaywallServiceTests {
             let finishGate = SleepGate()
             let armedRevocationEval = Mutex(false)
             let revocationSeen = AsyncStream<Void>.makeStream()
+            defer {
+                finishEntered.continuation.finish()
+                revocationSeen.continuation.finish()
+                Task { await finishGate.release() }
+            }
             let backend = FakeStoreKitBackend(
                 products: [product],
                 onCurrentEntitlements: {
@@ -3408,7 +3474,8 @@ struct StoreKitPaywallServiceTests {
             await backend.setNextPurchaseOutcome(.success(tx))
 
             let task = Task { try await service.purchase("com.example.life") }
-            for await _ in finishEntered.stream { break }
+            defer { task.cancel() }
+            try await awaitSignal(finishEntered.stream)
             armedRevocationEval.withLock { $0 = true }
             await backend.emitTransactionUpdate(
                 StoreKitTransactionRecord(
@@ -3419,7 +3486,7 @@ struct StoreKitPaywallServiceTests {
                     revocationDate: now.addingTimeInterval(1)
                 )
             )
-            for await _ in revocationSeen.stream { break }
+            try await awaitSignal(revocationSeen.stream)
             armedRevocationEval.withLock { $0 = false }
             service.clearCache()
             await finishGate.release()
@@ -3437,6 +3504,10 @@ struct StoreKitPaywallServiceTests {
         do {
             let purchaseEntered = AsyncStream<Void>.makeStream()
             let purchaseGate = SleepGate()
+            defer {
+                purchaseEntered.continuation.finish()
+                Task { await purchaseGate.release() }
+            }
             let backend = FakeStoreKitBackend(
                 products: [product],
                 onPurchase: {
@@ -3458,7 +3529,8 @@ struct StoreKitPaywallServiceTests {
             )
 
             let task = Task { try await service.purchase("com.example.life") }
-            for await _ in purchaseEntered.stream { break }
+            defer { task.cancel() }
+            try await awaitSignal(purchaseEntered.stream)
             service.clearCache()
             await purchaseGate.release()
 
@@ -3504,7 +3576,7 @@ struct StoreKitPaywallServiceTests {
         clock.withLock { $0 = expiresAt.addingTimeInterval(-60) }
         var iter = service.customerInfoStream().makeAsyncIterator()
         _ = try #require(await iter.next())
-        await gate.waitUntilSleeping()
+        try await gate.waitUntilSleeping()
         #expect(sleepDurations.withLock { $0 } == [.seconds(10)])
 
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(10)) }
@@ -3522,6 +3594,14 @@ struct StoreKitPaywallServiceTests {
         do {
             let appTxEntered = AsyncStream<Void>.makeStream()
             let appTxGate = SleepGate()
+            let revokeFinished = SleepGate()
+            defer {
+                appTxEntered.continuation.finish()
+                Task {
+                    await appTxGate.release()
+                    await revokeFinished.release()
+                }
+            }
             let pauseOnAppTx = Mutex(false)
             let product = StoreKitProductMetadata(
                 id: "com.example.monthly",
@@ -3572,9 +3652,9 @@ struct StoreKitPaywallServiceTests {
             pauseOnAppTx.withLock { $0 = true }
 
             let purchaseTask = Task { try await service.purchase("com.example.monthly") }
-            for await _ in appTxEntered.stream { break }
+            defer { purchaseTask.cancel() }
+            try await awaitSignal(appTxEntered.stream)
 
-            let revokeFinished = SleepGate()
             await backend.emitTransactionUpdate(
                 StoreKitTransactionRecord(
                     id: 801,
@@ -3588,7 +3668,7 @@ struct StoreKitPaywallServiceTests {
                     }
                 )
             )
-            try await revokeFinished.wait()
+            try await revokeFinished.wait(timeout: .seconds(5))
             let latestAfterRevoke = try await service.customerInfo()
             #expect(latestAfterRevoke.isPro == false)
 
@@ -3605,6 +3685,16 @@ struct StoreKitPaywallServiceTests {
         do {
             let appTxEntered = AsyncStream<Void>.makeStream()
             let appTxGate = SleepGate()
+            let finishEntered = AsyncStream<Void>.makeStream()
+            let revokeFinishGate = SleepGate()
+            defer {
+                appTxEntered.continuation.finish()
+                finishEntered.continuation.finish()
+                Task {
+                    await appTxGate.release()
+                    await revokeFinishGate.release()
+                }
+            }
             let pauseNextAppTx = Mutex(false)
             let subTx = StoreKitTransactionRecord(
                 id: 811,
@@ -3646,10 +3736,9 @@ struct StoreKitPaywallServiceTests {
 
             pauseNextAppTx.withLock { $0 = true }
             let infoTask = Task { try await service.customerInfo() }
-            for await _ in appTxEntered.stream { break }
+            defer { infoTask.cancel() }
+            try await awaitSignal(appTxEntered.stream)
 
-            let finishEntered = AsyncStream<Void>.makeStream()
-            let revokeFinishGate = SleepGate()
             await backend.emitTransactionUpdate(
                 StoreKitTransactionRecord(
                     id: 811,
@@ -3664,7 +3753,7 @@ struct StoreKitPaywallServiceTests {
                     }
                 )
             )
-            for await _ in finishEntered.stream { break }
+            try await awaitSignal(finishEntered.stream)
 
             await appTxGate.release()
             let snapshot = try await infoTask.value
@@ -3726,6 +3815,16 @@ struct StoreKitPaywallServiceTests {
         do {
             let evalEntered = AsyncStream<Void>.makeStream()
             let evalGate = SleepGate()
+            let finishStarted = AsyncStream<Void>.makeStream()
+            let revokeFinishGate = SleepGate()
+            defer {
+                evalEntered.continuation.finish()
+                finishStarted.continuation.finish()
+                Task {
+                    await evalGate.release()
+                    await revokeFinishGate.release()
+                }
+            }
             let pauseNextEval = Mutex(false)
             let tx = StoreKitTransactionRecord(
                 id: 831,
@@ -3757,10 +3856,9 @@ struct StoreKitPaywallServiceTests {
 
             pauseNextEval.withLock { $0 = true }
             let readTask = Task { try await service.customerInfo() }
-            for await _ in evalEntered.stream { break }
+            defer { readTask.cancel() }
+            try await awaitSignal(evalEntered.stream)
 
-            let finishStarted = AsyncStream<Void>.makeStream()
-            let revokeFinishGate = SleepGate()
             await backend.emitTransactionUpdate(
                 StoreKitTransactionRecord(
                     id: 831,
@@ -3774,7 +3872,7 @@ struct StoreKitPaywallServiceTests {
                     }
                 )
             )
-            for await _ in finishStarted.stream { break }
+            try await awaitSignal(finishStarted.stream)
 
             await evalGate.release()
             let readSnapshot = try await readTask.value
@@ -3809,6 +3907,10 @@ struct StoreKitPaywallServiceTests {
         // 1. Mid-finish() clearCache() while currentEntitlements() still returns stale pre-revocation tx.
         let finishEntered = AsyncStream<Void>.makeStream()
         let revokeFinishGate = SleepGate()
+        defer {
+            finishEntered.continuation.finish()
+            Task { await revokeFinishGate.release() }
+        }
         await backend.emitTransactionUpdate(
             StoreKitTransactionRecord(
                 id: 841,
@@ -3822,7 +3924,7 @@ struct StoreKitPaywallServiceTests {
                 }
             )
         )
-        for await _ in finishEntered.stream { break }
+        try await awaitSignal(finishEntered.stream)
         service.clearCache()
         await revokeFinishGate.release()
 
@@ -4016,34 +4118,86 @@ private func waitForCondition(
     }
 }
 
+private func awaitSignal(
+    _ stream: AsyncStream<Void>,
+    timeout: Duration = .seconds(5)
+) async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            guard await iterator.next() != nil else {
+                throw TimeoutError()
+            }
+        }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw TimeoutError()
+        }
+        defer { group.cancelAll() }
+        _ = try await group.next()
+    }
+}
+
 private actor SleepGate {
     private var sleeper: CheckedContinuation<Void, any Error>?
-    private var waiter: CheckedContinuation<Void, Never>?
+    private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var released = false
 
     func wait() async throws {
         if released { return }
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if released || Task.isCancelled {
-                    continuation.resume(
-                        with: Task.isCancelled ? .failure(CancellationError()) : .success(())
-                    )
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if released {
+                    continuation.resume()
                     return
                 }
                 sleeper = continuation
-                waiter?.resume()
-                waiter = nil
+                for waiter in waiters.values {
+                    waiter.resume()
+                }
+                waiters.removeAll()
             }
         } onCancel: {
             Task { await self.cancelSleeper() }
         }
     }
 
-    func waitUntilSleeping() async {
-        guard sleeper == nil, !released else { return }
-        await withCheckedContinuation { continuation in
-            waiter = continuation
+    func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
+        if sleeper != nil || released { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await self.waitForSleeper(id: waiterID)
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw TimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func waitForSleeper(id waiterID: UUID) async throws {
+        if sleeper != nil || released { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if sleeper != nil || released {
+                    continuation.resume()
+                    return
+                }
+                waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
         }
     }
 
@@ -4065,13 +4219,19 @@ private actor SleepGate {
         released = true
         sleeper?.resume()
         sleeper = nil
-        waiter?.resume()
-        waiter = nil
+        for waiter in waiters.values {
+            waiter.resume()
+        }
+        waiters.removeAll()
     }
 
     private func cancelSleeper() {
         sleeper?.resume(throwing: CancellationError())
         sleeper = nil
+    }
+
+    private func cancelWaiter(id waiterID: UUID) {
+        waiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 }
 

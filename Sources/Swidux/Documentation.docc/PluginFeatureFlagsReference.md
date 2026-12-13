@@ -156,11 +156,17 @@ A/B testing is only analytically valid if you know which users actually saw each
 store.send(.featureFlags(.recordExposure(of: .checkoutLayout)))
 ```
 
-Or via the SwiftUI sugar:
+Or via the SwiftUI sugar — attach `.recordsExposure` outside any arm branch so every cohort arm is recorded equally:
 
 ```swift
-WizardView()
-    .recordsExposure(of: .checkoutLayout, store: store, state: \.featureFlags, action: AppAction.featureFlags)
+Group {
+    if store.featureFlags.variant(of: .checkoutLayout) == .wizard {
+        WizardView()
+    } else {
+        ClassicCheckoutView()
+    }
+}
+.recordsExposure(of: .checkoutLayout, store: store, state: \.featureFlags, action: AppAction.featureFlags)
 ```
 
 Passing `state: \.featureFlags` uses Swidux's typed observer key path with zero `Mirror` reflection. Note also that `FlagExposure` conforms to `CustomStringConvertible` and redacts `bucketingID` from logs and `String(describing:)` output.

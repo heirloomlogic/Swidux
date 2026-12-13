@@ -1943,6 +1943,262 @@ final class UnsupportedShapeTests: XCTestCase {
             macros: swidux
         )
     }
+
+    func testFileScopeExternalPathWithPrivateNestedTypeNoFalsePositive() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct Target: Equatable, Sendable {
+                private enum State: Equatable, Sendable {
+                    case idle
+                }
+                var sibling: FeatureA.Target.State = .init()
+            }
+            """,
+            expandedSource: """
+                struct Target: Equatable, Sendable {
+                    private enum State: Equatable, Sendable {
+                        case idle
+                    }
+                    var sibling: FeatureA.Target.State = .init()
+                }
+
+                @Observable
+                @MainActor
+                final class TargetObserver: Sendable {
+                    fileprivate(set) var sibling: FeatureA.Target.State
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> FeatureA.Target.State) {
+                        self.sibling = _swiduxValue0()
+                    }
+                }
+
+                extension Target: SwiduxObservable {
+                    typealias Observer = TargetObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> TargetObserver {
+                        TargetObserver(
+                            state.sibling
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: TargetObserver) {
+                        observer.sibling = snapshot.sibling
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.sibling = _SwiduxRestore.restored(current.sibling, from: snapshot.sibling)
+                    }
+                }
+                """,
+            macros: swidux
+        )
+    }
+
+    func testNestedProtocolIsAutoQualifiedAndPrivateProtocolDiagnosed() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct ProtocolOwner: Sendable {
+                protocol Tag: Sendable {}
+                var tag: (any Tag)? = nil
+            }
+            """,
+            expandedSource: """
+                struct ProtocolOwner: Sendable {
+                    protocol Tag: Sendable {}
+                    var tag: (any Tag)? = nil
+                }
+
+                @Observable
+                @MainActor
+                final class ProtocolOwnerObserver: Sendable {
+                    fileprivate(set) var tag: (any ProtocolOwner.Tag)?
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> (any ProtocolOwner.Tag)?) {
+                        self.tag = _swiduxValue0()
+                    }
+                }
+
+                extension ProtocolOwner: SwiduxObservable {
+                    typealias Observer = ProtocolOwnerObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> ProtocolOwnerObserver {
+                        ProtocolOwnerObserver(
+                            state.tag
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: ProtocolOwnerObserver) {
+                        observer.tag = snapshot.tag
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.tag = _SwiduxRestore.restored(current.tag, from: snapshot.tag)
+                    }
+                }
+                """,
+            macros: swidux
+        )
+
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct PrivateProtocolOwner: Sendable {
+                private protocol SecretTag: Sendable {}
+                var tag: (any SecretTag)? = nil
+            }
+            """,
+            expandedSource: """
+                struct PrivateProtocolOwner: Sendable {
+                    private protocol SecretTag: Sendable {}
+                    var tag: (any SecretTag)? = nil
+                }
+
+                @Observable
+                @MainActor
+                final class PrivateProtocolOwnerObserver: Sendable {
+                    fileprivate(set) var tag: (any PrivateProtocolOwner.SecretTag)?
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> (any PrivateProtocolOwner.SecretTag)?) {
+                        self.tag = _swiduxValue0()
+                    }
+                }
+
+                extension PrivateProtocolOwner: SwiduxObservable {
+                    typealias Observer = PrivateProtocolOwnerObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> PrivateProtocolOwnerObserver {
+                        PrivateProtocolOwnerObserver(
+                            state.tag
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: PrivateProtocolOwnerObserver) {
+                        observer.tag = snapshot.tag
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.tag = _SwiduxRestore.restored(current.tag, from: snapshot.tag)
+                    }
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message:
+                        "Nested type 'SecretTag' is private and inaccessible from the generated 'PrivateProtocolOwnerObserver' peer in the same file; widen 'SecretTag' to fileprivate or internal",
+                    line: 4,
+                    column: 19
+                )
+            ],
+            macros: swidux
+        )
+    }
+
+    func testBacktickedLeafCoexistsWithUnderscoreSibling() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct BacktickSiblingState: Equatable, Sendable {
+                var `default`: Int = 0
+                var _default: Int = 1
+            }
+            """,
+            expandedSource: """
+                struct BacktickSiblingState: Equatable, Sendable {
+                    var `default`: Int = 0
+                    var _default: Int = 1
+                }
+
+                @Observable
+                @MainActor
+                final class BacktickSiblingStateObserver: Sendable {
+                    @ObservationIgnored
+                    private var _swiduxBacking0: Int
+
+                    fileprivate(set) var `default`: Int {
+                        get {
+                            access(keyPath: \\.`default`)
+                            return _swiduxBacking0
+                        }
+                        set {
+                            guard _SwiduxRestore.shouldNotifyObservers(_swiduxBacking0, newValue) else {
+                                _swiduxBacking0 = newValue
+                                return
+                            }
+                            withMutation(keyPath: \\.`default`) {
+                                _swiduxBacking0 = newValue
+                            }
+                        }
+                    }
+                    fileprivate(set) var _default: Int
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: @autoclosure () -> Int) {
+                        self._swiduxBacking0 = _swiduxValue0()
+                        self._default = _swiduxValue1()
+                    }
+                }
+
+                extension BacktickSiblingState: SwiduxObservable {
+                    typealias Observer = BacktickSiblingStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> BacktickSiblingStateObserver {
+                        BacktickSiblingStateObserver(
+                            state.`default`,
+                            state._default
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: BacktickSiblingStateObserver) {
+                        observer.`default` = snapshot.`default`
+                        observer._default = snapshot._default
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.`default` = _SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
+                        self._default = _SwiduxRestore.restored(current._default, from: snapshot._default)
+                    }
+                }
+                """,
+            macros: swidux
+        )
+    }
 }
 
 /// The diagnostic texts, spelled once so each test reads as its shape.

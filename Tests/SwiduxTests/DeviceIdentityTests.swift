@@ -168,13 +168,20 @@ struct DeviceIdentityTests {
             defaultsB.removePersistentDomain(forName: suiteB)
         }
 
-        let kvA = UserDefaultsKeyValueStore(suite: defaultsA)
+        let kvA1 = UserDefaultsKeyValueStore(suite: defaultsA)
+        let kvA2 = UserDefaultsKeyValueStore(suite: defaultsA)
         let kvB = UserDefaultsKeyValueStore(suite: defaultsB)
 
-        let idA = kvA.deviceIdentity()
+        let cachedA1 = DeviceIdentitySessionCache.identity(for: kvA1, key: .deviceID)
+        let cachedA2 = DeviceIdentitySessionCache.identity(for: kvA2, key: .deviceID)
+        let cachedB = DeviceIdentitySessionCache.identity(for: kvB, key: .deviceID)
+        #expect(cachedA1 == cachedA2)
+        #expect(cachedA1 != cachedB)
+
+        let idA = kvA1.deviceIdentity()
         let idB = kvB.deviceIdentity()
         #expect(idA != idB)
-        #expect(kvA.deviceIdentity() == idA)
+        #expect(kvA1.deviceIdentity() == idA)
         #expect(kvB.deviceIdentity() == idB)
     }
 

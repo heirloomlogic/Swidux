@@ -539,10 +539,12 @@ struct ResilientPaywallServiceTests {
         let store = InMemoryKeyValueStore()
         store.setValue(CachedEntitlement(isPro: false, hasPermanentLicense: false), for: .lastKnownEntitlement)
         let base = CancellingRestoreService()
+        defer { Task { await base.releaseAll() } }
         let service = ResilientPaywallService(base: base, store: store)
 
         let task = Task { try await service.restorePurchases() }
-        await base.waitForRestore()
+        defer { task.cancel() }
+        try await base.waitForRestore()
         task.cancel()
         await base.finishRestore(snapshot: EntitlementSnapshot(isPro: true))
 
@@ -819,29 +821,86 @@ struct ResilientPaywallServiceTests {
 
     @Test("customerInfo superseded during retry backoff throws EntitlementReadError.superseded")
     func customerInfoSupersededDuringBackoffThrowsSuperseded() async throws {
+        struct TimeoutError: Error {}
+
         actor BackoffGate {
             private var waiter: CheckedContinuation<Void, any Error>?
-            private var sleeping = false
-            private var sleepWaiter: CheckedContinuation<Void, Never>?
+            private var released = false
+            private var sleepWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
             func wait() async throws {
-                try await withCheckedThrowingContinuation { continuation in
-                    waiter = continuation
-                    sleeping = true
-                    sleepWaiter?.resume()
-                    sleepWaiter = nil
+                if released { return }
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                        if Task.isCancelled {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        if released {
+                            continuation.resume()
+                            return
+                        }
+                        waiter = continuation
+                        for sleepWaiter in sleepWaiters.values {
+                            sleepWaiter.resume()
+                        }
+                        sleepWaiters.removeAll()
+                    }
+                } onCancel: {
+                    Task { await self.cancelSleeper() }
                 }
             }
 
-            func waitUntilSleeping() async {
-                guard !sleeping else { return }
-                await withCheckedContinuation { sleepWaiter = $0 }
+            func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
+                if waiter != nil || released { return }
+                let waiterID = UUID()
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await self.waitForSleeper(id: waiterID) }
+                    group.addTask {
+                        try await Task.sleep(for: timeout)
+                        throw TimeoutError()
+                    }
+                    defer { group.cancelAll() }
+                    _ = try await group.next()
+                }
+            }
+
+            private func waitForSleeper(id waiterID: UUID) async throws {
+                if waiter != nil || released { return }
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                        if Task.isCancelled {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        if waiter != nil || released {
+                            continuation.resume()
+                            return
+                        }
+                        sleepWaiters[waiterID] = continuation
+                    }
+                } onCancel: {
+                    Task { await self.cancelSleepWaiter(id: waiterID) }
+                }
             }
 
             func release() {
-                sleeping = false
+                released = true
                 waiter?.resume()
                 waiter = nil
+                for sleepWaiter in sleepWaiters.values {
+                    sleepWaiter.resume()
+                }
+                sleepWaiters.removeAll()
+            }
+
+            private func cancelSleeper() {
+                waiter?.resume(throwing: CancellationError())
+                waiter = nil
+            }
+
+            private func cancelSleepWaiter(id waiterID: UUID) {
+                sleepWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
             }
         }
 
@@ -854,6 +913,7 @@ struct ResilientPaywallServiceTests {
         let store = InMemoryKeyValueStore()
         let base = FailingService()
         let gate = BackoffGate()
+        defer { Task { await gate.release() } }
         let service = ResilientPaywallService(
             base: base,
             store: store,
@@ -863,7 +923,8 @@ struct ResilientPaywallServiceTests {
         )
 
         let olderRead = Task { try await service.customerInfo() }
-        await gate.waitUntilSleeping()
+        defer { olderRead.cancel() }
+        try await gate.waitUntilSleeping()
         _ = service.clearCache()
         await gate.release()
 
@@ -1021,9 +1082,11 @@ private final class ScriptedPaywallService: PaywallService {
     }
 }
 
+private struct ResilientPaywallTimeoutError: Error {}
+
 private actor CancellingRestoreService: PaywallService {
     private var pendingRestore: CheckedContinuation<EntitlementSnapshot, Never>?
-    private var restoreStarted: CheckedContinuation<Void, Never>?
+    private var restoreWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
 
@@ -1034,19 +1097,62 @@ private actor CancellingRestoreService: PaywallService {
     func restorePurchases() async throws -> EntitlementSnapshot {
         await withCheckedContinuation { continuation in
             pendingRestore = continuation
-            restoreStarted?.resume()
-            restoreStarted = nil
+            for waiter in restoreWaiters.values {
+                waiter.resume()
+            }
+            restoreWaiters.removeAll()
         }
     }
 
-    func waitForRestore() async {
-        guard pendingRestore == nil else { return }
-        await withCheckedContinuation { restoreStarted = $0 }
+    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+        if pendingRestore != nil { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.awaitRestore(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw ResilientPaywallTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func awaitRestore(id waiterID: UUID) async throws {
+        if pendingRestore != nil { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if pendingRestore != nil {
+                    continuation.resume()
+                    return
+                }
+                restoreWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelRestoreWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelRestoreWaiter(id waiterID: UUID) {
+        restoreWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     func finishRestore(snapshot: EntitlementSnapshot) {
         pendingRestore?.resume(returning: snapshot)
         pendingRestore = nil
+    }
+
+    func releaseAll() {
+        pendingRestore?.resume(returning: EntitlementSnapshot())
+        pendingRestore = nil
+        for waiter in restoreWaiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        restoreWaiters.removeAll()
     }
 }
 

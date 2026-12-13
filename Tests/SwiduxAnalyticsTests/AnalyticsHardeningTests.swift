@@ -233,6 +233,7 @@ struct AnalyticsHardeningTests {
             mapper: mapper
         )
         let store = makeStore(initialState: HardeningAppState(count: 10), plugin: plugin)
+        defer { store.cancelEffects() }
 
         store.send(.setCount(10))
         store.send(.setCount(25))
@@ -291,6 +292,7 @@ struct AnalyticsHardeningTests {
         )
         let store = makeStore(plugin: plugin)
         defer {
+            store.cancelEffects()
             plugin.cancel()
             Task { await service.releaseFirst() }
         }

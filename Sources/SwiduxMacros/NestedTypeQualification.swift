@@ -107,6 +107,10 @@ func collectNestedTypeDeclarations(
                 let name = unquotedIdentifier(decl.name.text)
                 nestedTypeNames.insert(name)
                 if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
+            case .protocolDecl(let decl):
+                let name = unquotedIdentifier(decl.name.text)
+                nestedTypeNames.insert(name)
+                if AccessLevel(decl.modifiers) == .private { privateNestedTypeNames.insert(name) }
             case .typeAliasDecl(let decl):
                 let name = unquotedIdentifier(decl.name.text)
                 nestedTypeNames.insert(name)
@@ -142,10 +146,10 @@ private func matchesEnclosingPath(_ baseType: TypeSyntax, enclosingPath: [String
     if chain == ["Self"] {
         return true
     }
-    if chain.count <= enclosingPath.count {
-        return enclosingPath.suffix(chain.count).elementsEqual(chain)
+    guard chain.count <= enclosingPath.count else {
+        return false
     }
-    return chain.suffix(enclosingPath.count).elementsEqual(enclosingPath)
+    return enclosingPath.suffix(chain.count).elementsEqual(chain)
 }
 
 private final class NestedTypeRewriter: SyntaxRewriter {

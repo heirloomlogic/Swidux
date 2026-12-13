@@ -3,6 +3,7 @@
 //  SwiduxKillswitchTests
 //
 
+import Dispatch
 import Foundation
 import Synchronization
 import Testing
@@ -20,6 +21,7 @@ struct KillswitchServiceLiveTests {
             """
         let url = URL(static: "https://example.test/killswitch.json")
         let session = StubURLSession.with(data: Data(json.utf8), response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, session: session)
 
         let config = try await service.fetch()
@@ -35,6 +37,7 @@ struct KillswitchServiceLiveTests {
         // would decode cleanly, so a throw proves the body is never read.
         let body = Data(#"{ "minimumSupportedVersion": "2.0.0" }"#.utf8)
         let session = StubURLSession.with(data: body, response: .status(500, url: url))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, session: session)
 
         let error = await #expect(throws: URLError.self) {
@@ -48,6 +51,7 @@ struct KillswitchServiceLiveTests {
         let url = URL(static: "https://example.test/killswitch.json")
         let oversized = Data(repeating: 0x7B, count: 65_537)
         let session = StubURLSession.with(data: oversized, response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, session: session)
 
         let error = await #expect(throws: URLError.self) {
@@ -71,6 +75,7 @@ struct KillswitchServiceLiveTests {
             data: Data("{}".utf8),
             response: .status(200, url: url, headers: ["Content-Length": "5000000"])
         )
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, session: session)
 
         let error = await #expect(throws: URLError.self) {
@@ -83,6 +88,7 @@ struct KillswitchServiceLiveTests {
     func nonPositiveFetchTimeoutDoesNotTrap() async throws {
         let url = URL(static: "https://example.test/killswitch.json")
         let session = StubURLSession.with(data: Data("{}".utf8), response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, fetchTimeout: .zero, session: session)
 
         #expect(try await service.fetch() == KillswitchConfig())
@@ -120,6 +126,7 @@ struct KillswitchServiceLiveTests {
     func cacheRoundTrip() async throws {
         let url = URL(static: "https://example.test/killswitch.json")
         let session = StubURLSession.with(data: Data(), response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, session: session)
         defer { Self.removeCacheFile() }
 
@@ -139,6 +146,7 @@ struct KillswitchServiceLiveTests {
         let written = URL(static: "https://a.test/killswitch.json")
         let read = URL(static: "https://b.test/killswitch.json")
         let session = StubURLSession.with(data: Data(), response: .ok(url: written))
+        defer { session.invalidateAndCancel() }
 
         KillswitchService.live(endpoint: written, session: session)
             .saveCached(KillswitchConfig(minimumSupportedVersion: "9.9.9"))
@@ -156,6 +164,7 @@ struct KillswitchServiceLiveTests {
         defer { Self.removeCacheFile() }
         let url = URL(static: "https://example.test/killswitch.json")
         let session = StubURLSession.with(data: Data(), response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: url, session: session)
         let cacheURL = KillswitchService.cacheFileURL()
 
@@ -186,6 +195,7 @@ struct KillswitchServiceLiveTests {
         let endpoint = URL(static: "https://user:secret-pass@example.test/killswitch.json?token=abc123")
         let otherToken = URL(static: "https://user:secret-pass@example.test/killswitch.json?token=other")
         let session = StubURLSession.with(data: Data(), response: .ok(url: endpoint))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: endpoint, session: session)
         let config = KillswitchConfig(minimumSupportedVersion: "2.0.0")
 
@@ -227,6 +237,7 @@ struct KillswitchServiceLiveTests {
         defer { Self.removeCacheFile() }
         let endpoint = URL(static: "https://example.test/killswitch-mem.json")
         let session = StubURLSession.with(data: Data(), response: .ok(url: endpoint))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: endpoint, session: session)
         let config = KillswitchConfig(minimumSupportedVersion: "4.0.0")
 
@@ -241,6 +252,7 @@ struct KillswitchServiceLiveTests {
         Self.removeCacheFile()
         let endpoint = URL(static: "https://example.test/killswitch-bad-version.json")
         let session = StubURLSession.with(data: Data(), response: .ok(url: endpoint))
+        defer { session.invalidateAndCancel() }
         let service = KillswitchService.live(endpoint: endpoint, session: session)
 
         service.saveCached(KillswitchConfig(version: 2, minimumSupportedVersion: "9.9.9"))
@@ -259,7 +271,7 @@ struct KillswitchServiceLiveTests {
 
 private enum StubURLSession {
     static func with(data: Data, response: HTTPURLResponse) -> URLSession {
-        URLProtocolStub.installer = { (data, response) }
+        URLProtocolStub.setResponse(data: data, response: response)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [URLProtocolStub.self]
         return URLSession(configuration: config)
@@ -288,17 +300,26 @@ extension HTTPURLResponse {
 }
 
 private final class URLProtocolStub: URLProtocol {
-    nonisolated(unsafe) static var installer: (() -> (Data, HTTPURLResponse))?
+    private struct StubPayload: @unchecked Sendable {
+        let data: Data
+        let response: HTTPURLResponse
+    }
+
+    private static let payload = Mutex<StubPayload?>(nil)
+
+    static func setResponse(data: Data, response: HTTPURLResponse) {
+        payload.withLock { $0 = StubPayload(data: data, response: response) }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let (data, response) = URLProtocolStub.installer?() else {
+        guard let installed = URLProtocolStub.payload.withLock({ $0 }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocol(self, didReceive: installed.response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: installed.data)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -306,28 +327,60 @@ private final class URLProtocolStub: URLProtocol {
 
 /// Answers 200, then sends one byte every 50 ms until the loader stops it —
 /// a response that never goes idle long enough for `timeoutInterval` to fire.
+private final class WeakTrickleStubRef: @unchecked Sendable {
+    weak var value: TrickleProtocolStub?
+    init(_ value: TrickleProtocolStub) { self.value = value }
+}
+
 private final class TrickleProtocolStub: URLProtocol {
-    private let stopped = Mutex(false)
+    private static let queueKey = DispatchSpecificKey<UUID>()
+    private let queueID = UUID()
+    private let queue: DispatchQueue
+    private var stopped = false
+    private var timer: DispatchSourceTimer?
+
+    override init(
+        request: URLRequest,
+        cachedResponse: CachedURLResponse?,
+        client: (any URLProtocolClient)?
+    ) {
+        let queue = DispatchQueue(label: "SwiduxKillswitchTests.TrickleProtocolStub")
+        queue.setSpecific(key: Self.queueKey, value: queueID)
+        self.queue = queue
+        super.init(request: request, cachedResponse: cachedResponse, client: client)
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let url = request.url else { return }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse.ok(url: url), cacheStoragePolicy: .notAllowed)
-        trickle()
+        queue.sync {
+            guard !stopped, let url = request.url else { return }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse.ok(url: url), cacheStoragePolicy: .notAllowed)
+            let weakRef = WeakTrickleStubRef(self)
+            let source = DispatchSource.makeTimerSource(queue: queue)
+            source.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
+            source.setEventHandler {
+                weakRef.value?.deliverChunk()
+            }
+            timer = source
+            source.resume()
+        }
     }
     override func stopLoading() {
-        stopped.withLock { $0 = true }
+        let tearDown = {
+            self.stopped = true
+            self.timer?.cancel()
+            self.timer = nil
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) == queueID {
+            tearDown()
+        } else {
+            queue.sync(execute: tearDown)
+        }
     }
 
-    private func trickle() {
-        // URLProtocol opts out of Sendable; `stopped` is the only state the
-        // timer touches, and it is behind a lock.
-        nonisolated(unsafe) let stub = self
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) {
-            guard !stub.stopped.withLock({ $0 }) else { return }
-            stub.client?.urlProtocol(stub, didLoad: Data(" ".utf8))
-            stub.trickle()
-        }
+    private func deliverChunk() {
+        guard !stopped else { return }
+        client?.urlProtocol(self, didLoad: Data(" ".utf8))
     }
 }

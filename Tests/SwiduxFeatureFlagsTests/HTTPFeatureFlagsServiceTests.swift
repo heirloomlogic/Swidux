@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import Synchronization
 import Testing
 
 @testable import SwiduxFeatureFlags
@@ -17,6 +18,7 @@ struct HTTPFeatureFlagsServiceTests {
             """
         let url = URL(static: "https://example.test/flags.json")
         let session = StubURLSession.with(data: Data(json.utf8), response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
 
         let service = HTTPFeatureFlagsService(url: url, session: session)
         let config = try await service.fetch()
@@ -32,6 +34,7 @@ struct HTTPFeatureFlagsServiceTests {
         // would decode cleanly, so a throw proves the body is never read.
         let body = Data(#"{ "version": 1, "flags": {} }"#.utf8)
         let session = StubURLSession.with(data: body, response: .status(500, url: url))
+        defer { session.invalidateAndCancel() }
         let service = HTTPFeatureFlagsService(url: url, session: session)
 
         let error = await #expect(throws: URLError.self) {
@@ -45,6 +48,7 @@ struct HTTPFeatureFlagsServiceTests {
         let url = URL(static: "https://example.test/flags.json")
         let oversized = Data(repeating: 0x7B, count: 1_000_001)
         let session = StubURLSession.with(data: oversized, response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = HTTPFeatureFlagsService(url: url, session: session)
 
         let error = await #expect(throws: URLError.self) {
@@ -61,6 +65,7 @@ struct HTTPFeatureFlagsServiceTests {
             data: Data("{}".utf8),
             response: .status(200, url: url, headers: ["Content-Length": "5000000"])
         )
+        defer { session.invalidateAndCancel() }
         let service = HTTPFeatureFlagsService(url: url, session: session)
 
         let error = await #expect(throws: URLError.self) {
@@ -73,6 +78,7 @@ struct HTTPFeatureFlagsServiceTests {
     func throwsOnMalformedJSON() async {
         let url = URL(static: "https://example.test/flags.json")
         let session = StubURLSession.with(data: Data("not json".utf8), response: .ok(url: url))
+        defer { session.invalidateAndCancel() }
         let service = HTTPFeatureFlagsService(url: url, session: session)
 
         await #expect(throws: (any Error).self) {
@@ -87,6 +93,7 @@ struct HTTPFeatureFlagsServiceTests {
             data: Data(#"{ "version": 1, "flags": {} }"#.utf8),
             response: .ok(url: url)
         )
+        defer { session.invalidateAndCancel() }
         let service = HTTPFeatureFlagsService(url: url, session: session, fetchTimeout: .seconds(5))
 
         _ = try await service.fetch()
@@ -113,7 +120,7 @@ struct HTTPFeatureFlagsServiceTests {
 
 private enum StubURLSession {
     static func with(data: Data, response: HTTPURLResponse) -> URLSession {
-        URLProtocolStub.installer = { (data, response) }
+        URLProtocolStub.setResponse(data: data, response: response)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [URLProtocolStub.self]
         return URLSession(configuration: config)
@@ -142,17 +149,29 @@ extension HTTPURLResponse {
 }
 
 private final class URLProtocolStub: URLProtocol {
-    nonisolated(unsafe) static var installer: (() -> (Data, HTTPURLResponse))?
+    private struct StubState: @unchecked Sendable {
+        var payload: (data: Data, response: HTTPURLResponse)?
+        var lastRequest: URLRequest?
+    }
+
+    private static let state = Mutex(StubState())
+
     /// The most recent request the stub served, for request-shape assertions.
-    nonisolated(unsafe) static var lastRequest: URLRequest?
+    static var lastRequest: URLRequest? {
+        state.withLock { $0.lastRequest }
+    }
+
+    static func setResponse(data: Data, response: HTTPURLResponse) {
+        state.withLock { $0.payload = (data, response) }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        lastRequest = request
+        state.withLock { $0.lastRequest = request }
         return true
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let (data, response) = URLProtocolStub.installer?() else {
+        guard let (data, response) = URLProtocolStub.state.withLock({ $0.payload }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
