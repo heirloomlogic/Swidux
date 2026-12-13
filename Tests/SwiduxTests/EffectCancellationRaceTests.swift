@@ -854,6 +854,90 @@ extension EffectCancellationRaceTests {
         parked.continuation.yield()
         #expect(try await store.waitForEffects(timeout: .seconds(2)))
     }
+
+    @Test("preRegisterScopes skips dead siblings after an earlier sibling cancels their enclosing scope")
+    func preRegisterSkipsDeadSiblingsUnderCancelledEnclosingScope() async throws {
+        let log = SendableBox<[String]>([])
+        let startedA = AsyncStream<Void>.makeStream()
+        let startedOther = AsyncStream<Void>.makeStream()
+        let releaseA = AsyncStream<Void>.makeStream()
+        let releaseOther = AsyncStream<Void>.makeStream()
+        defer {
+            startedA.continuation.finish()
+            startedOther.continuation.finish()
+            releaseA.continuation.finish()
+            releaseOther.continuation.finish()
+        }
+        let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
+            switch action {
+            case .effectAction("startA"):
+                return Effect.cancellable(id: "liveA", onCancel: .effectAction("liveA cancelled")) { send in
+                    startedA.continuation.yield()
+                    for await _ in releaseA.stream { break }
+                    if !Task.isCancelled {
+                        await send(.effectAction("liveA finished"))
+                    }
+                }
+            case .effectAction("startOther"):
+                return Effect.cancellable(
+                    id: "liveOther",
+                    onCancel: .effectAction("liveOther cancelled")
+                ) { send in
+                    startedOther.continuation.yield()
+                    for await _ in releaseOther.stream { break }
+                    if !Task.isCancelled {
+                        await send(.effectAction("liveOther finished"))
+                    }
+                }
+            case .noOp:
+                return Effect.merge(
+                    .cancel(id: "outer"),
+                    .cancellable(
+                        id: "liveA",
+                        cancelInFlight: true,
+                        onCancel: .effectAction("deadA cancelled")
+                    ) { send in
+                        await send(.effectAction("deadA ran"))
+                    },
+                    .cancel(id: "liveOther"),
+                    .cancellable(
+                        id: "deadOnly",
+                        onCancel: .effectAction("deadOnly cancelled")
+                    ) { send in
+                        await send(.effectAction("deadOnly ran"))
+                    }
+                )?.cancellable(id: "outer", onCancel: .effectAction("outer cancelled"))
+            case .effectAction(let entry):
+                log.value.append(entry)
+                return nil
+            default:
+                return nil
+            }
+        }
+        defer { store.cancelEffects() }
+
+        store.send(.effectAction("startA"))
+        store.send(.effectAction("startOther"))
+        try await awaitSignal(startedA.stream)
+        try await awaitSignal(startedOther.stream)
+
+        store.send(.noOp)
+        #expect(log.value == ["outer cancelled"])
+
+        store.cancel(id: "deadOnly")
+        #expect(
+            log.value == ["outer cancelled"],
+            "dead sibling under a cancelled ancestor must not register or report onCancel"
+        )
+
+        releaseA.continuation.yield()
+        releaseOther.continuation.yield()
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(log.value.contains("outer cancelled"))
+        #expect(log.value.contains("liveA finished"))
+        #expect(log.value.contains("liveOther finished"))
+        #expect(log.value.count == 3)
+    }
 }
 
 @MainActor
