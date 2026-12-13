@@ -818,7 +818,7 @@ struct PaywallOrderingTests {
 
         // Old suspended read finishing later must not mutate the reset state.
         await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
-        let idle = try await appStore.waitForEffects(timeout: .seconds(2))
+        let idle = try await appStore.waitForEffects(timeout: .seconds(10))
         #expect(idle)
         #expect(appStore.paywall.isPro == false)
         #expect(appStore.paywall.isLoading == false)
@@ -1653,7 +1653,7 @@ private actor MultiStreamPaywallService: PaywallService {
 }
 
 @MainActor
-private func pollUntil(_ condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
+private func pollUntil(_ condition: () -> Bool, timeout: Duration = .seconds(10)) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else { break }

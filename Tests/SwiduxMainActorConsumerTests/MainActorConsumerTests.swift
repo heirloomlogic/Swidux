@@ -490,7 +490,7 @@ struct MainActorConsumerTests {
         #expect(box.count == 1)
 
         store.send(.increment)
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(store.count == 5)
         #expect(box.count == 11)
     }

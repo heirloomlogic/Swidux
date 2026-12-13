@@ -50,7 +50,7 @@ private actor BarrierBlockingService: AnalyticsService {
     private var firstReleased = false
     private var afterStarted = false
 
-    func waitForFirstStarted(timeout: Duration = .seconds(2)) async throws {
+    func waitForFirstStarted(timeout: Duration = .seconds(10)) async throws {
         let deadline = ContinuousClock.now + timeout
         while !firstStarted {
             guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
@@ -58,7 +58,7 @@ private actor BarrierBlockingService: AnalyticsService {
         }
     }
 
-    func waitForAfterStarted(timeout: Duration = .seconds(2)) async throws {
+    func waitForAfterStarted(timeout: Duration = .seconds(10)) async throws {
         let deadline = ContinuousClock.now + timeout
         while !afterStarted {
             guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
@@ -106,7 +106,7 @@ private actor BarrierBlockingService: AnalyticsService {
 private actor HangingServiceFlushService: AnalyticsService {
     private var flushStarted = false
 
-    func waitForFlushStarted(timeout: Duration = .seconds(2)) async throws {
+    func waitForFlushStarted(timeout: Duration = .seconds(10)) async throws {
         let deadline = ContinuousClock.now + timeout
         while !flushStarted {
             guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }

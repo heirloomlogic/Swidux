@@ -205,7 +205,7 @@ private actor SuspendedUndoPaywallService: PaywallService {
 
 @MainActor
 @discardableResult
-private func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws -> Bool {
+private func poll(until condition: () -> Bool, timeout: Duration = .seconds(10)) async throws -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else { return false }

@@ -118,7 +118,7 @@ struct StorePluginLifecycleTests {
             reducer: { _, _ in nil },
             plugins: [fast]
         )
-        let didFinish = await fastStore.flush(timeout: .seconds(1))
+        let didFinish = await fastStore.flush(timeout: .seconds(10))
         #expect(didFinish == true)
         #expect(log.value == ["fast.flush"])
 

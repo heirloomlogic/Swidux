@@ -10,7 +10,7 @@ struct EffectThreadingTests {
     @Test("Store runs effect bodies off MainActor")
     @MainActor
     func storeRunsEffectBodyOffMainActor() async throws {
-        let wasOnMainThread = Mutex(false)
+        let wasOnMainThread = Mutex<Bool?>(nil)
         let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
         let targetID = UUID()
 
@@ -25,20 +25,25 @@ struct EffectThreadingTests {
                 }
             }
         )
-        defer { store.cancelEffects() }
+        defer {
+            dispatchedIn.finish()
+            store.cancelEffects()
+        }
 
         store.send(.counter(.incrementAsync(targetID)))
 
-        var signals = dispatched.makeAsyncIterator()
-        await signals.next()
+        try await awaitSignal(dispatched)
 
-        #expect(!wasOnMainThread.withLock { $0 }, "Effect body should NOT run on the main thread")
+        #expect(
+            wasOnMainThread.withLock { $0 } == false,
+            "Effect body should NOT run on the main thread"
+        )
     }
 
     @Test("Effect sends hop back to MainActor inside Store dispatch")
     @MainActor
     func storeDeliversEffectSendOnMainActor() async throws {
-        let sendWasOnMainThread = Mutex(false)
+        let sendWasOnMainThread = Mutex<Bool?>(nil)
         let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
         let targetID = UUID()
 
@@ -59,13 +64,39 @@ struct EffectThreadingTests {
                 }
             }
         )
-        defer { store.cancelEffects() }
+        defer {
+            dispatchedIn.finish()
+            store.cancelEffects()
+        }
 
         store.send(.counter(.incrementAsync(targetID)))
 
-        var signals = dispatched.makeAsyncIterator()
-        await signals.next()
+        try await awaitSignal(dispatched)
 
-        #expect(sendWasOnMainThread.withLock { $0 }, "Follow-up dispatch should execute on MainActor")
+        #expect(
+            sendWasOnMainThread.withLock { $0 } == true,
+            "Follow-up dispatch should execute on MainActor"
+        )
+    }
+
+    nonisolated private func awaitSignal(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(10)
+    ) async throws {
+        struct SignalTimeoutError: Error {}
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                guard await iterator.next() != nil else {
+                    throw SignalTimeoutError()
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw SignalTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
     }
 }

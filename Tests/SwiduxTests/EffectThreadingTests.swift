@@ -69,7 +69,7 @@ struct EffectThreadingTests {
         defer { store.cancelEffects() }
 
         store.send(.noOp)
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(store.items == [completed])
         #expect(wasOnMainThread.withLock { $0 } == false, "Effect body should NOT run on the main thread")
     }

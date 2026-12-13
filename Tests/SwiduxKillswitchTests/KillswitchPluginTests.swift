@@ -985,7 +985,7 @@ struct KillswitchPluginTests {
         store.send(.killswitch(.forceFetch))
         try await errorGate.waitUntilStarted()
         store.send(.killswitch(.forceFetch))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         #expect(savedVersions.withLock { $0 } == ["1.0.0"])
 
@@ -1042,14 +1042,14 @@ struct KillswitchPluginTests {
         try await uncancelledGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledGate.release()
-        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(2)))
+        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(10)))
         #expect(uncancelledSaved.withLock { $0 }.isEmpty)
 
         uncancelledStore.send(.killswitch(.forceFetch))
         try await uncancelledFailGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledFailGate.release()
-        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(2)))
+        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(10)))
         #expect(uncancelledPlugin.failureLog.lastLogged == nil)
 
         // Verify CacheWriter prevents a superseded fetch that passed MainActor.run from

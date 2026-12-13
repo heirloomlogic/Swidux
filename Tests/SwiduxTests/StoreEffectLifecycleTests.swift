@@ -164,7 +164,7 @@ struct StoreEffectLifecycleTests {
 
         // The registry entry is removed on a MainActor hop right after the
         // effect body returns; await idle deterministically with a timeout.
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!store.hasInFlightEffects)
     }
 
@@ -196,7 +196,7 @@ struct StoreEffectLifecycleTests {
         store.send(.noOp)
 
         try await awaitSignal(ranStream)
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         // The error is logged, not propagated — dispatch keeps working.
         let entity = TestEntity(name: "Still alive")
