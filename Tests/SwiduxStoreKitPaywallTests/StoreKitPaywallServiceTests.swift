@@ -4033,6 +4033,233 @@ struct StoreKitPaywallServiceTests {
         let seeded = try #require(await iter2.next())
         #expect(seeded.hasPermanentLicense == false)
     }
+
+    @Test("native introductory trial expires when monotonic budget exhausts during sub-tolerance rewind")
+    func nativeIntroTrialMonotonicExhaustionWithSubToleranceRewindExpires() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(60)
+        let clock = Mutex(start.addingTimeInterval(10))
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let sleepDurations = Mutex<[Duration]>([])
+        let gate = SleepGate()
+        defer { Task { await gate.release() } }
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 700,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: expiresAt,
+                    isIntroductoryFreeTrial: true
+                )
+            ]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { clock.withLock { $0 } },
+            sleep: { duration in
+                sleepDurations.withLock { $0.append(duration) }
+                try await gate.wait()
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        let initial = try #require(await iter.next())
+        #expect(initial.isPro == true)
+        #expect(initial.trial == .active(startedAt: start, expiresAt: expiresAt))
+        try await gate.waitUntilSleeping(timeout: .seconds(10))
+        #expect(sleepDurations.withLock { $0 } == [.seconds(50)])
+
+        // Advance monotonic clock past the 50s remaining trial while stepping wall clock back 30s (within 60s).
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(50)) }
+        clock.withLock { $0 = start.addingTimeInterval(30) }
+        await gate.release()
+
+        let expired = try #require(await iter.next())
+        #expect(expired.isPro == false)
+        #expect(expired.trial == .none)
+        #expect(sleepDurations.withLock { $0.count } == 1)
+
+        let subsequent = try await service.customerInfo()
+        #expect(subsequent.isPro == false)
+        #expect(subsequent.trial == .none)
+    }
+
+    @Test("native introductory trial expires across clearCache, ResilientPaywallService, and cold-launch rollback")
+    func nativeIntroTrialClockRollbackExpiresAcrossClearCacheAndResilientWrapper() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(7 * 86_400)
+        let clock = Mutex(expiresAt.addingTimeInterval(-60))
+        let monotonicBase = ContinuousClock.now
+        let gate = SleepGate()
+        defer { Task { await gate.release() } }
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 701,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: expiresAt,
+                    isIntroductoryFreeTrial: true
+                )
+            ]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await gate.wait() },
+            monotonicNow: { monotonicBase }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        let active = try #require(await iter.next())
+        #expect(active.isPro == true)
+        #expect(active.trial == .active(startedAt: start, expiresAt: expiresAt))
+        try await gate.waitUntilSleeping(timeout: .seconds(10))
+
+        // Roll wall clock back 6 days (>60s tolerance) while offline.
+        clock.withLock { $0 = start.addingTimeInterval(86_400) }
+        await gate.release()
+        let rolledBack = try #require(await iter.next())
+        #expect(rolledBack.isPro == false)
+        #expect(rolledBack.trial == .none)
+        #expect(await backend.gracePeriodCheckCount == 0)
+
+        // clearCache() must not reset rollback state or resurrect the trial.
+        service.clearCache()
+        let afterClear = try await service.customerInfo()
+        #expect(afterClear.isPro == false)
+        #expect(afterClear.trial == .none)
+
+        // ResilientPaywallService must not receive or persist an active rolled-back snapshot.
+        let kvStore = InMemoryKeyValueStore()
+        let resilient = ResilientPaywallService(
+            base: service,
+            store: kvStore,
+            now: { clock.withLock { $0 } }
+        )
+        let resilientSnapshot = try await resilient.customerInfo()
+        #expect(resilientSnapshot.isPro == false)
+        #expect(resilientSnapshot.trial == .none)
+        #expect(kvStore.value(.lastKnownEntitlement)?.isPro != true)
+
+        // Cold launch with clock rolled back before purchaseDate - 60s fails closed immediately.
+        let coldBackend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 702,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: expiresAt,
+                    isIntroductoryFreeTrial: true
+                )
+            ]
+        )
+        let coldService = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: coldBackend,
+            now: { start.addingTimeInterval(-120) },
+            monotonicNow: { monotonicBase }
+        )
+        let coldSnapshot = try await coldService.customerInfo()
+        #expect(coldSnapshot.isPro == false)
+        #expect(coldSnapshot.trial == .none)
+        #expect(await coldBackend.gracePeriodCheckCount == 0)
+    }
+
+    @Test("paid subscription stays active mid-term under clock rewind and expires monotonically")
+    func paidSubscriptionExpiresMonotonicallyDespiteClockRewindAndAllowsMidTermSkew() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiration = start.addingTimeInterval(120)
+        let clock = Mutex(start.addingTimeInterval(10))
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 800,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: expiration,
+                    isIntroductoryFreeTrial: false
+                )
+            ]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { clock.withLock { $0 } },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        #expect((try await service.customerInfo()).isPro == true)
+
+        // Jump clock back well before purchaseDate while monotonic elapsed is only 20s (effectiveTime = T + 30s):
+        // paid subscriber must stay active mid-term.
+        clock.withLock { $0 = start.addingTimeInterval(-300) }
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(20)) }
+        #expect((try await service.customerInfo()).isPro == true)
+
+        // Advance monotonic clock past expiration while wall clock remains rewound -> expires using monotonic floor.
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(110)) }
+        let expired = try await service.customerInfo()
+        #expect(expired.isPro == false)
+        #expect(await backend.lastGracePeriodGroupIDs == ["group.pro"])
+        #expect(await backend.lastGracePeriodNow == expiration)
+    }
+
+    @Test("fresh subscription renewal transaction after clock rollback remains active")
+    func freshRenewalTransactionAfterRollbackRemainsActive() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let rolledBackNow = start.addingTimeInterval(-300)
+        let clock = Mutex(start.addingTimeInterval(10))
+        let backend = FakeStoreKitBackend(
+            entitlements: [
+                StoreKitTransactionRecord(
+                    id: 901,
+                    productID: "com.example.monthly",
+                    subscriptionGroupID: "group.pro",
+                    purchaseDate: start,
+                    expirationDate: start.addingTimeInterval(7 * 86_400),
+                    isIntroductoryFreeTrial: true
+                )
+            ]
+        )
+        let service = StoreKitPaywallService(
+            configuration: .subscriptions(productIDs: ["com.example.monthly"]),
+            backend: backend,
+            now: { clock.withLock { $0 } }
+        )
+
+        #expect((try await service.customerInfo()).isPro == true)
+
+        // Roll clock back -> tx 901 is marked rolled back and rejected.
+        clock.withLock { $0 = rolledBackNow }
+        #expect((try await service.customerInfo()).isPro == false)
+
+        // A new transaction ID purchased at the current clock remains active.
+        await backend.setEntitlements([
+            StoreKitTransactionRecord(
+                id: 902,
+                productID: "com.example.monthly",
+                subscriptionGroupID: "group.pro",
+                purchaseDate: rolledBackNow,
+                expirationDate: rolledBackNow.addingTimeInterval(30 * 86_400),
+                isIntroductoryFreeTrial: false
+            )
+        ])
+        let renewed = try await service.customerInfo()
+        #expect(renewed.isPro == true)
+        #expect(renewed.trial == .none)
+    }
 }
 
 @Swidux
@@ -4064,6 +4291,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     private(set) var syncCount = 0
     private(set) var gracePeriodCheckCount = 0
     private(set) var lastGracePeriodGroupIDs: Set<String> = []
+    private(set) var lastGracePeriodNow: Date?
     private(set) var productsCallCount = 0
 
     init(
@@ -4157,11 +4385,12 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     func isInBillingGracePeriod(
         for productIDs: Set<String>,
         groupIDs: Set<String>,
-        now _: Date
+        now: Date
     ) async throws -> Bool {
         await onGracePeriodCheck?()
         gracePeriodCheckCount += 1
         lastGracePeriodGroupIDs = groupIDs
+        lastGracePeriodNow = now
         if let gracePeriodError {
             throw gracePeriodError
         }

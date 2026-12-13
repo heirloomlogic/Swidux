@@ -61,7 +61,7 @@ public actor StoreKitPaywallService: PaywallService {
     private var statusUpdatesTaskID: UUID?
     private var trialExpiryTask: Task<Void, Never>?
     private var trialExpiryTaskID: UUID?
-    private var scheduledTrialExpiryDate: Date?
+    private var scheduledTrialContext: ScheduledTrialContext?
     private var lastBroadcast: EntitlementSnapshot?
     private var latestCommittedSnapshot: EntitlementSnapshot?
     private var evaluationGeneration: UInt64 = 0
@@ -75,9 +75,29 @@ public actor StoreKitPaywallService: PaywallService {
         let recordedAt: Date
     }
 
+    private struct ObservedSubscriptionClock: Sendable {
+        var lastWallClock: Date
+        var lastMonotonic: ContinuousClock.Instant
+        var rolledBack: Bool = false
+    }
+
+    private struct ScheduledTrialContext: Equatable, Sendable {
+        let expiresAt: Date
+        let isNative: Bool
+        let nativeTrialTransactionIDs: Set<UInt64>
+    }
+
+    private struct EvaluatedSnapshot: Sendable {
+        let snapshot: EntitlementSnapshot
+        let activeNativeTrialTransactionIDs: Set<UInt64>
+        let invalidatedDuringEval: Bool
+    }
+
     private static let inFlightPurchaseTTL: TimeInterval = 30
 
     private var highestObservedClock: Date?
+    private var observedSubscriptionClocks: [UInt64: ObservedSubscriptionClock] = [:]
+    private var activeNativeTrialTransactionIDs: Set<UInt64> = []
     private var inFlightPurchasedTransactions: [UInt64: InFlightPurchase] = [:]
     private var invalidatedPurchasedTransactionIDs: Set<UInt64> = []
 
@@ -239,14 +259,16 @@ public actor StoreKitPaywallService: PaywallService {
         latestCommittedSnapshot = nil
         unseededContinuationIDs.removeAll()
         inFlightPurchasedTransactions.removeAll()
+        activeNativeTrialTransactionIDs.removeAll()
         // Apple-assigned StoreKit `Transaction.id` values are globally unique
-        // and immutable; preserve verified revocations/upgrades across
-        // `clearCache()` (matching `highestObservedClock`) so lagging
-        // `Transaction.currentEntitlements` cannot resurrect them after `.reset`.
+        // and immutable; preserve verified revocations/upgrades and observed
+        // subscription clocks across `clearCache()` (matching
+        // `highestObservedClock`) so lagging `Transaction.currentEntitlements`
+        // cannot resurrect them or reset rollback detection after `.reset`.
         trialExpiryTask?.cancel()
         trialExpiryTask = nil
         trialExpiryTaskID = nil
-        scheduledTrialExpiryDate = nil
+        scheduledTrialContext = nil
         committedGeneration = beginEvaluation()
         return epoch
     }
@@ -270,6 +292,7 @@ public actor StoreKitPaywallService: PaywallService {
             if generation >= committedGeneration {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
+                activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                 if lastBroadcast != nil || !continuations.isEmpty, snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
@@ -332,6 +355,7 @@ public actor StoreKitPaywallService: PaywallService {
             if generation >= committedGeneration {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
+                activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                 if lastBroadcast == nil || snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
@@ -577,6 +601,7 @@ public actor StoreKitPaywallService: PaywallService {
                 if generation >= committedGeneration {
                     committedGeneration = generation
                     latestCommittedSnapshot = snapshot
+                    activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                     broadcast(snapshot)
                 }
                 return .purchased(snapshot)
@@ -604,7 +629,7 @@ public actor StoreKitPaywallService: PaywallService {
         while !Task.isCancelled {
             let startEpoch = appliedCacheClearEpoch
             let generation = beginEvaluation()
-            let evaluated: (snapshot: EntitlementSnapshot, invalidatedDuringEval: Bool)
+            let evaluated: EvaluatedSnapshot
             do {
                 evaluated = try await evaluateSnapshot()
             } catch {
@@ -643,6 +668,7 @@ public actor StoreKitPaywallService: PaywallService {
             if generation >= committedGeneration {
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
+                activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                 current = snapshot
             } else {
                 current = latestCommittedSnapshot ?? lastBroadcast ?? snapshot
@@ -666,7 +692,7 @@ public actor StoreKitPaywallService: PaywallService {
             trialExpiryTask?.cancel()
             trialExpiryTask = nil
             trialExpiryTaskID = nil
-            scheduledTrialExpiryDate = nil
+            scheduledTrialContext = nil
         }
     }
 
@@ -747,6 +773,7 @@ public actor StoreKitPaywallService: PaywallService {
                 let snapshot = evaluated.snapshot
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
+                activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                 if snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
@@ -777,6 +804,7 @@ public actor StoreKitPaywallService: PaywallService {
                 let snapshot = evaluated.snapshot
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
+                activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                 if snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
@@ -820,27 +848,42 @@ public actor StoreKitPaywallService: PaywallService {
             trialExpiryTask?.cancel()
             trialExpiryTask = nil
             trialExpiryTaskID = nil
-            scheduledTrialExpiryDate = nil
+            scheduledTrialContext = nil
             return
         }
 
-        if scheduledTrialExpiryDate == expiresAt, trialExpiryTask != nil {
+        let trackedNativeTrialIDs = snapshot.isPro ? activeNativeTrialTransactionIDs : []
+        let context = ScheduledTrialContext(
+            expiresAt: expiresAt,
+            isNative: snapshot.isPro,
+            nativeTrialTransactionIDs: trackedNativeTrialIDs
+        )
+        if scheduledTrialContext == context, trialExpiryTask != nil {
             return
         }
 
         trialExpiryTask?.cancel()
         trialExpiryTask = nil
         trialExpiryTaskID = nil
-        scheduledTrialExpiryDate = expiresAt
+        scheduledTrialContext = context
 
         let taskID = UUID()
         trialExpiryTaskID = taskID
-        let initialWallClock: Date =
-            if !snapshot.isPro, let observed = highestObservedClock {
-                max(observed, now())
-            } else {
-                now()
+        let currentWall = now()
+        let currentMonotonic = monotonicNow()
+        let initialWallClock: Date
+        if !snapshot.isPro {
+            initialWallClock = highestObservedClock.map { max($0, currentWall) } ?? currentWall
+        } else {
+            var nativeFloor = currentWall
+            for txID in trackedNativeTrialIDs {
+                if let entry = observedSubscriptionClocks[txID] {
+                    let elapsed = max(0, entry.lastMonotonic.duration(to: currentMonotonic).timeInterval)
+                    nativeFloor = max(nativeFloor, entry.lastWallClock.addingTimeInterval(elapsed))
+                }
             }
+            initialWallClock = nativeFloor
+        }
         let now = self.now
         let sleep = self.sleep
         let monotonicNow = self.monotonicNow
@@ -853,17 +896,22 @@ public actor StoreKitPaywallService: PaywallService {
             var lastWallClock = initialWallClock
             var lastReportedWallClock = initialWallClock
             var remainingBudget = expiresAt.timeIntervalSince(initialWallClock)
+            var detectedRollback = false
             while !Task.isCancelled {
                 let current = now()
                 if current < lastWallClock.addingTimeInterval(-rollbackTolerance) {
+                    detectedRollback = true
                     break
                 }
                 lastWallClock = max(lastWallClock, current)
                 if lastWallClock > lastReportedWallClock, let self {
                     lastReportedWallClock = lastWallClock
-                    await self.recordObservedTrialClock(lastWallClock)
+                    await self.recordObservedTrialClock(
+                        lastWallClock,
+                        nativeTrialTransactionIDs: trackedNativeTrialIDs
+                    )
                 }
-                let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
+                let remaining = min(expiresAt.timeIntervalSince(lastWallClock), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
                 let monotonicStart = monotonicNow()
@@ -881,14 +929,41 @@ public actor StoreKitPaywallService: PaywallService {
             guard !Task.isCancelled, let self else { return }
             await self.refreshAfterTrialExpiry(
                 taskID: taskID,
-                observedWallClock: lastWallClock
+                observedWallClock: lastWallClock,
+                nativeTrialTransactionIDs: trackedNativeTrialIDs,
+                detectedRollback: detectedRollback
             )
         }
     }
 
-    private func recordObservedTrialClock(_ observed: Date, throttled: Bool = true) {
+    private func recordObservedTrialClock(
+        _ observed: Date,
+        throttled: Bool = true,
+        nativeTrialTransactionIDs: Set<UInt64> = [],
+        detectedRollback: Bool = false
+    ) {
         _ = reconcileCacheClearIfNeeded()
         highestObservedClock = highestObservedClock.map { max($0, observed) } ?? observed
+        if !nativeTrialTransactionIDs.isEmpty {
+            let currentMonotonic = monotonicNow()
+            for txID in nativeTrialTransactionIDs {
+                if let prev = observedSubscriptionClocks[txID] {
+                    let elapsed = max(0, prev.lastMonotonic.duration(to: currentMonotonic).timeInterval)
+                    let monotonicFloor = prev.lastWallClock.addingTimeInterval(elapsed)
+                    observedSubscriptionClocks[txID] = ObservedSubscriptionClock(
+                        lastWallClock: max(monotonicFloor, observed),
+                        lastMonotonic: currentMonotonic,
+                        rolledBack: prev.rolledBack || detectedRollback
+                    )
+                } else {
+                    observedSubscriptionClocks[txID] = ObservedSubscriptionClock(
+                        lastWallClock: observed,
+                        lastMonotonic: currentMonotonic,
+                        rolledBack: detectedRollback
+                    )
+                }
+            }
+        }
         guard let trialConfig = configuration.trial else { return }
         let anchorStore: any SecureKeyValueStore =
             switch trialConfig.anchor.storage {
@@ -917,15 +992,22 @@ public actor StoreKitPaywallService: PaywallService {
     func refreshAfterTrialExpiry(
         taskID: UUID,
         observedWallClock: Date? = nil,
+        nativeTrialTransactionIDs: Set<UInt64> = [],
+        detectedRollback: Bool = false,
         retryAttempt: Int = 0
     ) async {
         _ = reconcileCacheClearIfNeeded()
         guard trialExpiryTaskID == taskID else { return }
         trialExpiryTask = nil
         trialExpiryTaskID = nil
-        scheduledTrialExpiryDate = nil
-        if let observedWallClock {
-            recordObservedTrialClock(observedWallClock, throttled: false)
+        scheduledTrialContext = nil
+        if observedWallClock != nil || detectedRollback {
+            recordObservedTrialClock(
+                observedWallClock ?? now(),
+                throttled: false,
+                nativeTrialTransactionIDs: nativeTrialTransactionIDs,
+                detectedRollback: detectedRollback
+            )
         }
         guard !continuations.isEmpty else { return }
         for _ in 0..<8 {
@@ -941,6 +1023,7 @@ public actor StoreKitPaywallService: PaywallService {
                 let snapshot = evaluated.snapshot
                 committedGeneration = generation
                 latestCommittedSnapshot = snapshot
+                activeNativeTrialTransactionIDs = evaluated.activeNativeTrialTransactionIDs
                 if snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
@@ -986,11 +1069,50 @@ public actor StoreKitPaywallService: PaywallService {
 
     // MARK: - Entitlement & Trial evaluation
 
+    /// Advances or initializes per-subscription monotonic wall-clock tracking
+    /// for `record` and reports whether a rollback beyond tolerance occurred.
+    private func observeSubscriptionClock(
+        for record: StoreKitTransactionRecord,
+        wallClock: Date,
+        monotonic: ContinuousClock.Instant
+    ) -> (effectiveTime: Date, rolledBack: Bool) {
+        let rollbackTolerance = configuration.trial?.clockSkewToleranceInterval ?? 60
+        let updated: ObservedSubscriptionClock
+        if let prev = observedSubscriptionClocks[record.id] {
+            let elapsed = max(0, prev.lastMonotonic.duration(to: monotonic).timeInterval)
+            let monotonicFloor = prev.lastWallClock.addingTimeInterval(elapsed)
+            let effectiveTime = max(wallClock, monotonicFloor)
+            let detectedRollback =
+                prev.rolledBack
+                || wallClock < monotonicFloor.addingTimeInterval(-rollbackTolerance)
+                || wallClock < record.purchaseDate.addingTimeInterval(-rollbackTolerance)
+            updated = ObservedSubscriptionClock(
+                lastWallClock: effectiveTime,
+                lastMonotonic: monotonic,
+                rolledBack: detectedRollback
+            )
+        } else {
+            let detectedRollback = wallClock < record.purchaseDate.addingTimeInterval(-rollbackTolerance)
+            let effectiveTime = max(wallClock, record.purchaseDate)
+            updated = ObservedSubscriptionClock(
+                lastWallClock: effectiveTime,
+                lastMonotonic: monotonic,
+                rolledBack: detectedRollback
+            )
+        }
+        observedSubscriptionClocks[record.id] = updated
+        return (updated.lastWallClock, updated.rolledBack)
+    }
+
     private func evaluateSnapshot(
         including justPurchased: StoreKitTransactionRecord? = nil
-    ) async throws -> (snapshot: EntitlementSnapshot, invalidatedDuringEval: Bool) {
+    ) async throws -> EvaluatedSnapshot {
         if let mockConfiguration {
-            return (mockConfiguration.snapshot, false)
+            return EvaluatedSnapshot(
+                snapshot: mockConfiguration.snapshot,
+                activeNativeTrialTransactionIDs: [],
+                invalidatedDuringEval: false
+            )
         }
         let currentTime = now()
         let startEpoch = reconcileCacheClearIfNeeded()
@@ -1000,9 +1122,14 @@ public actor StoreKitPaywallService: PaywallService {
         var records = await backend.currentEntitlements()
         let endEpoch = reconcileCacheClearIfNeeded()
         guard endEpoch == startEpoch else {
-            return (EntitlementSnapshot(), false)
+            return EvaluatedSnapshot(
+                snapshot: EntitlementSnapshot(),
+                activeNativeTrialTransactionIDs: [],
+                invalidatedDuringEval: false
+            )
         }
         let postFetchTime = max(currentTime, now())
+        let currentMonotonic = monotonicNow()
         for record in records where record.isVerified {
             if record.revocationDate != nil || record.isUpgraded {
                 recordInvalidatedTransactionID(record.id)
@@ -1043,7 +1170,9 @@ public actor StoreKitPaywallService: PaywallService {
         var isInBillingGracePeriod = false
         var hasPaidSubscription = false
         var expiredSubscriptionGroupIDs: Set<String> = []
+        var maxExpiredEffectiveTime: Date?
         var nativeSubTrial: (startedAt: Date, expiresAt: Date)?
+        var activeNativeTrialIDs: Set<UInt64> = []
 
         for record in records {
             guard record.isVerified else {
@@ -1056,13 +1185,43 @@ public actor StoreKitPaywallService: PaywallService {
                 !record.isUpgraded,
                 !invalidatedPurchasedTransactionIDs.contains(record.id)
             else { continue }
-            if let expiration = record.expirationDate, expiration <= postFetchTime {
-                if configuration.subscriptionProductIDs.contains(record.productID),
-                    record.productType == nil || record.productType == .autoRenewable,
-                    let groupID = record.subscriptionGroupID
-                {
-                    expiredSubscriptionGroupIDs.insert(groupID)
+            if !configuration.lifetimeProductIDs.contains(record.productID),
+                configuration.subscriptionProductIDs.contains(record.productID),
+                record.productType == nil || record.productType == .autoRenewable,
+                let expiration = record.expirationDate
+            {
+                let (effectiveTime, rolledBack) = observeSubscriptionClock(
+                    for: record,
+                    wallClock: postFetchTime,
+                    monotonic: currentMonotonic
+                )
+                if expiration <= effectiveTime {
+                    maxExpiredEffectiveTime =
+                        maxExpiredEffectiveTime.map { max($0, effectiveTime) } ?? effectiveTime
+                    if let groupID = record.subscriptionGroupID {
+                        expiredSubscriptionGroupIDs.insert(groupID)
+                    }
+                    continue
                 }
+                if record.isIntroductoryFreeTrial, rolledBack {
+                    continue
+                }
+                isPro = true
+                if record.isIntroductoryFreeTrial {
+                    activeNativeTrialIDs.insert(record.id)
+                    if let existing = nativeSubTrial {
+                        if expiration > existing.expiresAt {
+                            nativeSubTrial = (record.purchaseDate, expiration)
+                        }
+                    } else {
+                        nativeSubTrial = (record.purchaseDate, expiration)
+                    }
+                } else {
+                    hasPaidSubscription = true
+                }
+                continue
+            }
+            if let expiration = record.expirationDate, expiration <= postFetchTime {
                 continue
             }
 
@@ -1075,26 +1234,10 @@ public actor StoreKitPaywallService: PaywallService {
                 }
                 hasPermanentLicense = true
             } else if configuration.subscriptionProductIDs.contains(record.productID) {
-                guard record.expirationDate != nil,
-                    record.productType == nil || record.productType == .autoRenewable
-                else {
-                    logger.warning(
-                        "Ignored entitlement '\(record.productID, privacy: .public)' configured as Subscription without auto-renewable expiration."
-                    )
-                    continue
-                }
-                isPro = true
-                if record.isIntroductoryFreeTrial, let expiresAt = record.expirationDate {
-                    if let existing = nativeSubTrial {
-                        if expiresAt > existing.expiresAt {
-                            nativeSubTrial = (record.purchaseDate, expiresAt)
-                        }
-                    } else {
-                        nativeSubTrial = (record.purchaseDate, expiresAt)
-                    }
-                } else {
-                    hasPaidSubscription = true
-                }
+                logger.warning(
+                    "Ignored entitlement '\(record.productID, privacy: .public)' configured as Subscription without auto-renewable expiration."
+                )
+                continue
             }
         }
 
@@ -1114,7 +1257,11 @@ public actor StoreKitPaywallService: PaywallService {
             }
         }
         guard reconcileCacheClearIfNeeded() == startEpoch else {
-            return (EntitlementSnapshot(), false)
+            return EvaluatedSnapshot(
+                snapshot: EntitlementSnapshot(),
+                activeNativeTrialTransactionIDs: [],
+                invalidatedDuringEval: false
+            )
         }
 
         if !hasPermanentLicense,
@@ -1123,10 +1270,11 @@ public actor StoreKitPaywallService: PaywallService {
             !expiredSubscriptionGroupIDs.isEmpty
         {
             do {
+                let graceNow = maxExpiredEffectiveTime.map { max(postFetchTime, $0) } ?? postFetchTime
                 if try await backend.isInBillingGracePeriod(
                     for: configuration.subscriptionProductIDs,
                     groupIDs: expiredSubscriptionGroupIDs,
-                    now: postFetchTime
+                    now: graceNow
                 ) {
                     isPro = true
                     isInBillingGracePeriod = true
@@ -1141,7 +1289,11 @@ public actor StoreKitPaywallService: PaywallService {
         }
 
         guard reconcileCacheClearIfNeeded() == startEpoch else {
-            return (EntitlementSnapshot(), false)
+            return EvaluatedSnapshot(
+                snapshot: EntitlementSnapshot(),
+                activeNativeTrialTransactionIDs: [],
+                invalidatedDuringEval: false
+            )
         }
 
         let trial = await resolveTrialStatus(
@@ -1160,7 +1312,12 @@ public actor StoreKitPaywallService: PaywallService {
             trial: trial,
             source: .live
         )
-        return (snapshot, invalidationEpoch != evaluatedInvalidationEpoch)
+        return EvaluatedSnapshot(
+            snapshot: snapshot,
+            activeNativeTrialTransactionIDs: (hasPermanentLicense || hasPaidSubscription)
+                ? [] : activeNativeTrialIDs,
+            invalidatedDuringEval: invalidationEpoch != evaluatedInvalidationEpoch
+        )
     }
 
     private func resolveTrialStatus(

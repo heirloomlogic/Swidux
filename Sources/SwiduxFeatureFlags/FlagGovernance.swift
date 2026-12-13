@@ -20,7 +20,7 @@ public import Foundation
 /// the manifest without them.
 ///
 /// ```swift
-/// enum AppFlags {
+/// nonisolated enum AppFlags {
 ///     static let newOnboarding = BoolFlag("new_onboarding")
 ///     static let checkoutLayout = VariantFlag<CheckoutVariant>("checkout_layout", default: .control)
 ///
