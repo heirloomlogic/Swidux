@@ -441,8 +441,13 @@ public actor StoreKitPaywallService: PaywallService {
         guard configuration.allProductIDs.contains(productID) else {
             throw StoreKitPaywallError.unconfiguredProduct(productID)
         }
+        let purchaseEpoch = reconcileCacheClearIfNeeded()
         let outcome = try await backend.purchase(productID: productID)
-        return try await completePurchase(productID: productID, outcome: outcome)
+        return try await completePurchase(
+            productID: productID,
+            outcome: outcome,
+            purchaseEpoch: purchaseEpoch
+        )
         #endif
     }
 
@@ -482,8 +487,13 @@ public actor StoreKitPaywallService: PaywallService {
         guard configuration.allProductIDs.contains(productID) else {
             throw StoreKitPaywallError.unconfiguredProduct(productID)
         }
+        let purchaseEpoch = reconcileCacheClearIfNeeded()
         let outcome = try await backend.purchase(productID: productID, confirmIn: scene)
-        return try await completePurchase(productID: productID, outcome: outcome)
+        return try await completePurchase(
+            productID: productID,
+            outcome: outcome,
+            purchaseEpoch: purchaseEpoch
+        )
     }
 
     /// Initiates a StoreKit purchase for a previously fetched ``StoreKitProduct``
@@ -505,7 +515,8 @@ public actor StoreKitPaywallService: PaywallService {
 
     private func completePurchase(
         productID: String,
-        outcome: StoreKitBackendPurchaseOutcome
+        outcome: StoreKitBackendPurchaseOutcome,
+        purchaseEpoch: UInt64
     ) async throws -> StoreKitPurchaseResult {
         switch outcome {
         case .success(let transaction):
@@ -520,10 +531,11 @@ public actor StoreKitPaywallService: PaywallService {
                 )
             }
             await transaction.finish()
-            let purchaseEpoch = reconcileCacheClearIfNeeded()
+            let postFinishEpoch = reconcileCacheClearIfNeeded()
             let currentTime = now()
             let alreadyInvalidated = invalidatedPurchasedTransactionIDs.contains(transaction.id)
-            if !alreadyInvalidated {
+            let shouldPreserveInFlight = postFinishEpoch == purchaseEpoch && !alreadyInvalidated
+            if shouldPreserveInFlight {
                 inFlightPurchasedTransactions[transaction.id] = InFlightPurchase(
                     transaction: transaction,
                     recordedAt: currentTime
@@ -534,7 +546,7 @@ public actor StoreKitPaywallService: PaywallService {
                 let startEpoch = reconcileCacheClearIfNeeded()
                 let generation = beginEvaluation()
                 let included =
-                    (attempt == 0 && startEpoch == purchaseEpoch && !alreadyInvalidated)
+                    (attempt == 0 && startEpoch == purchaseEpoch && shouldPreserveInFlight)
                     ? transaction : nil
                 let snapshot = try await evaluateSnapshot(including: included)
                 try Task.checkCancellation()
@@ -780,6 +792,12 @@ public actor StoreKitPaywallService: PaywallService {
 
         let taskID = UUID()
         trialExpiryTaskID = taskID
+        let initialWallClock: Date =
+            if !snapshot.isPro, let observed = highestObservedClock {
+                max(observed, now())
+            } else {
+                now()
+            }
         let now = self.now
         let sleep = self.sleep
         let monotonicNow = self.monotonicNow
@@ -789,9 +807,9 @@ public actor StoreKitPaywallService: PaywallService {
             // distant expiry dates never overflow `Duration` and wall-clock
             // changes are observed cleanly.
             let maxChunkSeconds: TimeInterval = 86_400
-            var lastWallClock = now()
-            var lastReportedWallClock = lastWallClock
-            var remainingBudget = expiresAt.timeIntervalSince(lastWallClock)
+            var lastWallClock = initialWallClock
+            var lastReportedWallClock = initialWallClock
+            var remainingBudget = expiresAt.timeIntervalSince(initialWallClock)
             while !Task.isCancelled {
                 let current = now()
                 if current < lastWallClock.addingTimeInterval(-rollbackTolerance) {

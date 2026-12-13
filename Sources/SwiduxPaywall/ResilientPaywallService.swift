@@ -388,7 +388,8 @@ public struct ResilientPaywallService: PaywallService {
         if let cached = readCache(),
             let usable = usableSnapshot(
                 from: cached.entry,
-                highestObservedTime: cached.highestObservedTime
+                highestObservedTime: cached.highestObservedTime,
+                observedAt: cached.observedAt
             )
         {
             return usable
@@ -415,6 +416,7 @@ public struct ResilientPaywallService: PaywallService {
                 let usable = service.usableSnapshot(
                     from: cached.entry,
                     highestObservedTime: cached.highestObservedTime,
+                    observedAt: cached.observedAt,
                     source: .cacheSeed
                 )
             {
@@ -459,7 +461,8 @@ public struct ResilientPaywallService: PaywallService {
             if let cached = readCache(),
                 let usable = usableSnapshot(
                     from: cached.entry,
-                    highestObservedTime: cached.highestObservedTime
+                    highestObservedTime: cached.highestObservedTime,
+                    observedAt: cached.observedAt
                 )
             {
                 return usable
@@ -593,7 +596,11 @@ public struct ResilientPaywallService: PaywallService {
     /// Reads the persisted last-known-good, or `nil` when nothing is cached,
     /// reconciling any deferred Keychain clear or write from a prior locked
     /// attempt first so stale data never leaks across lock boundaries.
-    private func readCache() -> (entry: CachedEntitlement, highestObservedTime: Date?)? {
+    private func readCache() -> (
+        entry: CachedEntitlement,
+        highestObservedTime: Date?,
+        observedAt: Date
+    )? {
         ordering.state.withLock { state in
             let currentTime = now()
             switch state.pendingSync {
@@ -621,7 +628,7 @@ public struct ResilientPaywallService: PaywallService {
                 } else {
                     state.pendingSync = .write(entryToPersist)
                 }
-                return (entryToPersist, state.highestObservedTime)
+                return (entryToPersist, state.highestObservedTime, currentTime)
             case nil:
                 switch store.lookup(.lastKnownEntitlement) {
                 case .found(let cached):
@@ -645,7 +652,7 @@ public struct ResilientPaywallService: PaywallService {
                         [state.highestObservedTime, observedHighWater, currentTime]
                         .compactMap { $0 }
                         .max()
-                    return (entryToReturn, state.highestObservedTime)
+                    return (entryToReturn, state.highestObservedTime, currentTime)
                 case .undecodable:
                     _ = store.removeValue(for: .lastKnownEntitlement)
                     return nil
@@ -659,11 +666,12 @@ public struct ResilientPaywallService: PaywallService {
     private func usableSnapshot(
         from cached: CachedEntitlement,
         highestObservedTime: Date?,
+        observedAt: Date,
         source: EntitlementSnapshot.Source = .cache
     ) -> EntitlementSnapshot? {
         cached.usableSnapshot(
             maxCacheAgeInterval: maxCacheAgeInterval,
-            currentTime: now(),
+            currentTime: observedAt,
             highestObservedTime: highestObservedTime,
             source: source
         )

@@ -18,9 +18,10 @@ public import Swidux
 ///   ad-hoc tracks, opt-out toggling.
 ///
 /// Plus auto-identify via an optional ``AnalyticsIdentity``: the plugin
-/// re-evaluates `userID` and `userProperties` each non-analytics dispatch
-/// and fires `service.identify` whenever either side changes;
-/// `service.reset` fires on `userID → nil`. An explicit
+/// re-evaluates `userID` and `userProperties` on non-analytics dispatches,
+/// before explicit `.track` / `.screenView` / `.screenEntered` actions, and
+/// after `.setOptedOut(false)`, firing `service.identify` whenever either side
+/// changes and `service.reset` on `userID → nil`. An explicit
 /// ``AnalyticsAction/identify(userID:properties:)`` naming a different user
 /// than the identity overrides it until the identity's `userID` changes.
 ///
@@ -225,10 +226,12 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         extractionCacheStage = .willReduce
     }
 
-    /// Routes ``AnalyticsAction`` cases and queues their service calls.
-    /// Always returns `nil`: the calls run on the plugin's worker, and
-    /// ``flush()`` is the way to wait for them. Non-analytics actions are
-    /// handled by `afterReduce` (auto-identify) and `didReduce` (mapper).
+    /// Routes ``AnalyticsAction`` cases (including pre-event auto-identify before
+    /// `.track`, `.screenView`, `.screenEntered`, and post-opt-in auto-identify
+    /// after `.setOptedOut(false)`) and queues their service calls. Always
+    /// returns `nil`: the calls run on the plugin's worker, and ``flush()`` is
+    /// the way to wait for them. Non-analytics actions are handled by
+    /// `afterReduce` (auto-identify) and `didReduce` (mapper).
     public func reduce(state: inout RootState, action: RootAction) -> Effect<RootAction>? {
         let cached: AnalyticsAction??
         if extractionCacheStage == .willReduce {

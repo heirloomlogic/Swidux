@@ -116,9 +116,10 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// Pass the same `SecureKeyValueStore` to the plugin's `keyValueStore:`.
     /// Persisted attempt counts, active cooldown metadata, challenge
     /// regeneration counts, and any active unattempted challenge (re-presented on
-    /// the next `.request`) outlive the process when an active cooldown or
-    /// attempt streak survives relaunch; `pendingReason`, live `challenge`, and
-    /// `passedReasons` start fresh.
+    /// the next `.request`) outlive the process whenever no persisted cooldown
+    /// expired between launches (when one did expire between launches,
+    /// `regenerations` resets to `0` and `retainedChallenge` clears);
+    /// `pendingReason`, live `challenge`, and `passedReasons` start fresh.
     ///
     /// - Parameters:
     ///   - store: Secure key-value store holding persisted lockout state.

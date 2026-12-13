@@ -361,7 +361,7 @@ Returning an empty array is the no-op case. Both the pre-reduce and post-reduce 
 
 ## Auto-identify semantics
 
-When configured with an `AnalyticsIdentity`, the plugin re-evaluates both the `userID` and `userProperties` closures each non-analytics dispatch and diffs the pair `(userID, userProperties)` against the last value sent to the service:
+When configured with an `AnalyticsIdentity`, the plugin re-evaluates both the `userID` and `userProperties` closures on every non-analytics dispatch (`afterReduce`), before explicit `.track` / `.screenView` / `.screenEntered` actions, and after `.setOptedOut(false)`, and diffs the pair `(userID, userProperties)` against the last value sent to the service:
 
 - `nil → "u1"` (sign-in): updates `lastIdentifiedUserID` / `lastIdentifiedProperties`, fires `service.identify(userID:"u1", properties:)`.
 - `"u1" → "u2"` (account switch): updates both, fires `service.identify(userID:"u2", properties:)`.
@@ -369,7 +369,7 @@ When configured with an `AnalyticsIdentity`, the plugin re-evaluates both the `u
 - `"u1" → nil` (sign-out): clears both, fires `service.reset()`.
 - Stable userID and stable `userProperties`: no-op.
 
-`userProperties` is re-evaluated every non-analytics dispatch; dictionary equality decides whether to re-fire `identify`. This sends derived people-properties (subscription tier, paywall entitlements, feature flags) without any explicit `.identify` plumbing. Each call carries the current dictionary; a key you stop returning is omitted, not deleted, so it keeps its last value on the profile unless you return `.null` for it.
+`userProperties` is re-evaluated automatically alongside `userID` (on non-analytics dispatches, before explicit `.track` / `.screenView` / `.screenEntered` events, and after `.setOptedOut(false)`); dictionary equality decides whether to re-fire `identify`. This sends derived people-properties (subscription tier, paywall entitlements, feature flags) without any explicit `.identify` plumbing. Each call carries the current dictionary; a key you stop returning is omitted, not deleted, so it keeps its last value on the profile unless you return `.null` for it.
 
 When opted out, auto-identify is paused: neither `lastIdentifiedUserID` nor `lastIdentifiedProperties` is updated. Opting back in immediately re-establishes derived identity behind the consent hook.
 

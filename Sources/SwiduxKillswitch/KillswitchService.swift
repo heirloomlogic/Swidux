@@ -72,8 +72,8 @@ public struct KillswitchService: Sendable {
     /// Production factory that fetches from a URL endpoint and caches to
     /// the system Caches directory.
     ///
-    /// The endpoint must be HTTPS (`http` is allowed only for `localhost` /
-    /// `127.0.0.1` development servers) — the killswitch is a remote control
+    /// The endpoint must be HTTPS (`http` is allowed only for `localhost`,
+    /// `127.0.0.1`, or `::1` development servers) — the killswitch is a remote control
     /// channel and must not be tamperable in transit, regardless of the host
     /// app's ATS configuration. The transfer is aborted the moment the response
     /// body exceeds 64 KB (it is streamed, never fully buffered past the cap),

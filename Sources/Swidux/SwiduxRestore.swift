@@ -23,8 +23,9 @@
 /// - An optional, array, dictionary, or set of a ``SwiduxObservable`` type
 ///   honors the same opt-out: an opted-out type is kept whole. Otherwise an
 ///   optional recurses when both sides hold a value, a dictionary recurses for
-///   matching keys when its value type participates in undo, and arrays/sets take
-///   the snapshot's elements.
+///   matching keys when its value type participates in undo, an array of
+///   `Identifiable` elements recurses for matching IDs, and non-`Identifiable`
+///   arrays/sets take the snapshot's elements.
 /// - Anything else is the snapshot's value.
 ///
 /// ## Why values rather than `inout`

@@ -1074,16 +1074,18 @@ struct KillswitchPluginTests {
             },
             loadCached: { raceDisk.withLock { $0 } },
             saveCached: { config in
+                let version = config.minimumSupportedVersion ?? ""
                 let isFirstSave = savedOrder.withLock { list in
                     let first = list.isEmpty
-                    list.append(config.minimumSupportedVersion ?? "")
+                    list.append("start:\(version)")
                     return first
                 }
-                raceDisk.withLock { $0 = config }
                 if isFirstSave {
                     enteredSave.continuation.yield()
-                    allowSaveToFinish.wait()
+                    _ = allowSaveToFinish.wait(timeout: .now() + .seconds(2))
                 }
+                raceDisk.withLock { $0 = config }
+                savedOrder.withLock { $0.append("end:\(version)") }
             },
             cacheLifetime: .seconds(3600)
         )
@@ -1110,7 +1112,10 @@ struct KillswitchPluginTests {
         for await _ in secondFetchStarted.stream { break }
         allowSaveToFinish.signal()
         try await raceStore.waitForEffects()
-        #expect(savedOrder.withLock { $0 } == ["1.0.0", "9.9.9"])
+        #expect(
+            savedOrder.withLock { $0 }
+                == ["start:1.0.0", "end:1.0.0", "start:9.9.9", "end:9.9.9"]
+        )
         #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
         #expect(raceStore.killswitch.verdict != .allowed)
 

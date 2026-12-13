@@ -1123,6 +1123,42 @@ struct PaywallOrderingTests {
             _ = try await forwardResilient.customerInfo()
         }
     }
+
+    @Test("ResilientPaywallService offline fallback shares one now() read between readCache and usableSnapshot")
+    func offlineFallbackUsesSingleNowObservation() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let kv = InMemoryKeyValueStore()
+        kv.setValue(
+            CachedEntitlement(
+                isPro: true,
+                hasPermanentLicense: false,
+                cachedAt: t0,
+                lastSeenAt: t0.addingTimeInterval(585)
+            ),
+            for: .lastKnownEntitlement
+        )
+        let readTimes = Mutex([
+            t0.addingTimeInterval(599.999),
+            t0.addingTimeInterval(600.001),
+        ])
+        let callCount = Mutex(0)
+        let resilient = ResilientPaywallService(
+            base: AlwaysFailingOrderingPaywallService(),
+            store: kv,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(600),
+            now: {
+                callCount.withLock { $0 += 1 }
+                return readTimes.withLock { times in
+                    times.count > 1 ? times.removeFirst() : times[0]
+                }
+            }
+        )
+
+        let snapshot = try await resilient.customerInfo()
+        #expect(snapshot.isPro == true)
+        #expect(callCount.withLock { $0 } == 1)
+    }
 }
 
 private struct AlwaysFailingOrderingPaywallService: PaywallService {
