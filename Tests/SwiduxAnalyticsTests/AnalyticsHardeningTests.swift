@@ -45,21 +45,25 @@ private func reduceHardeningApp(
 
 private actor BarrierBlockingService: AnalyticsService {
     let recorder = RecordingAnalyticsService()
-    private var firstStartedContinuation: CheckedContinuation<Void, Never>?
-    private var afterStartedContinuation: CheckedContinuation<Void, Never>?
     private var releaseFirstContinuation: CheckedContinuation<Void, Never>?
     private var firstStarted = false
     private var firstReleased = false
     private var afterStarted = false
 
-    func waitForFirstStarted() async {
-        guard !firstStarted else { return }
-        await withCheckedContinuation { firstStartedContinuation = $0 }
+    func waitForFirstStarted(timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !firstStarted {
+            guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
-    func waitForAfterStarted() async {
-        guard !afterStarted else { return }
-        await withCheckedContinuation { afterStartedContinuation = $0 }
+    func waitForAfterStarted(timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !afterStarted {
+            guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func releaseFirst() {
@@ -72,14 +76,10 @@ private actor BarrierBlockingService: AnalyticsService {
         await recorder.track(event)
         if event.name == "before_flush" {
             firstStarted = true
-            firstStartedContinuation?.resume()
-            firstStartedContinuation = nil
             guard !firstReleased else { return }
             await withCheckedContinuation { releaseFirstContinuation = $0 }
         } else if event.name == "after_flush" {
             afterStarted = true
-            afterStartedContinuation?.resume()
-            afterStartedContinuation = nil
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
             }
@@ -104,12 +104,14 @@ private actor BarrierBlockingService: AnalyticsService {
 }
 
 private actor HangingServiceFlushService: AnalyticsService {
-    private var flushStartedContinuation: CheckedContinuation<Void, Never>?
     private var flushStarted = false
 
-    func waitForFlushStarted() async {
-        guard !flushStarted else { return }
-        await withCheckedContinuation { flushStartedContinuation = $0 }
+    func waitForFlushStarted(timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !flushStarted {
+            guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func track(_ event: AnalyticsEvent) async {}
@@ -119,8 +121,6 @@ private actor HangingServiceFlushService: AnalyticsService {
 
     func flush() async {
         flushStarted = true
-        flushStartedContinuation?.resume()
-        flushStartedContinuation = nil
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(60))
         }
@@ -290,22 +290,27 @@ struct AnalyticsHardeningTests {
             service: service
         )
         let store = makeStore(plugin: plugin)
+        defer {
+            plugin.cancel()
+            Task { await service.releaseFirst() }
+        }
 
         store.send(.analytics(.track(AnalyticsEvent("before_flush"))))
-        await service.waitForFirstStarted()
+        try await service.waitForFirstStarted()
 
         let flushTask = Task { @MainActor in
             await plugin.flush()
         }
-        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
+        defer { flushTask.cancel() }
+        try #require(await poll(until: { plugin.parkedFlushWaiterCount == 1 }))
 
         // Enqueue work that hangs forever if picked up by the worker after `flush()` began.
         store.send(.analytics(.track(AnalyticsEvent("after_flush"))))
         await service.releaseFirst()
-        await service.waitForAfterStarted()
+        try await service.waitForAfterStarted()
 
         // `flush()` still completes without waiting for `after_flush`.
-        await flushTask.value
+        try await awaitWithTimeout(task: flushTask)
         #expect(await service.recorder.eventNames == ["before_flush", "after_flush"])
         #expect(await service.recorder.flushCount == 1)
 
@@ -322,6 +327,7 @@ struct AnalyticsHardeningTests {
             },
             service: HangingAnalyticsService()
         )
+        defer { plugin.cancel() }
         var state = HardeningAppState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
 
@@ -331,17 +337,21 @@ struct AnalyticsHardeningTests {
         let unboundedFlushTask = Task { @MainActor in
             await plugin.flush()
         }
-        try await poll(until: { plugin.parkedFlushWaiterCount == 2 })
+        defer {
+            extremeFlushTask.cancel()
+            unboundedFlushTask.cancel()
+        }
+        try #require(await poll(until: { plugin.parkedFlushWaiterCount == 2 }))
 
         plugin.cancel()
-        let extremeResult = await extremeFlushTask.value
+        let extremeResult = try await awaitWithTimeout(task: extremeFlushTask)
         #expect(extremeResult == false)
-        await unboundedFlushTask.value
+        try await awaitWithTimeout(task: unboundedFlushTask)
         #expect(plugin.queuedCallCount == 0)
     }
 
     @Test("cancel unblocks a caller already awaiting service.flush()")
-    func cancelUnblocksInProgressServiceFlush() async {
+    func cancelUnblocksInProgressServiceFlush() async throws {
         let hangingFlush = HangingServiceFlushService()
         let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
             state: \.analytics,
@@ -351,13 +361,15 @@ struct AnalyticsHardeningTests {
             },
             service: hangingFlush
         )
+        defer { plugin.cancel() }
 
         let flushTask = Task { @MainActor in
             await plugin.flush()
         }
-        await hangingFlush.waitForFlushStarted()
+        defer { flushTask.cancel() }
+        try await hangingFlush.waitForFlushStarted()
         plugin.cancel()
-        await flushTask.value
+        try await awaitWithTimeout(task: flushTask)
     }
 
     @Test("ConsoleAnalyticsService sanitizes control chars, caps long strings, and tolerates non-finite doubles")

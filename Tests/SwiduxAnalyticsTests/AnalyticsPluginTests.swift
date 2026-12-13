@@ -920,11 +920,12 @@ struct AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
 
         let task = Task { await plugin.flush() }
-        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
+        defer { task.cancel() }
+        try #require(await poll(until: { plugin.parkedFlushWaiterCount == 1 }))
         let clock = ContinuousClock()
-        let elapsed = await clock.measure {
+        let elapsed = try await clock.measure {
             task.cancel()
-            await task.value
+            try await awaitWithTimeout(task: task)
         }
 
         #expect(elapsed < .seconds(2))
@@ -939,11 +940,13 @@ struct AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
 
         let task = Task { await plugin.flush(timeout: .seconds(30)) }
-        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
+        defer { task.cancel() }
+        try #require(await poll(until: { plugin.parkedFlushWaiterCount == 1 }))
         let clock = ContinuousClock()
-        let elapsed = await clock.measure {
+        let elapsed = try await clock.measure {
             task.cancel()
-            #expect(await task.value == false)
+            let result = try await awaitWithTimeout(task: task)
+            #expect(result == false)
         }
 
         #expect(elapsed < .seconds(2))
@@ -1228,6 +1231,11 @@ struct AnalyticsPluginTests {
                 }
             }
         )
+        defer {
+            releaseFirst.continuation.finish()
+            firstEntered.continuation.finish()
+            plugin.cancel()
+        }
         var state = TestState()
 
         // Enqueue W1 <- W2 chained withdrawal hooks + queued reset, then an
@@ -1238,13 +1246,13 @@ struct AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("dropped"))))
         _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "dropped-user")))
 
-        for await _ in firstEntered.stream { break }
+        try await waitForSignal(firstEntered.stream)
         plugin.cancel()
         releaseFirst.continuation.yield()
         releaseFirst.continuation.finish()
         firstEntered.continuation.finish()
 
-        await plugin.flush()
+        #expect(await plugin.flush(timeout: .seconds(2)))
         #expect(consentLog.withLock { $0 } == [1, 2])
         #expect(grantLog.withLock { $0 }.isEmpty)
         #expect(await service.resetCount == 1)
@@ -1253,17 +1261,21 @@ struct AnalyticsPluginTests {
     }
 
     @Test("plugin.cancel marks unconfirmed identify dirty so the next dispatch resyncs")
-    func cancelMarksUnconfirmedIdentifyForResync() async {
+    func cancelMarksUnconfirmedIdentifyForResync() async throws {
         let service = StallingIdentifyAnalyticsService()
         let plugin = makePlugin(
             service: service,
             identity: AnalyticsIdentity<TestState>(userID: \.userID)
         )
+        defer {
+            plugin.cancel()
+            Task { await service.releaseIdentify() }
+        }
         var state = TestState()
         state.userID = "u-resync"
 
         plugin.afterReduce(state: &state, action: .incrementBy(1))
-        await service.identifyStarted()
+        try await service.identifyStarted()
         #expect(state.analytics.lastIdentifiedUserID == "u-resync")
 
         plugin.cancel()
@@ -1271,7 +1283,7 @@ struct AnalyticsPluginTests {
 
         // State still holds "u-resync", yet the interrupted identify triggers a fresh sync.
         plugin.afterReduce(state: &state, action: .incrementBy(2))
-        await plugin.flush()
+        #expect(await plugin.flush(timeout: .seconds(2)))
         let calls = await service.recorder.identifyCalls
         #expect(calls.filter { $0.userID == "u-resync" }.count == 2)
     }
@@ -1279,14 +1291,16 @@ struct AnalyticsPluginTests {
 
 private actor StallingIdentifyAnalyticsService: AnalyticsService {
     let recorder = RecordingAnalyticsService()
-    private var startedContinuation: CheckedContinuation<Void, Never>?
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var hasStarted = false
     private var hasReleased = false
 
-    func identifyStarted() async {
-        guard !hasStarted else { return }
-        await withCheckedContinuation { startedContinuation = $0 }
+    func identifyStarted(timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !hasStarted {
+            guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func releaseIdentify() {
@@ -1303,10 +1317,14 @@ private actor StallingIdentifyAnalyticsService: AnalyticsService {
         await recorder.identify(userID: userID, properties: properties)
         if !hasStarted {
             hasStarted = true
-            startedContinuation?.resume()
-            startedContinuation = nil
             if !hasReleased {
-                await withCheckedContinuation { releaseContinuation = $0 }
+                await withCheckedContinuation { continuation in
+                    if hasReleased {
+                        continuation.resume()
+                    } else {
+                        releaseContinuation = continuation
+                    }
+                }
             }
         }
     }

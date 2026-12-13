@@ -49,7 +49,9 @@ struct FeatureFlagsDiagnosticsTests {
 
     @Test("a refresh the plugin timed out is logged")
     func timedOutRefreshIsLogged() async throws {
-        let plugin = makePlugin(service: HangingFeatureFlagsService(), fetchTimeout: .milliseconds(50))
+        let service = HangingFeatureFlagsService()
+        defer { service.release() }
+        let plugin = makePlugin(service: service, fetchTimeout: .milliseconds(50))
         var state = TestState()
 
         try await refresh(plugin, state: &state)

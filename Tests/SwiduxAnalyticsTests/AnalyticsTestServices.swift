@@ -53,9 +53,9 @@ actor StallingAnalyticsService: AnalyticsService {
         parked.removeAll()
     }
 
-    /// Suspends until a `track` call has parked.
-    func trackStarted() async {
-        for await _ in trackParked.stream { break }
+    /// Suspends until a `track` call has parked, or throws on timeout.
+    func trackStarted(timeout: Duration = .seconds(2)) async throws {
+        try await waitForSignal(trackParked.stream, timeout: timeout)
     }
 
     func setOptedOut(_ optedOut: Bool) async {
@@ -101,12 +101,57 @@ actor HangingAnalyticsService: AnalyticsService {
     func flush() async { await hang() }
 }
 
+/// Thrown when a test signal or background task fails to settle within its timeout.
+struct AnalyticsTestTimeoutError: Error {}
+
+/// Awaits the next element on `stream`, failing with ``AnalyticsTestTimeoutError`` after `timeout`.
+func waitForSignal(
+    _ stream: AsyncStream<Void>,
+    timeout: Duration = .seconds(2)
+) async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            guard await iterator.next() != nil else {
+                throw AnalyticsTestTimeoutError()
+            }
+        }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw AnalyticsTestTimeoutError()
+        }
+        defer { group.cancelAll() }
+        _ = try await group.next()
+    }
+}
+
+/// Awaits `task.value` with an upper bound, failing with ``AnalyticsTestTimeoutError`` on timeout.
+func awaitWithTimeout<T: Sendable>(
+    _ timeout: Duration = .seconds(2),
+    task: Task<T, Never>
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { await task.value }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw AnalyticsTestTimeoutError()
+        }
+        defer { group.cancelAll() }
+        guard let value = try await group.next() else {
+            throw AnalyticsTestTimeoutError()
+        }
+        return value
+    }
+}
+
 /// Polls `condition` on the main actor until it holds or `timeout` elapses.
 @MainActor
-func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
-    var waited = Duration.zero
-    while !condition(), waited < timeout {
+@discardableResult
+func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        guard ContinuousClock.now < deadline else { return false }
         try await Task.sleep(for: .milliseconds(5))
-        waited += .milliseconds(5)
     }
+    return true
 }
