@@ -136,4 +136,46 @@ struct DevPaywallUITests {
         binding.wrappedValue = false
         #expect(dismissCount == 1)
     }
+
+    @Test("DevPaywallView formats trial summary and VoiceOver accessibility values")
+    func devPaywallFormatsTrialAccessibility() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+
+        #expect(DevPaywallView.trialSummary(for: .none, now: now) == "—")
+        #expect(DevPaywallView.trialAccessibilityValue(for: .none, now: now) == "None")
+
+        let oneDayTrial = TrialStatus.active(
+            startedAt: now.addingTimeInterval(-86_400),
+            expiresAt: now.addingTimeInterval(3_600)
+        )
+        #expect(DevPaywallView.trialSummary(for: oneDayTrial, now: now) == "Active (1d left)")
+        #expect(
+            DevPaywallView.trialAccessibilityValue(for: oneDayTrial, now: now)
+                == "Active, 1 day left"
+        )
+
+        let sevenDayTrial = TrialStatus.active(
+            startedAt: now,
+            expiresAt: now.addingTimeInterval(7 * 86_400)
+        )
+        #expect(DevPaywallView.trialSummary(for: sevenDayTrial, now: now) == "Active (7d left)")
+        #expect(
+            DevPaywallView.trialAccessibilityValue(for: sevenDayTrial, now: now)
+                == "Active, 7 days left"
+        )
+
+        let zeroDayTrial = TrialStatus.active(
+            startedAt: now.addingTimeInterval(-86_400),
+            expiresAt: now
+        )
+        #expect(DevPaywallView.trialSummary(for: zeroDayTrial, now: now) == "Active (0d left)")
+        #expect(
+            DevPaywallView.trialAccessibilityValue(for: zeroDayTrial, now: now)
+                == "Active, 0 days left"
+        )
+
+        let expiredTrial = TrialStatus.expired(endedAt: now.addingTimeInterval(-86_400))
+        #expect(DevPaywallView.trialSummary(for: expiredTrial, now: now) == "Expired")
+        #expect(DevPaywallView.trialAccessibilityValue(for: expiredTrial, now: now) == "Expired")
+    }
 }
