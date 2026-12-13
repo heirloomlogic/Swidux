@@ -53,7 +53,6 @@ extension View {
                 sliceKeyPath: flags,
                 flagKey: flag.key,
                 bucketingID: bucketingID,
-                tracksIdentity: true,
                 makeRecordAction: { action(.recordExposure(of: flag, bucketingID: bucketingID)) }
             )
         )
@@ -85,7 +84,6 @@ extension View {
                 sliceKeyPath: flags,
                 flagKey: flag.key,
                 bucketingID: bucketingID,
-                tracksIdentity: true,
                 makeRecordAction: { action(.recordExposure(of: flag, bucketingID: bucketingID)) }
             )
         )
@@ -112,7 +110,6 @@ extension View {
                 sliceKeyPath: flags,
                 flagKey: flag.key,
                 bucketingID: nil,
-                tracksIdentity: false,
                 makeRecordAction: { action(.recordExposure(of: flag)) }
             )
         )
@@ -123,6 +120,7 @@ struct ExposureSliceKey: Equatable {
     let scopedDefinition: FlagDefinition?
     let scopedOverride: FlagValue?
     let effectiveBucketingID: String?
+    let exposureEpoch: UInt64
 }
 
 struct ExposureTrigger: Equatable {
@@ -159,7 +157,6 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
     let sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>
     let flagKey: String
     let bucketingID: String?
-    let tracksIdentity: Bool
     let makeRecordAction: @MainActor () -> RootAction
 
     @SwiftUI.State private var gate = ExposureVisibilityGate()
@@ -169,8 +166,7 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
             for: store,
             sliceKeyPath: sliceKeyPath,
             flagKey: flagKey,
-            bucketingID: bucketingID,
-            tracksIdentity: tracksIdentity
+            bucketingID: bucketingID
         )
         content
             .onAppear {
@@ -192,23 +188,19 @@ struct ExposureModifier<RootState: SwiduxObservable, RootAction: Sendable>: View
         for store: Store<RootState, RootAction>,
         sliceKeyPath: KeyPath<RootState.Observer, FeatureFlagsStateObserver>,
         flagKey: String,
-        bucketingID: String?,
-        tracksIdentity: Bool = true
+        bucketingID: String?
     ) -> ExposureTrigger {
         let observer = store.observer[keyPath: sliceKeyPath]
-        let effectiveID: String? =
-            if tracksIdentity {
-                FeatureFlagsState.normalizedIdentity(bucketingID) ?? observer.defaultBucketingID
-            } else {
-                nil
-            }
+        let effectiveID =
+            FeatureFlagsState.normalizedIdentity(bucketingID) ?? observer.defaultBucketingID
         return ExposureTrigger(
             storeID: ObjectIdentifier(store),
             flagKey: flagKey,
             slice: ExposureSliceKey(
                 scopedDefinition: observer.config.flags[flagKey],
                 scopedOverride: observer.localOverrides[flagKey],
-                effectiveBucketingID: effectiveID
+                effectiveBucketingID: effectiveID,
+                exposureEpoch: observer.exposureEpoch
             )
         )
     }

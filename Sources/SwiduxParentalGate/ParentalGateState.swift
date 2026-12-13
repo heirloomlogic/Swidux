@@ -3,8 +3,15 @@
 //  SwiduxParentalGate
 //
 
+import Darwin
 public import Foundation
 public import Swidux
+
+/// Monotonic raw seconds since an arbitrary epoch (continues ticking while asleep).
+@usableFromInline
+func parentalGateMonotonicSeconds() -> TimeInterval {
+    TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+}
 
 /// The state for a parental gate challenge flow.
 ///
@@ -38,6 +45,16 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// Synced by ``ParentalGatePlugin`` to compute ``canRegenerate`` without
     /// breaking ``Equatable`` comparisons inside `TestStore`.
     var maxRegenerations: Int = 2
+    /// Retains the active challenge across `.dismiss`/`.request` or reason switches
+    /// so cycling the sheet cannot farm an easier question without counting toward
+    /// ``regenerations``.
+    var retainedChallenge: MathChallenge? = nil
+    /// Marks that `.hydrated(from:now:systemUptime:)` hit `.unreadable` (e.g. a
+    /// locked keychain before first unlock) and should retry before staging writes.
+    var needsHydrationRetry: Bool = false
+    /// Monotonically incremented on each rejected answer so host UIs can surface
+    /// wrong-answer feedback even when `cooldown == .zero` wraps `attempts` to `0`.
+    var rejectionCount: UInt64 = 0
 
     /// Creates a parental-gate state with default values.
     ///
@@ -99,29 +116,38 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// - Parameters:
     ///   - store: Secure key-value store holding persisted lockout state.
     ///   - now: Reference wall-clock timestamp used to prune expired cooldowns.
-    ///   - systemUptime: Monotonic uptime since boot (`ProcessInfo.processInfo.systemUptime`).
+    ///   - systemUptime: Monotonic clock seconds (`CLOCK_MONOTONIC_RAW`).
     /// - Returns: Hydrated ``ParentalGateState``.
     public static func hydrated(
         from store: any SecureKeyValueStore,
         now: Date = Date(),
-        systemUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+        systemUptime: TimeInterval = parentalGateMonotonicSeconds()
     ) -> ParentalGateState {
         switch store.lookup(.parentalGateLockout) {
-        case .missing, .unreadable:
+        case .missing:
             return ParentalGateState()
+        case .unreadable:
+            var deferred = ParentalGateState()
+            deferred.needsHydrationRetry = true
+            return deferred
         case .undecodable:
             _ = store.removeValue(for: .parentalGateLockout)
             return ParentalGateState()
         case .found(let lockout):
             let cooldown = reconciledCooldown(for: lockout, now: now, systemUptime: systemUptime)
-            return ParentalGateState(
+            let cooldownExpiredBetweenLaunches = lockout.cooldownUntil != nil && cooldown == nil
+            var state = ParentalGateState(
                 attempts: max(0, lockout.attempts),
-                cooldownUntil: cooldown
+                cooldownUntil: cooldown,
+                regenerations: cooldownExpiredBetweenLaunches
+                    ? 0 : max(0, lockout.regenerations ?? 0)
             )
+            state.retainedChallenge = cooldownExpiredBetweenLaunches ? nil : lockout.activeChallenge
+            return state
         }
     }
 
-    private static func reconciledCooldown(
+    static func reconciledCooldown(
         for lockout: ParentalGateLockout,
         now: Date,
         systemUptime: TimeInterval
@@ -171,6 +197,8 @@ struct ParentalGateLockout: Codable, Equatable, Sendable {
     var cooldownUntil: Date?
     var cooldownStartedAtUptime: TimeInterval?
     var cooldownDuration: TimeInterval?
+    var regenerations: Int?
+    var activeChallenge: MathChallenge?
 
     init(
         _ state: ParentalGateState,
@@ -181,6 +209,8 @@ struct ParentalGateLockout: Codable, Equatable, Sendable {
         cooldownUntil = state.cooldownUntil
         self.cooldownStartedAtUptime = state.cooldownUntil == nil ? nil : cooldownStartedAtUptime
         self.cooldownDuration = state.cooldownUntil == nil ? nil : cooldownDuration
+        regenerations = state.regenerations > 0 ? state.regenerations : nil
+        activeChallenge = state.challenge ?? state.retainedChallenge
     }
 }
 

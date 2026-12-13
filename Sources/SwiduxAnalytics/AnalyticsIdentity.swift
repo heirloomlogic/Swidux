@@ -33,6 +33,8 @@ public struct AnalyticsIdentity<State>: Sendable {
     /// returned dictionary differs from the last value sent.
     public let userProperties: @MainActor (State) -> [String: AnalyticsValue]
 
+    private let evaluator: (@MainActor (State) -> IdentityEvaluation)?
+
     /// Creates an identity source with explicit closures.
     public init(
         userID: @escaping @MainActor (State) -> String?,
@@ -40,7 +42,36 @@ public struct AnalyticsIdentity<State>: Sendable {
     ) {
         self.userID = userID
         self.userProperties = userProperties
+        self.evaluator = nil
     }
+
+    private init(
+        userID: @escaping @MainActor (State) -> String?,
+        userProperties: @escaping @MainActor (State) -> [String: AnalyticsValue],
+        evaluator: @escaping @MainActor (State) -> IdentityEvaluation
+    ) {
+        self.userID = userID
+        self.userProperties = userProperties
+        self.evaluator = evaluator
+    }
+
+    @MainActor
+    func evaluate(_ state: State) -> IdentityEvaluation {
+        if let evaluator {
+            return evaluator(state)
+        }
+        return IdentityEvaluation(
+            userID: userID(state),
+            projectionGeneration: nil,
+            resolveProperties: { userProperties(state) }
+        )
+    }
+}
+
+struct IdentityEvaluation {
+    let userID: String?
+    let projectionGeneration: UInt64?
+    let resolveProperties: @MainActor () -> [String: AnalyticsValue]
 }
 
 extension AnalyticsIdentity {
@@ -100,6 +131,13 @@ extension AnalyticsIdentity {
             },
             userProperties: { state in
                 cache.userProperties(for: projection(state), compute: userProperties)
+            },
+            evaluator: { state in
+                cache.evaluate(
+                    for: projection(state),
+                    computeUserID: userID,
+                    computeProperties: userProperties
+                )
             }
         )
     }
@@ -107,21 +145,33 @@ extension AnalyticsIdentity {
 
 @MainActor
 private final class ObservedIdentityCache<Projection: Equatable> {
-    private var lastUserIDProjection: Projection?
-    private var lastUserID: String??
-    private var lastPropertiesProjection: Projection?
-    private var lastProperties: [String: AnalyticsValue]?
+    private var lastProjection: Projection?
+    private var projectionGeneration: UInt64 = 0
+    private var hasUserID = false
+    private var cachedUserID: String?
+    private var hasProperties = false
+    private var cachedProperties: [String: AnalyticsValue] = [:]
+
+    private func syncProjection(_ projection: Projection) {
+        if lastProjection != projection {
+            lastProjection = projection
+            projectionGeneration &+= 1
+            hasUserID = false
+            hasProperties = false
+        }
+    }
 
     func userID(
         for projection: Projection,
         compute: @MainActor (Projection) -> String?
     ) -> String? {
-        if lastUserIDProjection == projection, let cached = lastUserID {
-            return cached
+        syncProjection(projection)
+        if hasUserID {
+            return cachedUserID
         }
         let nextID = compute(projection)
-        lastUserIDProjection = projection
-        lastUserID = .some(nextID)
+        cachedUserID = nextID
+        hasUserID = true
         return nextID
     }
 
@@ -129,12 +179,29 @@ private final class ObservedIdentityCache<Projection: Equatable> {
         for projection: Projection,
         compute: @MainActor (Projection) -> [String: AnalyticsValue]
     ) -> [String: AnalyticsValue] {
-        if lastPropertiesProjection == projection, let cached = lastProperties {
-            return cached
+        syncProjection(projection)
+        if hasProperties {
+            return cachedProperties
         }
         let nextProperties = compute(projection)
-        lastPropertiesProjection = projection
-        lastProperties = nextProperties
+        cachedProperties = nextProperties
+        hasProperties = true
         return nextProperties
+    }
+
+    func evaluate(
+        for projection: Projection,
+        computeUserID: @MainActor (Projection) -> String?,
+        computeProperties: @escaping @MainActor (Projection) -> [String: AnalyticsValue]
+    ) -> IdentityEvaluation {
+        let resolvedID = userID(for: projection, compute: computeUserID)
+        let gen = projectionGeneration
+        return IdentityEvaluation(
+            userID: resolvedID,
+            projectionGeneration: gen,
+            resolveProperties: {
+                self.userProperties(for: projection, compute: computeProperties)
+            }
+        )
     }
 }

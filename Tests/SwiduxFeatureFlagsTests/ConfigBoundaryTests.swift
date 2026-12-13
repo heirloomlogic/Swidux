@@ -65,5 +65,32 @@ struct ConfigBoundaryTests {
         let mixedJSON = #"{"version":1,"flags":{"ok":{"type":"boolean","rollout":100},\#(unknownEntries)}}"#
         let decoded = try JSONDecoder().decode(FeatureFlagsConfig.self, from: Data(mixedJSON.utf8))
         #expect(decoded.flags == ["ok": .boolean(rollout: 100)])
+
+        // Trailing malformed entry past maxFlagCount must reject on the count limit before decoding.
+        let overflowTrailing =
+            (0...FeatureFlagsConfig.maxFlagCount)
+            .map { index -> String in
+                index == FeatureFlagsConfig.maxFlagCount
+                    ? #""z_bad":{"type":"boolean","rollout":"not_an_int"}"#
+                    : #""k\#(index)":{"type":"boolean","rollout":50}"#
+            }
+            .joined(separator: ",")
+        let overflowJSON = #"{"version":1,"flags":{\#(overflowTrailing)}}"#
+        do {
+            _ = try JSONDecoder().decode(FeatureFlagsConfig.self, from: Data(overflowJSON.utf8))
+            Issue.record("Expected count-cap DecodingError")
+        } catch DecodingError.dataCorrupted(let context) {
+            #expect(context.debugDescription.contains("exceeds"))
+        }
+
+        // Control chars in invalid flag keys are sanitized in validationErrors().
+        let dirtyConfig = FeatureFlagsConfig(
+            version: 1,
+            flags: ["bad\n\u{202E}flag": .boolean(rollout: 150)]
+        )
+        let validation = dirtyConfig.validationErrors()
+        #expect(validation.count == 1)
+        #expect(!validation[0].contains("\n"))
+        #expect(!validation[0].contains("\u{202E}"))
     }
 }

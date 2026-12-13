@@ -51,17 +51,28 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
             )
         }
         self.version = version
-        let entries = try container.decode([String: Entry].self, forKey: .flags)
-        guard entries.count <= Self.maxFlagCount else {
+        let flagsContainer = try container.nestedContainer(
+            keyedBy: DynamicCodingKey.self,
+            forKey: .flags
+        )
+        let keys = flagsContainer.allKeys
+        guard keys.count <= Self.maxFlagCount else {
             throw DecodingError.dataCorruptedError(
                 forKey: .flags,
                 in: container,
                 debugDescription: "feature-flags config exceeds \(Self.maxFlagCount) flags"
             )
         }
+        var decodedFlags: [String: FlagDefinition] = [:]
+        decodedFlags.reserveCapacity(keys.count)
         var unknownEntries: [(key: String, type: String)] = []
-        for (key, entry) in entries where entry.definition == nil {
-            unknownEntries.append((key: key, type: entry.type))
+        for key in keys {
+            let entry = try flagsContainer.decode(Entry.self, forKey: key)
+            if let definition = entry.definition {
+                decodedFlags[key.stringValue] = definition
+            } else {
+                unknownEntries.append((key: key.stringValue, type: entry.type))
+            }
         }
         if !unknownEntries.isEmpty {
             unknownEntries.sort { $0.key < $1.key }
@@ -82,12 +93,19 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
                 )
             }
         }
-        self.flags = entries.compactMapValues(\.definition)
+        self.flags = decodedFlags
     }
 
     private enum CodingKeys: String, CodingKey { case version, flags }
 
-    private static func sanitizeDiagnostic(_ raw: String, maxLength: Int = 128) -> String {
+    private struct DynamicCodingKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    static func sanitizeDiagnostic(_ raw: String, maxLength: Int = 128) -> String {
         var result = ""
         result.reserveCapacity(min(raw.count, maxLength))
         var count = 0
@@ -120,35 +138,36 @@ public struct FeatureFlagsConfig: Sendable, Equatable, Hashable, Codable {
         }
         for key in flags.keys.sorted() {
             guard let definition = flags[key] else { continue }
+            let safeKey = Self.sanitizeDiagnostic(key)
             switch definition {
             case .boolean(let rollout):
                 if !(0...100).contains(rollout) {
                     errors.append(
-                        "Feature flag '\(key)' has invalid boolean rollout \(rollout) (must be in 0...100)."
+                        "Feature flag '\(safeKey)' has invalid boolean rollout \(rollout) (must be in 0...100)."
                     )
                 }
             case .variant(let variants):
                 if variants.isEmpty {
-                    errors.append("Feature flag '\(key)' has no variants.")
+                    errors.append("Feature flag '\(safeKey)' has no variants.")
                 } else if variants.count > 256 {
-                    errors.append("Feature flag '\(key)' exceeds 256 variants.")
+                    errors.append("Feature flag '\(safeKey)' exceeds 256 variants.")
                 } else if !variants.allSatisfy({ (0...100).contains($0.weight) }) {
-                    errors.append("Feature flag '\(key)' has variant weight outside 0...100.")
+                    errors.append("Feature flag '\(safeKey)' has variant weight outside 0...100.")
                 } else {
                     let total = variants.reduce(0) { min(101, $0 + $1.weight) }
                     if total > 100 {
                         errors.append(
-                            "Feature flag '\(key)' variant weights exceeded 100."
+                            "Feature flag '\(safeKey)' variant weights exceeded 100."
                         )
                     } else if total != 100 {
                         errors.append(
-                            "Feature flag '\(key)' variant weights must sum to 100 (got \(total))."
+                            "Feature flag '\(safeKey)' variant weights must sum to 100 (got \(total))."
                         )
                     }
                 }
             case .value(let value):
                 if !value.isFinite {
-                    errors.append("Feature flag '\(key)' contains a non-finite Double.")
+                    errors.append("Feature flag '\(safeKey)' contains a non-finite Double.")
                 }
             }
         }
@@ -270,7 +289,28 @@ public enum FlagDefinition: Sendable, Equatable, Hashable, Codable {
             }
             self = .boolean(rollout: rollout)
         case .variant:
-            let variants = try container.decode([Variant].self, forKey: .variants)
+            var variantsContainer = try container.nestedUnkeyedContainer(forKey: .variants)
+            if let count = variantsContainer.count, count > 256 {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .variants,
+                    in: container,
+                    debugDescription: "variant flag may declare at most 256 variants"
+                )
+            }
+            var variants: [Variant] = []
+            if let count = variantsContainer.count {
+                variants.reserveCapacity(min(count, 256))
+            }
+            while !variantsContainer.isAtEnd {
+                guard variants.count < 256 else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .variants,
+                        in: container,
+                        debugDescription: "variant flag may declare at most 256 variants"
+                    )
+                }
+                variants.append(try variantsContainer.decode(Variant.self))
+            }
             // Reject malformed variant sets at the wire boundary: an empty
             // array has nothing to assign, negative weights corrupt the
             // cumulative walk, and weights that don't sum to 100 silently
@@ -281,13 +321,6 @@ public enum FlagDefinition: Sendable, Equatable, Hashable, Codable {
                     forKey: .variants,
                     in: container,
                     debugDescription: "variant flag has no variants"
-                )
-            }
-            guard variants.count <= 256 else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .variants,
-                    in: container,
-                    debugDescription: "variant flag may declare at most 256 variants"
                 )
             }
             guard variants.allSatisfy({ (0...100).contains($0.weight) }) else {

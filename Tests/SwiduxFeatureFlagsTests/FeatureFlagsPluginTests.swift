@@ -1600,7 +1600,16 @@ struct FeatureFlagsPluginTests {
         let store = Store(
             initialState: initial,
             reducer: { state, action in
-                if case .bumpSibling = action { state.sibling += 1 }
+                switch action {
+                case .bumpSibling:
+                    state.sibling += 1
+                case .setUser(let user):
+                    state.userID = user
+                case .setDevice(let device):
+                    state.deviceID = device
+                case .featureFlags:
+                    break
+                }
                 return nil
             },
             plugins: [plugin]
@@ -1619,24 +1628,41 @@ struct FeatureFlagsPluginTests {
         try await store.waitForEffects()
         #expect(recordedSiblings.withLock { $0 } == [7, 8])
 
-        // ValueFlag trigger ignores user identity transitions, and ExposureVisibilityGate deduplicates identical triggers.
+        // ValueFlag trigger tracks user identity transitions and resetExposures bumps exposureEpoch.
         let valueTriggerBefore = ExposureModifier.trigger(
             for: store,
             sliceKeyPath: \.featureFlags,
             flagKey: "max_cap",
-            bucketingID: nil,
-            tracksIdentity: false
+            bucketingID: nil
         )
         store.send(.bumpSibling)
-        let valueTriggerAfter = ExposureModifier.trigger(
+        let valueTriggerAfterSibling = ExposureModifier.trigger(
             for: store,
             sliceKeyPath: \.featureFlags,
             flagKey: "max_cap",
-            bucketingID: nil,
-            tracksIdentity: false
+            bucketingID: nil
         )
-        #expect(valueTriggerBefore == valueTriggerAfter)
-        #expect(valueTriggerBefore.slice.effectiveBucketingID == nil)
+        #expect(valueTriggerBefore == valueTriggerAfterSibling)
+        #expect(valueTriggerBefore.slice.effectiveBucketingID == "prepared-device")
+
+        store.send(.setUser("user-after-signin"))
+        let valueTriggerSignedIn = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "max_cap",
+            bucketingID: nil
+        )
+        #expect(valueTriggerSignedIn != valueTriggerBefore)
+        #expect(valueTriggerSignedIn.slice.effectiveBucketingID == "user-after-signin")
+
+        store.send(.featureFlags(.resetExposures))
+        let valueTriggerAfterReset = ExposureModifier.trigger(
+            for: store,
+            sliceKeyPath: \.featureFlags,
+            flagKey: "max_cap",
+            bucketingID: nil
+        )
+        #expect(valueTriggerAfterReset != valueTriggerSignedIn)
 
         var gate = ExposureVisibilityGate()
         let changeBeforeAppear = gate.onChange(trigger: valueTriggerBefore)
@@ -1652,6 +1678,40 @@ struct FeatureFlagsPluginTests {
         #expect(!changeWhileHidden)
         let reappear = gate.onAppear(trigger: valueTriggerBefore)
         #expect(reappear)
+
+        // Manual refreshSucceeded/refreshFailed advances refreshGeneration so stale in-flight fetches are ignored.
+        let staleFetchContinuation = Mutex<CheckedContinuation<FeatureFlagsConfig, any Error>?>(nil)
+        let hangingService = SequencedFeatureFlagsService {
+            try await withCheckedThrowingContinuation { cont in
+                staleFetchContinuation.withLock { $0 = cont }
+            }
+        }
+        let genPlugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
+            state: \.featureFlags,
+            action: ExposureModifierAction.featureFlags,
+            extractAction: { if case .featureFlags(let a) = $0 { a } else { nil } },
+            service: hangingService,
+            deviceIDKeyPath: \.deviceID,
+            keyValueStore: InMemoryKeyValueStore()
+        )
+        let genStore = Store(
+            initialState: ExposureModifierRoot(deviceID: " \n\t "),
+            reducer: { _, _ in nil },
+            plugins: [genPlugin]
+        )
+        defer { genStore.cancelEffects() }
+        #expect(genStore.featureFlags.resolvedDeviceID == "")
+
+        genStore.send(.featureFlags(.refresh))
+        for _ in 0..<200 where staleFetchContinuation.withLock({ $0 }) == nil {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let freshConfig = FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
+        genStore.send(.featureFlags(.refreshSucceeded(freshConfig, fetchedAt: Date())))
+        staleFetchContinuation.withLock { $0?.resume(returning: FeatureFlagsConfig(version: 1, flags: [:])) }
+        try await genStore.waitForEffects()
+        #expect(genStore.featureFlags.config == freshConfig)
+        #expect(genStore.featureFlags.resolvedDeviceID == "")
     }
 }
 

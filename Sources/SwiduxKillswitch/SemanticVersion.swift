@@ -110,7 +110,8 @@ public struct SemanticVersion: Sendable, Hashable, Comparable, CustomStringConve
             if (1...2).contains(parts.count) {
                 parts.append(contentsOf: repeatElement("0", count: 3 - parts.count))
             } else if parts.count == 4,
-                Self.parseCoreComponent(parts[3], allowLeadingZeros: true) != nil
+                !parts[3].utf8.isEmpty,
+                parts[3].utf8.allSatisfy(Self.isASCIIDigit)
             {
                 parts = Array(parts.prefix(3))
             }

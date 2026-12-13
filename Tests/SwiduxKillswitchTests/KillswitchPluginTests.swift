@@ -577,33 +577,44 @@ struct KillswitchPluginTests {
     @Test(
         "canOpenUpdateURL",
         arguments: [
-            (KillswitchVerdict.unknown, false),
-            (.allowed, false),
-            (.blocked(title: nil, message: nil, updateURL: nil), false),
+            (KillswitchVerdict.unknown, false, false, false),
+            (.allowed, false, false, false),
+            (.blocked(title: nil, message: nil, updateURL: nil), false, false, false),
             (
                 .blocked(
                     title: nil, message: nil,
                     updateURL: URL(static: "https://example.com")
-                ), true
+                ), true, false, false
             ),
             (
                 .blocked(
                     title: nil, message: nil,
                     updateURL: URL(static: "itms-apps://apps.apple.com/app/id123")
-                ), true
+                ), true, true, false
             ),
             // Remote config must not be able to open arbitrary schemes.
             (
                 .blocked(
                     title: nil, message: nil,
                     updateURL: URL(static: "file:///etc/passwd")
-                ), false
+                ), false, false, false
             ),
         ]
     )
-    func canOpenUpdateURL(verdict: KillswitchVerdict, expected: Bool) {
+    func canOpenUpdateURL(
+        verdict: KillswitchVerdict,
+        expectedDefault: Bool,
+        expectedTVOS: Bool,
+        expectedWatchOS: Bool
+    ) {
         let state = KillswitchState(verdict: verdict)
-        #expect(state.canOpenUpdateURL == expected)
+        #if os(watchOS)
+        #expect(state.canOpenUpdateURL == expectedWatchOS)
+        #elseif os(tvOS)
+        #expect(state.canOpenUpdateURL == expectedTVOS)
+        #else
+        #expect(state.canOpenUpdateURL == expectedDefault)
+        #endif
     }
 
     @Test("KillswitchAction Equatable and KillswitchStateObserver convenience properties match")
@@ -622,7 +633,11 @@ struct KillswitchPluginTests {
             )
         )
         #expect(blocked.isBlocked == true)
+        #if os(watchOS) || os(tvOS)
+        #expect(blocked.canOpenUpdateURL == false)
+        #else
         #expect(blocked.canOpenUpdateURL == true)
+        #endif
 
         let allowed = KillswitchState.makeObserver(from: KillswitchState(verdict: .allowed))
         #expect(allowed.isBlocked == false)
@@ -912,6 +927,155 @@ struct KillswitchPluginTests {
             $0.killswitch = KillswitchState(verdict: blocked, lastFetchedAt: fixedNow)
         }
         try await testStore.finish()
+    }
+
+    @Test("superseded fetch neither calls saveCached nor overwrites failureLog")
+    func supersededFetchSkipsSaveCachedAndFailureLog() async throws {
+        let staleGate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { staleGate.release() }
+        let errorGate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { errorGate.release() }
+        let savedVersions = Mutex<[String]>([])
+        let fetchIndex = Mutex(0)
+        struct BoomError: LocalizedError {
+            var errorDescription: String? { "stale-network-failure" }
+        }
+        let service = KillswitchService(
+            fetch: {
+                let n = fetchIndex.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if n == 1 {
+                    return try await staleGate.fetch()
+                }
+                if n == 2 {
+                    _ = try await errorGate.fetch()
+                    throw BoomError()
+                }
+                return KillswitchConfig(minimumSupportedVersion: "1.0.0")
+            },
+            loadCached: { nil },
+            saveCached: { config in
+                savedVersions.withLock { $0.append(config.minimumSupportedVersion ?? "") }
+            },
+            cacheLifetime: .seconds(3600),
+            fetchTimeout: .seconds(30)
+        )
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: service,
+            appVersion: { "2.0.0" },
+            openURL: { _ in }
+        )
+        let store = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+        defer { store.cancelEffects() }
+
+        store.send(.killswitch(.forceFetch))
+        for await _ in staleGate.started { break }
+
+        // Supersede with a failing fetch, then supersede again with a healthy fetch.
+        store.send(.killswitch(.forceFetch))
+        for await _ in errorGate.started { break }
+        store.send(.killswitch(.forceFetch))
+        try await store.waitForEffects()
+
+        #expect(savedVersions.withLock { $0 } == ["1.0.0"])
+
+        // Releasing both earlier superseded tasks must not call saveCached or pollute failureLog.
+        staleGate.release()
+        errorGate.release()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(savedVersions.withLock { $0 } == ["1.0.0"])
+        #expect(plugin.failureLog.lastLogged == nil)
+
+        // An uncancelled fetch (`fetchTimeout: .zero`) superseded by a manual `.verdictReceived`
+        // also skips `saveCached` and `failureLog` when the parked fetch later settles.
+        let uncancelledGate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { uncancelledGate.release() }
+        let uncancelledFailGate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { uncancelledFailGate.release() }
+        let uncancelledIndex = Mutex(0)
+        let uncancelledSaved = Mutex<[String]>([])
+        let uncancelledService = KillswitchService(
+            fetch: {
+                let idx = uncancelledIndex.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if idx == 1 {
+                    return try await uncancelledGate.fetch()
+                }
+                _ = try await uncancelledFailGate.fetch()
+                throw BoomError()
+            },
+            loadCached: { nil },
+            saveCached: { config in
+                uncancelledSaved.withLock { $0.append(config.minimumSupportedVersion ?? "") }
+            },
+            cacheLifetime: .seconds(3600),
+            fetchTimeout: .zero
+        )
+        let uncancelledPlugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: uncancelledService,
+            appVersion: { "2.0.0" },
+            openURL: { _ in }
+        )
+        let uncancelledStore = Store(
+            initialState: KillswitchSliceRoot(),
+            reducer: { _, _ in nil },
+            plugins: [uncancelledPlugin]
+        )
+        defer { uncancelledStore.cancelEffects() }
+
+        uncancelledStore.send(.killswitch(.forceFetch))
+        for await _ in uncancelledGate.started { break }
+        uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
+        uncancelledGate.release()
+        try await uncancelledStore.waitForEffects()
+        #expect(uncancelledSaved.withLock { $0 }.isEmpty)
+
+        uncancelledStore.send(.killswitch(.forceFetch))
+        for await _ in uncancelledFailGate.started { break }
+        uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
+        uncancelledFailGate.release()
+        try await uncancelledStore.waitForEffects()
+        #expect(uncancelledPlugin.failureLog.lastLogged == nil)
+    }
+
+    @Test("openUpdateURL invokes openURL using platform or custom opener rules")
+    func openUpdateURLDispatchesOpener() async throws {
+        let openedCustom = Mutex<[URL]>([])
+        let pluginWithCustom = KillswitchPlugin<TestState, TestAction>(
+            state: \.killswitch,
+            action: TestAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: .mock(),
+            appVersion: { "1.0.0" },
+            openURL: { url in openedCustom.withLock { $0.append(url) } }
+        )
+        let httpsURL = URL(static: "https://example.com/update")
+        var state = TestState(
+            killswitch: KillswitchState(
+                verdict: .blocked(title: nil, message: nil, updateURL: httpsURL)
+            )
+        )
+        let effect = try #require(pluginWithCustom.reduce(state: &state, action: .killswitch(.openUpdateURL)))
+        try await effect { _ in }
+        #expect(openedCustom.withLock { $0 } == [httpsURL])
+
+        // Unsafe URL is ignored even with a custom openURL closure.
+        var unsafeState = TestState(
+            killswitch: KillswitchState(
+                verdict: .blocked(title: nil, message: nil, updateURL: URL(static: "file:///etc/passwd"))
+            )
+        )
+        #expect(pluginWithCustom.reduce(state: &unsafeState, action: .killswitch(.openUpdateURL)) == nil)
     }
 }
 

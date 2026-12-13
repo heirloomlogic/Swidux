@@ -49,6 +49,11 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
     /// dispatch; don't write it from app code.
     public internal(set) var resolvedUserID: String? = nil
 
+    /// Monotonically bumped on `.resetExposures` so mounted `.recordsExposure`
+    /// views re-fire after exposure deduplication is reset. Excluded from `==`
+    /// so `TestStore` state assertions remain unaffected.
+    var exposureEpoch: UInt64 = 0
+
     /// Creates a state slice with explicit values for every property.
     /// Use ``hydrated(from:deviceID:userID:service:defaultConfig:)`` for the
     /// typical app-launch path.
@@ -66,8 +71,20 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
         self.lastFetchError = lastFetchError
         self.isFetching = isFetching
         self.localOverrides = localOverrides
-        self.resolvedDeviceID = resolvedDeviceID
+        self.resolvedDeviceID = Self.normalizedIdentity(resolvedDeviceID) ?? ""
         self.resolvedUserID = Self.normalizedIdentity(resolvedUserID)
+    }
+
+    /// Compares public feature-flags state properties, excluding internal
+    /// ``exposureEpoch`` tracking.
+    public static func == (lhs: FeatureFlagsState, rhs: FeatureFlagsState) -> Bool {
+        lhs.config == rhs.config
+            && lhs.lastFetchedAt == rhs.lastFetchedAt
+            && lhs.lastFetchError == rhs.lastFetchError
+            && lhs.isFetching == rhs.isFetching
+            && lhs.localOverrides == rhs.localOverrides
+            && lhs.resolvedDeviceID == rhs.resolvedDeviceID
+            && lhs.resolvedUserID == rhs.resolvedUserID
     }
 
     /// Builds an initial state scoped to `service` while seeding the bucketing
@@ -167,9 +184,10 @@ enum FlagEvaluator {
         guard case .boolean(let rollout) = config.flags[flag.key] else { return nil }
         #if DEBUG
         if bucketingID.isEmpty {
+            let safeKey = FeatureFlagsConfig.sanitizeDiagnostic(flag.key)
             stateLogger.warning(
                 """
-                Evaluating BoolFlag '\(flag.key, privacy: .public)' with an empty bucketingID; \
+                Evaluating BoolFlag '\(safeKey, privacy: .public)' with an empty bucketingID; \
                 seed deviceID at hydration.
                 """
             )
@@ -196,9 +214,10 @@ enum FlagEvaluator {
         }
         #if DEBUG
         if bucketingID.isEmpty {
+            let safeKey = FeatureFlagsConfig.sanitizeDiagnostic(flag.key)
             stateLogger.warning(
                 """
-                Evaluating VariantFlag '\(flag.key, privacy: .public)' with an empty bucketingID; \
+                Evaluating VariantFlag '\(safeKey, privacy: .public)' with an empty bucketingID; \
                 seed deviceID at hydration.
                 """
             )

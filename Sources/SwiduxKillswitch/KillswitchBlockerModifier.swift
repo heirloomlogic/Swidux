@@ -136,6 +136,7 @@ struct KillswitchBlockerModifier<Blocker: View>: ViewModifier {
             if case .blocked(let title, let message, _) = verdict {
                 blocker(title, message, effectiveOnUpdate)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(.isModal)
                     .zIndex(1)
             }
@@ -204,6 +205,9 @@ struct KillswitchBlockerView: View {
                     .padding(.horizontal, horizontalPadding)
                     .padding(.vertical, verticalPadding)
                     .frame(maxWidth: .infinity)
+                    #if os(tvOS)
+                    .focusable(onUpdate == nil)
+                    #endif
                 }
             }
             .safeAreaInset(edge: .bottom) {

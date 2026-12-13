@@ -180,4 +180,37 @@ struct AnalyticsIdentityTests {
         let calls = await service.identifyCalls
         #expect(calls.map(\.userID) == ["user-1", "user-2"])
     }
+
+    @Test("observing invokes projection once per dispatch and skips unchanged dispatches")
+    func observingInvokesProjectionOncePerDispatch() async {
+        struct Proj: Equatable, Sendable {
+            let userID: String?
+            let plan: String
+        }
+        var projectionCalls = 0
+        var propsCalls = 0
+        let identity = AnalyticsIdentity<State>.observing(
+            { state in
+                projectionCalls += 1
+                return Proj(userID: state.userID, plan: state.deviceID)
+            },
+            userID: \.userID,
+            userProperties: { proj in
+                propsCalls += 1
+                return ["plan": .string(proj.plan)]
+            }
+        )
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(service: service, identity: identity)
+        var state = State(deviceID: "pro", userID: "u-once")
+
+        plugin.afterReduce(state: &state, action: .touch)
+        #expect(projectionCalls == 1)
+        #expect(propsCalls == 1)
+
+        // Second dispatch with equal projection evaluates projection ONCE more and skips userProperties.
+        plugin.afterReduce(state: &state, action: .touch)
+        #expect(projectionCalls == 2)
+        #expect(propsCalls == 1)
+    }
 }
