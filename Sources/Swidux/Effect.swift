@@ -10,14 +10,16 @@ public typealias Send<Action: Sendable> = @MainActor @Sendable (Action) -> Void
 /// Pre-registered static scope tree mirroring an `Effect` hierarchy.
 indirect enum DeclaredScopeNode: Sendable {
     case single(token: UUID, scope: ActiveScope)
+    case preCancelled
     case scoped(token: UUID, scope: ActiveScope, child: DeclaredScopeNode?)
     case merged([DeclaredScopeNode?])
+    case concatenatedFirst(DeclaredScopeNode?)
 
     var rootScope: (token: UUID, scope: ActiveScope)? {
         switch self {
         case .single(let token, let scope), .scoped(let token, let scope, _):
             (token, scope)
-        case .merged:
+        case .preCancelled, .merged, .concatenatedFirst:
             nil
         }
     }
@@ -26,6 +28,8 @@ indirect enum DeclaredScopeNode: Sendable {
         switch self {
         case .single(let token, _):
             tokens.append(token)
+        case .preCancelled:
+            break
         case .scoped(let token, _, let child):
             tokens.append(token)
             child?.collectTokens(into: &tokens)
@@ -33,6 +37,8 @@ indirect enum DeclaredScopeNode: Sendable {
             for child in children {
                 child?.collectTokens(into: &tokens)
             }
+        case .concatenatedFirst(let first):
+            first?.collectTokens(into: &tokens)
         }
     }
 }
@@ -241,15 +247,26 @@ public struct Effect<Action: Sendable>: Sendable {
             if let firstError { throw firstError }
 
         case .concatenated(let children):
-            for child in children {
-                try Task.checkCancellation()
-                try await child.run(send, declaredNode: nil)
+            let firstNode: DeclaredScopeNode? =
+                if case .concatenatedFirst(let node) = declaredNode { node } else { nil }
+            for (index, child) in children.enumerated() {
+                let node = index == 0 ? firstNode : nil
+                if Task.isCancelled {
+                    if let node, let context = EffectContext.current {
+                        await unregisterSubtree(node, fallbackToken: nil, in: context)
+                    }
+                    throw CancellationError()
+                }
+                try await child.run(send, declaredNode: node)
             }
 
         case .scoped(let inner, let id, let cancelInFlight, let onCancel):
             guard let context = EffectContext.current else {
                 try await inner.run(send, declaredNode: nil)
                 return
+            }
+            guard context.registrar != nil else {
+                throw CancellationError()
             }
             let token: UUID
             let scope: ActiveScope
@@ -312,9 +329,15 @@ public struct Effect<Action: Sendable>: Sendable {
             await context.registrar?.unregister(context.taskID, scope: token)
 
         case .single(let operation, let cancellation, let onCancel):
+            if case .preCancelled = declaredNode {
+                return
+            }
             guard let cancellation, let context = EffectContext.current else {
                 try await operation(send)
                 return
+            }
+            guard context.registrar != nil else {
+                throw CancellationError()
             }
             switch cancellation {
             case .cancel(let id):
@@ -382,7 +405,7 @@ public struct Effect<Action: Sendable>: Sendable {
 
     private func unregisterSubtree(
         _ node: DeclaredScopeNode?,
-        fallbackToken: UUID,
+        fallbackToken: UUID?,
         in context: EffectContext
     ) async {
         guard let registrar = context.registrar else { return }
@@ -392,7 +415,7 @@ public struct Effect<Action: Sendable>: Sendable {
             for token in tokens {
                 await registrar.unregister(context.taskID, scope: token)
             }
-        } else {
+        } else if let fallbackToken {
             await registrar.unregister(context.taskID, scope: fallbackToken)
         }
     }

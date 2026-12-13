@@ -177,6 +177,26 @@ struct DeviceIdentityTests {
         #expect(kvA.deviceIdentity() == idA)
         #expect(kvB.deviceIdentity() == idB)
     }
+
+    @Test("deallocated UserDefaults instances are pruned from session identity cache")
+    func deallocatedUserDefaultsDoNotLeakCacheEntries() {
+        final class EphemeralUserDefaults: UserDefaults {}
+
+        weak var weakDefaults: EphemeralUserDefaults?
+        var firstMinted: String?
+        do {
+            let defaults = EphemeralUserDefaults()
+            weakDefaults = defaults
+            let store = UserDefaultsKeyValueStore(suite: defaults)
+            firstMinted = DeviceIdentitySessionCache.identity(for: store, key: .deviceID)
+            #expect(DeviceIdentitySessionCache.identity(for: store, key: .deviceID) == firstMinted)
+        }
+        #expect(weakDefaults == nil, "premise: ephemeral UserDefaults released")
+
+        let liveStore = InMemoryKeyValueStore()
+        _ = DeviceIdentitySessionCache.identity(for: liveStore, key: .deviceID)
+        #expect(DeviceIdentitySessionCache.retainedObjectEntryCount == 1)
+    }
 }
 
 /// A store whose reads return a fixed winner once anything has been written —

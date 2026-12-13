@@ -380,4 +380,31 @@ struct StoreBindingTests {
         #expect(dispatchCount == 4)
         #expect(store.selectedID == nil)
     }
+
+    @Test("update after detach does not re-bind, and deinit without detach unbinds UndoManager")
+    @MainActor
+    func detachGatesUpdateAndDeinitUnbinds() {
+        let store = Store<BindingTestState, BindingTestAction>(
+            initialState: BindingTestState(),
+            reducer: bindingTestReducer
+        )
+        let manager = UndoManager()
+
+        let tracker = BoundStoreTracker<BindingTestState, BindingTestAction>()
+        tracker.appear(store: store, undoManager: manager)
+        #expect(store.undoManager === manager)
+
+        tracker.detach(store: store, undoManager: manager)
+        #expect(store.undoManager == nil)
+
+        tracker.update(store: store, undoManager: manager)
+        #expect(store.undoManager == nil, "stale update after disappear must not re-bind")
+
+        do {
+            let scopedTracker = BoundStoreTracker<BindingTestState, BindingTestAction>()
+            scopedTracker.appear(store: store, undoManager: manager)
+            #expect(store.undoManager === manager)
+        }
+        #expect(store.undoManager == nil, "tracker deinit without detach must clean up UndoManager")
+    }
 }

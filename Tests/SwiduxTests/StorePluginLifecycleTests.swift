@@ -285,4 +285,19 @@ struct StorePluginLifecycleTests {
         #expect(probe.observedObserverItems == [entity])
         #expect(probe.observedCanUndo == true)
     }
+
+    @Test("flush(timeout:) returns false when caller task is already cancelled even with fast plugins")
+    func preCancelledFlushWithTimeoutReturnsFalse() async {
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, _ in nil }
+        )
+        let cancelledTask = Task { @MainActor in
+            await Task.yield()
+            return await store.flush(timeout: .seconds(5))
+        }
+        cancelledTask.cancel()
+        let result = await cancelledTask.value
+        #expect(result == false)
+    }
 }

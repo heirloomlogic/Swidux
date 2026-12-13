@@ -64,6 +64,13 @@ public enum _SwiduxRestore {
         State.restoresOnUndo ? snapshot : current
     }
 
+    /// The restored optional array of nested state — honors `State.restoresOnUndo`.
+    public static func restored<State: SwiduxObservable>(_ current: [State]?, from snapshot: [State]?) -> [State]? {
+        guard State.restoresOnUndo else { return current }
+        guard let current, let snapshot else { return snapshot }
+        return restored(current, from: snapshot)
+    }
+
     /// The restored array of identifiable nested state — `current` unchanged when
     /// the element type opts out of undo restoration; otherwise preserves any
     /// opted-out properties on elements matched by `id`.
@@ -73,27 +80,48 @@ public enum _SwiduxRestore {
     ) -> [State] {
         guard State.restoresOnUndo else { return current }
         if current == snapshot { return current }
-        var currentByID: [State.ID: ArraySlice<State>] = [:]
-        currentByID.reserveCapacity(current.count)
-        var grouped: [State.ID: [State]] = [:]
-        grouped.reserveCapacity(current.count)
-        for element in current {
-            grouped[element.id, default: []].append(element)
-        }
-        for (id, elements) in grouped {
-            currentByID[id] = elements[...]
+        var firstIndexByID: [State.ID: Int] = [:]
+        firstIndexByID.reserveCapacity(current.count)
+        var overflowIndicesByID: [State.ID: [Int]] = [:]
+        var consumedOverflowIndex: [State.ID: Int] = [:]
+        for (index, element) in current.enumerated() {
+            let id = element.id
+            if firstIndexByID[id] == nil {
+                firstIndexByID[id] = index
+            } else {
+                overflowIndicesByID[id, default: []].append(index)
+            }
         }
         var result: [State] = []
         result.reserveCapacity(snapshot.count)
         for snapshotElement in snapshot {
-            if var slice = currentByID[snapshotElement.id], let currentElement = slice.popFirst() {
-                currentByID[snapshotElement.id] = slice.isEmpty ? nil : slice
-                result.append(restored(currentElement, from: snapshotElement))
+            let id = snapshotElement.id
+            if let firstIndex = firstIndexByID.removeValue(forKey: id) {
+                result.append(restored(current[firstIndex], from: snapshotElement))
+            } else if let overflow = overflowIndicesByID[id] {
+                let offset = consumedOverflowIndex[id, default: 0]
+                if offset < overflow.count {
+                    consumedOverflowIndex[id] = offset + 1
+                    result.append(restored(current[overflow[offset]], from: snapshotElement))
+                } else {
+                    result.append(snapshotElement)
+                }
             } else {
                 result.append(snapshotElement)
             }
         }
         return result
+    }
+
+    /// The restored optional array of identifiable nested state — preserves any
+    /// opted-out properties on elements matched by `id`.
+    public static func restored<State: SwiduxObservable & Identifiable>(
+        _ current: [State]?,
+        from snapshot: [State]?
+    ) -> [State]? {
+        guard State.restoresOnUndo else { return current }
+        guard let current, let snapshot else { return snapshot }
+        return restored(current, from: snapshot)
     }
 
     /// The restored dictionary of nested state — `current` unchanged when the
@@ -118,6 +146,17 @@ public enum _SwiduxRestore {
         return result
     }
 
+    /// The restored optional dictionary of nested state — honors `State.restoresOnUndo`
+    /// and recursively preserves opted-out fields inside matching entries.
+    public static func restored<Key: Hashable, State: SwiduxObservable>(
+        _ current: [Key: State]?,
+        from snapshot: [Key: State]?
+    ) -> [Key: State]? {
+        guard State.restoresOnUndo else { return current }
+        guard let current, let snapshot else { return snapshot }
+        return restored(current, from: snapshot)
+    }
+
     /// The restored set of nested state — `current` unchanged when the element
     /// type opts out of undo restoration, else the snapshot's elements.
     public static func restored<State: SwiduxObservable & Hashable>(
@@ -125,5 +164,33 @@ public enum _SwiduxRestore {
         from snapshot: Set<State>
     ) -> Set<State> {
         State.restoresOnUndo ? snapshot : current
+    }
+
+    /// Whether an observer property assignment from `lhs` to `rhs` should
+    /// emit an observation mutation.
+    public static func shouldNotifyObservers<T>(_ lhs: T, _ rhs: T) -> Bool { true }
+
+    /// Whether an `Equatable` observer property assignment should emit an
+    /// observation mutation.
+    public static func shouldNotifyObservers<T: Equatable>(_ lhs: T, _ rhs: T) -> Bool { lhs != rhs }
+
+    /// Whether a reference-type observer property assignment should emit an
+    /// observation mutation.
+    public static func shouldNotifyObservers<T: AnyObject>(_ lhs: T, _ rhs: T) -> Bool { lhs !== rhs }
+
+    /// Whether an `Equatable` reference-type observer property assignment
+    /// should emit an observation mutation.
+    public static func shouldNotifyObservers<T: Equatable & AnyObject>(_ lhs: T, _ rhs: T) -> Bool {
+        lhs != rhs
+    }
+
+    /// The restored optional set of nested state — honors `State.restoresOnUndo`.
+    public static func restored<State: SwiduxObservable & Hashable>(
+        _ current: Set<State>?,
+        from snapshot: Set<State>?
+    ) -> Set<State>? {
+        guard State.restoresOnUndo else { return current }
+        guard let current, let snapshot else { return snapshot }
+        return restored(current, from: snapshot)
     }
 }

@@ -216,8 +216,34 @@ package enum BoundedResponse {
 
 /// HTTPS requests cannot acquire an insecure hop through a redirect, even when
 /// the host app permits insecure loads. Local HTTP stays local for development.
+/// Embedded credentials are rejected, and sensitive headers are stripped when
+/// crossing origins.
 final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
     static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
+    private static let sensitiveHeaders: Set<String> = ["authorization", "proxy-authorization", "cookie"]
+
+    private static func effectivePort(for url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
+        }
+    }
+
+    private static func isSameOrigin(_ source: URL?, _ destination: URL) -> Bool {
+        guard let source,
+            let sourceScheme = source.scheme?.lowercased(),
+            let destScheme = destination.scheme?.lowercased(),
+            let sourceHost = source.host()?.lowercased(),
+            let destHost = destination.host()?.lowercased()
+        else {
+            return false
+        }
+        return sourceScheme == destScheme
+            && sourceHost == destHost
+            && effectivePort(for: source) == effectivePort(for: destination)
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -226,7 +252,12 @@ final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        guard let url = request.url, let host = url.host()?.lowercased(), !host.isEmpty else {
+        guard let url = request.url,
+            let host = url.host()?.lowercased(),
+            !host.isEmpty,
+            url.user == nil,
+            url.password == nil
+        else {
             return completionHandler(nil)
         }
         let isHTTPS = url.scheme?.lowercased() == "https"
@@ -236,6 +267,22 @@ final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
             && Self.loopbackHosts.contains(sourceHost)
             && url.scheme?.lowercased() == "http"
             && Self.loopbackHosts.contains(host)
-        completionHandler(isHTTPS || isLocalHTTP ? request : nil)
+        guard isHTTPS || isLocalHTTP else {
+            return completionHandler(nil)
+        }
+        if Self.isSameOrigin(response.url, url) {
+            completionHandler(request)
+        } else {
+            var sanitized = request
+            if let keys = sanitized.allHTTPHeaderFields?.keys {
+                for key in keys where Self.sensitiveHeaders.contains(key.lowercased()) {
+                    sanitized.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+            for header in ["Authorization", "Proxy-Authorization", "Cookie"] {
+                sanitized.setValue(nil, forHTTPHeaderField: header)
+            }
+            completionHandler(sanitized)
+        }
     }
 }

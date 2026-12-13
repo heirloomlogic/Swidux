@@ -167,13 +167,13 @@ private struct UndoManagerBindingModifier<
     func body(content: Content) -> some View {
         content
             .onAppear {
-                tracker.bind(store: store, undoManager: undoManager)
+                tracker.appear(store: store, undoManager: undoManager)
             }
             .onChange(of: ObjectIdentifier(store)) { _, _ in
-                tracker.bind(store: store, undoManager: undoManager)
+                tracker.update(store: store, undoManager: undoManager)
             }
             .onChange(of: undoManager) { _, newValue in
-                tracker.bind(store: store, undoManager: newValue)
+                tracker.update(store: store, undoManager: newValue)
             }
             .onDisappear {
                 tracker.detach(store: store, undoManager: undoManager)
@@ -181,10 +181,25 @@ private struct UndoManagerBindingModifier<
     }
 }
 
+private struct WeakStoreBox<State: SwiduxObservable, Action: Sendable>: @unchecked Sendable {
+    weak var store: Store<State, Action>?
+}
+
 @MainActor
 final class BoundStoreTracker<State: SwiduxObservable, Action: Sendable> {
     private let token = UUID()
+    private var isAppeared = false
     weak var store: Store<State, Action>?
+
+    func appear(store: Store<State, Action>, undoManager: UndoManager?) {
+        isAppeared = true
+        bind(store: store, undoManager: undoManager)
+    }
+
+    func update(store: Store<State, Action>, undoManager: UndoManager?) {
+        guard isAppeared else { return }
+        bind(store: store, undoManager: undoManager)
+    }
 
     func bind(store: Store<State, Action>, undoManager: UndoManager?) {
         if let previous = self.store, previous !== store {
@@ -195,10 +210,25 @@ final class BoundStoreTracker<State: SwiduxObservable, Action: Sendable> {
     }
 
     func detach(store: Store<State, Action>, undoManager _: UndoManager?) {
+        isAppeared = false
         if let previous = self.store, previous !== store {
             previous.unbindEnvironmentUndoManager(token: token)
         }
         store.unbindEnvironmentUndoManager(token: token)
         self.store = nil
+    }
+
+    deinit {
+        let token = self.token
+        let box = WeakStoreBox(store: self.store)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                box.store?.unbindEnvironmentUndoManager(token: token)
+            }
+        } else {
+            Task { @MainActor in
+                box.store?.unbindEnvironmentUndoManager(token: token)
+            }
+        }
     }
 }

@@ -725,6 +725,45 @@ extension EffectCancellationRaceTests {
 
         #expect(store.items.isEmpty)
     }
+
+    @Test("Store.register cancels rejected dynamic scope when enclosing scope or task is cancelled")
+    func storeRegisterCancelsRejectedDynamicScope() async throws {
+        let context = SendableBox<EffectContext?>(nil)
+        let started = AsyncStream<Void>.makeStream()
+        let parked = AsyncStream<Void>.makeStream()
+        let log = SendableBox<[String]>([])
+        let store = makeHostStore(log: log) {
+            Effect { _ in
+                context.value = EffectContext.current
+                started.continuation.yield()
+                for await _ in parked.stream { break }
+            }
+        }
+        store.send(.noOp)
+        for await _ in started.stream { break }
+
+        let taskID = try #require(context.value?.taskID)
+        let cancelledEnclosing = UUID()
+        let cancellation = ScopeCancellation()
+        let scope = ActiveScope(
+            id: AnyHashableSendable("rejected"),
+            cancellation: cancellation,
+            onCancel: { log.value.append("unexpected") }
+        )
+
+        store.register(
+            scope,
+            token: UUID(),
+            in: taskID,
+            cancelInFlight: false,
+            sparing: [cancelledEnclosing]
+        )
+
+        #expect(cancellation.isCancelled, "rejected dynamic scope must be marked cancelled")
+        #expect(log.value.isEmpty)
+        parked.continuation.yield()
+        while store.hasInFlightEffects { await Task.yield() }
+    }
 }
 
 @MainActor

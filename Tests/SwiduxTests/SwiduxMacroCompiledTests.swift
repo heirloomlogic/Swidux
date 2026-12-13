@@ -689,6 +689,83 @@ struct SwiduxMacroCompiledTests {
                 IdentifiableEntry(id: 1, title: "old-1b", pinned: PinnedState(value: 92)),
             ])
         #expect(_SwiduxRestore.restored(current, from: current) == current)
+
+        // Optional identifiable array preserves opted-out fields per ID and handles nil edges.
+        let optRestored = _SwiduxRestore.restored(Optional(current), from: Optional(snapshot))
+        #expect(optRestored == restored)
+        #expect(_SwiduxRestore.restored([IdentifiableEntry]?.none, from: Optional(snapshot)) == snapshot)
+        #expect(_SwiduxRestore.restored(Optional(current), from: nil) == nil)
+    }
+
+    @Test("_SwiduxRestore handles optional collections across restorable and opted-out elements")
+    func restoreOptionalCollections() {
+        let optedOutCurrent: [PinnedState]? = [PinnedState(value: 9)]
+        let optedOutSnapshot: [PinnedState]? = [PinnedState(value: 1)]
+        #expect(_SwiduxRestore.restored(optedOutCurrent, from: optedOutSnapshot) == optedOutCurrent)
+        #expect(_SwiduxRestore.restored([PinnedState]?.none, from: optedOutSnapshot) == nil)
+
+        let childCurrent: [RestorableChild]? = [RestorableChild(value: 9)]
+        let childSnapshot: [RestorableChild]? = [RestorableChild(value: 1)]
+        #expect(_SwiduxRestore.restored(childCurrent, from: childSnapshot) == childSnapshot)
+        #expect(_SwiduxRestore.restored(childCurrent, from: nil) == nil)
+
+        let dictCurrent: [String: NestedDictEntry]? = [
+            "a": NestedDictEntry(count: 9, pinned: PinnedState(value: 99))
+        ]
+        let dictSnapshot: [String: NestedDictEntry]? = [
+            "a": NestedDictEntry(count: 1, pinned: PinnedState(value: 11))
+        ]
+        #expect(
+            _SwiduxRestore.restored(dictCurrent, from: dictSnapshot) == [
+                "a": NestedDictEntry(count: 1, pinned: PinnedState(value: 99))
+            ]
+        )
+
+        let setCurrent: Set<EphemeralBox>? = [EphemeralBox(value: "live")]
+        let setSnapshot: Set<EphemeralBox>? = [EphemeralBox(value: "old")]
+        #expect(_SwiduxRestore.restored(setCurrent, from: setSnapshot) == setCurrent)
+
+        let restorableSetCurrent: Set<RestorableHashableChild>? = [RestorableHashableChild(value: 2)]
+        let restorableSetSnapshot: Set<RestorableHashableChild>? = [RestorableHashableChild(value: 1)]
+        #expect(_SwiduxRestore.restored(restorableSetCurrent, from: restorableSetSnapshot) == restorableSetSnapshot)
+    }
+
+    @Test("Backticked leaf properties, IUO leaves, _swiduxBacking0, and shouldNotifyObservers compile and observe")
+    func backtickedLeafPropertiesAndCollisionsCompileAndObserve() {
+        let store = Store<BacktickLeafCollisionState, Int>(
+            initialState: BacktickLeafCollisionState(),
+            reducer: { state, delta in
+                if delta == 0 {
+                    // Equal write: should not fire observation tracking.
+                    state.`default` = state.`default`
+                } else {
+                    state.`default` += delta
+                    state._swiduxBacking0 += delta * 10
+                    state.`switch` = delta > 1 ? "updated-\(delta)" : nil
+                }
+                return nil
+            }
+        )
+
+        let hits = Mutex(0)
+        withObservationTracking {
+            _ = store.`default`
+        } onChange: {
+            hits.withLock { $0 += 1 }
+        }
+
+        store.send(0)
+        #expect(hits.withLock { $0 } == 0)
+
+        store.send(2)
+        #expect(hits.withLock { $0 } == 1)
+        #expect(store.`default` == 2)
+        #expect(store._swiduxBacking0 == 119)
+        #expect(store.`switch` == "updated-2")
+        #expect(store.`class` == "a")
+
+        store.send(1)
+        #expect(store.`switch` == nil)
     }
 }
 
@@ -896,4 +973,26 @@ private nonisolated struct IdentifiableEntry: Identifiable, Equatable, Sendable 
     let id: Int
     var title: String = ""
     @Slice var pinned: PinnedState = .init()
+}
+
+@Swidux
+private nonisolated struct RestorableHashableChild: Hashable, Sendable {
+    var value: Int = 0
+}
+
+@Swidux
+private nonisolated struct BacktickLeafCollisionState: Equatable, Sendable {
+    var `default`: Int = 0
+    var `class`: String = "a"
+    var `switch`: String! = "u"
+    // swift-format-ignore: NoLeadingUnderscores
+    var _swiduxBacking0: Int = 99
+    var shouldNotifyObservers: @Sendable (Int, Int) -> Bool = { _, _ in true }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.`default` == rhs.`default`
+            && lhs.`class` == rhs.`class`
+            && lhs.`switch` == rhs.`switch`
+            && lhs._swiduxBacking0 == rhs._swiduxBacking0
+    }
 }
