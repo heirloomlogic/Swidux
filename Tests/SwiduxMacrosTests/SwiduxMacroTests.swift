@@ -1,3 +1,4 @@
+import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacros
 import SwiftSyntaxMacrosTestSupport
 import XCTest
@@ -11,8 +12,8 @@ import SwiduxMacros
 // MARK: - @Slice Marker
 
 final class SliceMacroTests: XCTestCase {
-    let macros: [String: Macro.Type] = [
-        "Slice": SliceMacro.self
+    let macroSpecs: [String: MacroSpec] = [
+        "Slice": MacroSpec(type: SliceMacro.self)
     ]
 
     func testNestedGeneratesNothing() throws {
@@ -27,7 +28,7 @@ final class SliceMacroTests: XCTestCase {
                     var ui: UIState = .init()
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 }
@@ -35,9 +36,9 @@ final class SliceMacroTests: XCTestCase {
 // MARK: - @Swidux
 
 final class SwiduxMacroTests: XCTestCase {
-    let macros: [String: Macro.Type] = [
-        "Swidux": SwiduxMacro.self,
-        "Slice": SliceMacro.self,
+    let macroSpecs: [String: MacroSpec] = [
+        "Swidux": MacroSpec(type: SwiduxMacro.self, conformances: ["SwiduxObservable"]),
+        "Slice": MacroSpec(type: SliceMacro.self),
     ]
 
     // MARK: Leaf Properties
@@ -81,10 +82,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -92,7 +93,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -148,10 +149,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -161,7 +162,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -206,10 +207,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -217,7 +218,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -267,10 +268,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -279,7 +280,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -330,10 +331,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -342,7 +343,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -394,10 +395,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -406,7 +407,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -428,7 +429,7 @@ final class SwiduxMacroTests: XCTestCase {
                     column: 1
                 )
             ],
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -473,10 +474,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -492,7 +493,7 @@ final class SwiduxMacroTests: XCTestCase {
                     column: 9
                 )
             ],
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -537,10 +538,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -556,7 +557,7 @@ final class SwiduxMacroTests: XCTestCase {
                     column: 5
                 )
             ],
-            macros: macros
+            macroSpecs: macroSpecs
         )
 
         assertMacroExpansion(
@@ -593,10 +594,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -612,7 +613,7 @@ final class SwiduxMacroTests: XCTestCase {
                     column: 5
                 )
             ],
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -667,10 +668,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -678,7 +679,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -742,10 +743,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -754,7 +755,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -805,10 +806,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -824,7 +825,7 @@ final class SwiduxMacroTests: XCTestCase {
                     column: 9
                 )
             ],
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -876,10 +877,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -887,7 +888,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -932,10 +933,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -943,7 +944,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1017,10 +1018,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1032,7 +1033,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1075,10 +1076,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1086,7 +1087,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1142,10 +1143,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1153,7 +1154,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1202,10 +1203,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1213,7 +1214,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1262,10 +1263,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1273,7 +1274,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1329,10 +1330,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1341,7 +1342,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1397,10 +1398,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1409,7 +1410,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1480,10 +1481,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1493,7 +1494,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1546,10 +1547,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1557,7 +1558,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1616,10 +1617,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1627,7 +1628,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1678,10 +1679,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1689,7 +1690,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1743,10 +1744,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1754,7 +1755,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1812,10 +1813,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1825,7 +1826,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1868,10 +1869,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1879,7 +1880,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -1922,10 +1923,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1933,7 +1934,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2003,10 +2004,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2015,7 +2016,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2062,10 +2063,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2073,7 +2074,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2120,10 +2121,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2131,7 +2132,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2178,10 +2179,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2189,7 +2190,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2236,10 +2237,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     package static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2247,7 +2248,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2294,10 +2295,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2305,7 +2306,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2355,10 +2356,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2367,7 +2368,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2417,10 +2418,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2429,7 +2430,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
 
         assertMacroExpansion(
@@ -2470,10 +2471,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2481,7 +2482,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2524,10 +2525,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2535,7 +2536,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2589,10 +2590,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2600,7 +2601,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2643,10 +2644,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2655,7 +2656,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
 
         assertMacroExpansion(
@@ -2696,10 +2697,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2716,7 +2717,7 @@ final class SwiduxMacroTests: XCTestCase {
                     column: 9
                 )
             ],
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2778,10 +2779,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2792,7 +2793,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2835,10 +2836,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2846,7 +2847,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -2914,10 +2915,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2943,10 +2944,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2955,7 +2956,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -3023,10 +3024,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -3037,7 +3038,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -3102,10 +3103,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -3115,7 +3116,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -3188,10 +3189,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -3202,7 +3203,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
     }
 
@@ -3253,10 +3254,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     public static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -3264,7 +3265,7 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
         )
 
         assertMacroExpansion(
@@ -3313,10 +3314,10 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     package static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -3324,7 +3325,63 @@ final class SwiduxMacroTests: XCTestCase {
                     }
                 }
                 """,
-            macros: macros
+            macroSpecs: macroSpecs
+        )
+    }
+
+    func testAlreadyConformingTypeOmitsRedundantConformanceClause() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct AppState: SwiduxObservable {
+                var count: Int = 0
+            }
+            """,
+            expandedSource: """
+                struct AppState: SwiduxObservable {
+                    var count: Int = 0
+                }
+
+                @Observable
+                @MainActor
+                final class AppStateObserver: Sendable {
+                    fileprivate(set) var count: Int
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                        self.count = _swiduxValue0()
+                    }
+                }
+
+                extension AppState {
+                    typealias Observer = AppStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> AppStateObserver {
+                        AppStateObserver(
+                            state.count
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: AppStateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard self.restoresOnUndo else {
+                            return
+                        }
+                        current = self.init(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macroSpecs: [
+                "Swidux": MacroSpec(type: SwiduxMacro.self, conformances: [])
+            ]
         )
     }
 }

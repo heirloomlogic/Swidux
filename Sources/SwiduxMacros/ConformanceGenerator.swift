@@ -6,7 +6,8 @@ func generateConformanceExtension(
     typeName: String,
     properties: [ClassifiedProperty],
     accessLevel: String?,
-    availability: [String] = []
+    availability: [String] = [],
+    conformsToSwiduxObservable: Bool = true
 ) -> ExtensionDeclSyntax? {
     let observerName = suffixedTypeName(typeName, suffix: "Observer")
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
@@ -39,8 +40,9 @@ func generateConformanceExtension(
     }.joined(separator: "\n")
 
     let availabilityBlock = availability.isEmpty ? "" : availability.joined(separator: "\n") + "\n"
+    let conformanceClause = conformsToSwiduxObservable ? ": SwiduxObservable" : ""
     let source = """
-        \(availabilityBlock)extension \(typeName): SwiduxObservable {
+        \(availabilityBlock)extension \(typeName)\(conformanceClause) {
             \(accessPrefix)typealias Observer = \(observerName)
 
             @MainActor
@@ -56,8 +58,8 @@ func generateConformanceExtension(
             }
 
             \(accessPrefix)static func applyRestore(from snapshot: Self, to current: inout Self) {
-                guard Self.restoresOnUndo else { return }
-                current = Self(swiduxRestoring: current, from: snapshot)
+                guard self.restoresOnUndo else { return }
+                current = self.init(swiduxRestoring: current, from: snapshot)
             }
 
             private init(swiduxRestoring current: Self, from snapshot: Self) {

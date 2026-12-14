@@ -22,8 +22,8 @@ Add the `SwiduxFeatureFlags` product to your app target in `Package.swift`:
 .target(
     name: "MyApp",
     dependencies: [
-        "Swidux",
-        "SwiduxFeatureFlags",
+        .product(name: "Swidux", package: "Swidux"),
+        .product(name: "SwiduxFeatureFlags", package: "Swidux"),
     ]
 )
 ```

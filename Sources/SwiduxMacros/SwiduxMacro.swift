@@ -145,7 +145,8 @@ extension SwiduxMacro: ExtensionMacro {
                 typeName: type.trimmedDescription,
                 properties: properties,
                 accessLevel: accessLevel,
-                availability: availability
+                availability: availability,
+                conformsToSwiduxObservable: !protocols.isEmpty
             )
         else { return [] }
         return [ext]
