@@ -32,7 +32,7 @@ public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
 /// The limit is per process unless you pass a `keyValueStore`: without one,
 /// force-quitting the app starts the next launch with no attempts counted and
 /// no cooldown. With one, hydrate the slice from the same store with
-/// ``ParentalGateState/hydrated(from:now:systemUptime:)``.
+/// ``ParentalGateState/hydrated(from:now:uptime:)``.
 @MainActor
 public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
@@ -76,6 +76,10 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     ///     passing or waiting out a cooldown; defaults to `2`.
     ///   - passPolicy: Whether passed reasons are re-challenged per request
     ///     (`.everyRequest`, default) or remembered for the session (`.perSession`).
+    ///   - keyValueStore: Secure store where the attempt count and cooldown are
+    ///     persisted so they survive a relaunch, or `nil` to keep them in memory only.
+    ///   - onAccepted: Optional mapping from a newly validated `reason` to a
+    ///     follow-up root action dispatched right after `.answerAccepted`.
     ///   - now: Wall-clock read that stamps ``ParentalGateState/cooldownUntil``;
     ///     injectable for tests. Once this process has seen a deadline, its
     ///     expiry runs on the monotonic clock, so moving the device clock
@@ -83,10 +87,6 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
     ///   - uptime: Monotonic clock reader stored alongside persisted
     ///     cooldowns so wall-clock jumps across relaunches cannot bypass or
     ///     extend a cooldown. Defaults to `CLOCK_MONOTONIC_RAW` seconds.
-    ///   - keyValueStore: Secure store where the attempt count and cooldown are
-    ///     persisted so they survive a relaunch, or `nil` to keep them in memory only.
-    ///   - onAccepted: Optional mapping from a newly validated `reason` to a
-    ///     follow-up root action dispatched right after `.answerAccepted`.
     public init(
         state: WritableKeyPath<RootState, ParentalGateState>,
         action toRootAction: @escaping @MainActor (ParentalGateAction) -> RootAction,
@@ -96,10 +96,10 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         cooldown: Duration = .seconds(30),
         maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
-        now: @escaping @MainActor () -> Date = { Date() },
-        uptime: @escaping @MainActor () -> TimeInterval = { parentalGateMonotonicSeconds() },
         keyValueStore: (any SecureKeyValueStore)? = nil,
-        onAccepted: (@MainActor (String) -> RootAction?)? = nil
+        onAccepted: (@MainActor (String) -> RootAction?)? = nil,
+        now: @escaping @MainActor () -> Date = { Date() },
+        uptime: @escaping @MainActor () -> TimeInterval = { parentalGateMonotonicSeconds() }
     ) {
         self.stateKeyPath = state
         self.toRootAction = toRootAction
@@ -196,7 +196,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                     ParentalGateState.reconciledCooldownInfo(
                         for: lockout,
                         now: nowDate,
-                        systemUptime: currentUptime ?? .nan
+                        uptime: currentUptime ?? .nan
                     )
                 } else {
                     nil

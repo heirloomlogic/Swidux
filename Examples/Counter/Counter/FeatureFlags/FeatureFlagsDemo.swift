@@ -130,7 +130,7 @@ struct FeatureFlagsDemoView: View {
             } header: {
                 Text("Variant")
             } footer: {
-                Text("A/B visual for the +/- buttons: outlined (control) or bordered chrome (treatment).")
+                Text("A/B visual for the +/- buttons: borderless (control) or bordered chrome (treatment).")
             }
 
             Section {

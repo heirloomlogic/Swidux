@@ -27,13 +27,7 @@ dispatched from an `Effect` instead.
 
 ## `call to main actor-isolated initializer … in a synchronous nonisolated context`
 
-The module is compiling in Swift 5 language mode with
-`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. Under Swift 5 mode, the
-macro-generated `private init(swiduxRestoring:from:)` inside the
-`SwiduxObservable` extension (and the struct's synthesized memberwise
-initializer) is treated as `@MainActor`-isolated, so `applyRestore(from:to:)`
-can't call it; adding an explicit `nonisolated init` on the struct does not
-rescue it. Switch the target to **Swift 6 mode** (`SWIFT_VERSION = 6.0`).
+The module is compiling in **Swift 5 language mode** with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, or a `@Swidux` struct / manual ``SwiduxObservable`` conformance is missing `nonisolated` under `@MainActor` default isolation. Mark the `@Swidux` struct `nonisolated struct` (and keep `nonisolated` on `applyRestore(from:to:)` and any restoring helper in manual conformances), and switch the target to **Swift 6 mode** (`SWIFT_VERSION = 6.0`, both Debug and Release) so synthesized memberwise initializers stay nonisolated.
 
 Under Swift 6 mode with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, also mark
 `Equatable` action enums as `nonisolated enum AppAction: Sendable, Equatable` so

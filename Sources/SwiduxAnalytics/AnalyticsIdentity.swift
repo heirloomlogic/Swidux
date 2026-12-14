@@ -121,7 +121,7 @@ extension AnalyticsIdentity {
     ///   - userProperties: Derives people-properties from the projected value.
     /// - Returns: A memoizing ``AnalyticsIdentity``.
     @MainActor
-    public static func observing<Projection: Equatable & Sendable>(
+    public static func observing<Projection: Equatable>(
         _ projection: @escaping @MainActor (State) -> Projection,
         userID: @escaping @MainActor (Projection) -> String?,
         userProperties: @escaping @MainActor (Projection) -> [String: AnalyticsValue] = { _ in [:] }

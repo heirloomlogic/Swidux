@@ -81,14 +81,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -148,14 +148,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.isActive = snapshot.isActive
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.name = _SwiduxRestore.restored(current.name, from: snapshot.name)
                         self.age = _SwiduxRestore.restored(current.age, from: snapshot.age)
                         self.isActive = _SwiduxRestore.restored(current.isActive, from: snapshot.isActive)
@@ -206,14 +206,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.items = snapshot.items
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.items = _SwiduxRestore.restored(current.items, from: snapshot.items)
                     }
                 }
@@ -267,14 +267,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.cards = snapshot.cards
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.decks = _SwiduxRestore.restored(current.decks, from: snapshot.decks)
                         self.cards = _SwiduxRestore.restored(current.cards, from: snapshot.cards)
                     }
@@ -330,14 +330,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.child, to: observer.child)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                         self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
@@ -394,14 +394,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.ui, to: observer.ui)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.counters = _SwiduxRestore.restored(current.counters, from: snapshot.counters)
                         self.ui = _SwiduxRestore.restored(current.ui, from: snapshot.ui)
                     }
@@ -473,14 +473,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -537,14 +537,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -594,14 +594,14 @@ final class SwiduxMacroTests: XCTestCase {
 
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
 
                     }
                 }
@@ -668,14 +668,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -743,14 +743,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.watched = snapshot.watched
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.clamped = _SwiduxRestore.restored(current.clamped, from: snapshot.clamped)
                         self.watched = _SwiduxRestore.restored(current.watched, from: snapshot.watched)
                     }
@@ -806,14 +806,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -877,14 +877,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -933,14 +933,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.name = snapshot.name
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.name = _SwiduxRestore.restored(current.name, from: snapshot.name)
                     }
                 }
@@ -1018,14 +1018,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.secret = snapshot.secret
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.shown = _SwiduxRestore.restored(current.shown, from: snapshot.shown)
                         self.readOnly = _SwiduxRestore.restored(current.readOnly, from: snapshot.readOnly)
                         self.shared = _SwiduxRestore.restored(current.shared, from: snapshot.shared)
@@ -1076,14 +1076,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -1143,14 +1143,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1203,14 +1203,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1263,14 +1263,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1330,14 +1330,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phases = snapshot.phases
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.boxed = _SwiduxRestore.restored(current.boxed, from: snapshot.boxed)
                         self.phases = _SwiduxRestore.restored(current.phases, from: snapshot.phases)
                     }
@@ -1398,14 +1398,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.map = snapshot.map
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phases = _SwiduxRestore.restored(current.phases, from: snapshot.phases)
                         self.map = _SwiduxRestore.restored(current.map, from: snapshot.map)
                     }
@@ -1481,14 +1481,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.config = _SwiduxRestore.restored(current.config, from: snapshot.config)
                         self.handle = _SwiduxRestore.restored(current.handle, from: snapshot.handle)
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
@@ -1547,14 +1547,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.value = snapshot.value
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.value = _SwiduxRestore.restored(current.value, from: snapshot.value)
                     }
                 }
@@ -1617,14 +1617,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1679,14 +1679,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.child, to: observer.child)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
@@ -1744,14 +1744,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -1813,14 +1813,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.required, to: observer.required)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.customized = _SwiduxRestore.restored(current.customized, from: snapshot.customized)
                         self.inferredInit = _SwiduxRestore.restored(current.inferredInit, from: snapshot.inferredInit)
                         self.required = _SwiduxRestore.restored(current.required, from: snapshot.required)
@@ -1869,14 +1869,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.required, to: observer.required)
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.required = _SwiduxRestore.restored(current.required, from: snapshot.required)
                     }
                 }
@@ -1923,14 +1923,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.child, to: observer.child)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
@@ -2004,14 +2004,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.`switch`, to: observer.`switch`)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.`default` = _SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
                         self.`switch` = _SwiduxRestore.restored(current.`switch`, from: snapshot.`switch`)
                     }
@@ -2063,14 +2063,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    fileprivate nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2121,14 +2121,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2179,14 +2179,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2237,14 +2237,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    package static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    package nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2295,14 +2295,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    fileprivate nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2356,14 +2356,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.onSendable = snapshot.onSendable
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.onStep = _SwiduxRestore.restored(current.onStep, from: snapshot.onStep)
                         self.onSendable = _SwiduxRestore.restored(current.onSendable, from: snapshot.onSendable)
                     }
@@ -2418,14 +2418,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.opt = snapshot.opt
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.fn = _SwiduxRestore.restored(current.fn, from: snapshot.fn)
                         self.opt = _SwiduxRestore.restored(current.opt, from: snapshot.opt)
                     }
@@ -2471,14 +2471,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.cb = snapshot.cb
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.cb = _SwiduxRestore.restored(current.cb, from: snapshot.cb)
                     }
                 }
@@ -2525,14 +2525,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2590,14 +2590,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2644,14 +2644,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.SwiduxRestore = snapshot.SwiduxRestore
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.SwiduxRestore = _SwiduxRestore.restored(current.SwiduxRestore, from: \
                 snapshot.SwiduxRestore)
                     }
@@ -2697,14 +2697,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer._SwiduxRestore = snapshot._SwiduxRestore
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self._SwiduxRestore = _SwiduxRestore.restored(current._SwiduxRestore, from: \
                 snapshot._SwiduxRestore)
                     }
@@ -2779,14 +2779,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.note = snapshot.note
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.secret = _SwiduxRestore.restored(current.secret, from: snapshot.secret)
                         self.fileLocal = _SwiduxRestore.restored(current.fileLocal, from: snapshot.fileLocal)
                         self.pkg = _SwiduxRestore.restored(current.pkg, from: snapshot.pkg)
@@ -2836,14 +2836,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -2915,14 +2915,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.value = snapshot.value
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.value = _SwiduxRestore.restored(current.value, from: snapshot.value)
                     }
                 }
@@ -2944,14 +2944,14 @@ final class SwiduxMacroTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.inner, to: observer.inner)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.sibling = _SwiduxRestore.restored(current.sibling, from: snapshot.sibling)
                         self.inner = _SwiduxRestore.restored(current.inner, from: snapshot.inner)
                     }
@@ -3024,14 +3024,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.onOptional = snapshot.onOptional
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.onDone = _SwiduxRestore.restored(current.onDone, from: snapshot.onDone)
                         self.onSelfDone = _SwiduxRestore.restored(current.onSelfDone, from: snapshot.onSelfDone)
                         self.onWrapped = _SwiduxRestore.restored(current.onWrapped, from: snapshot.onWrapped)
@@ -3103,14 +3103,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.onQualified = snapshot.onQualified
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.onInt = _SwiduxRestore.restored(current.onInt, from: snapshot.onInt)
                         self.onIntAlias = _SwiduxRestore.restored(current.onIntAlias, from: snapshot.onIntAlias)
                         self.onQualified = _SwiduxRestore.restored(current.onQualified, from: snapshot.onQualified)
@@ -3189,14 +3189,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.title = snapshot.title
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.`default` = _SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
                         self._swiduxBacking0 = _SwiduxRestore.restored(current._swiduxBacking0, from: \
                 snapshot._swiduxBacking0)
@@ -3254,14 +3254,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3314,14 +3314,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    package static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    package nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3368,14 +3368,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3431,14 +3431,14 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     @usableFromInline
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3492,14 +3492,14 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     @usableFromInline
-                    package static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    package nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3575,14 +3575,14 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     @usableFromInline
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3635,14 +3635,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3695,14 +3695,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    fileprivate nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -3785,14 +3785,14 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     @usableFromInline
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                         self.sub = _SwiduxRestore.restored(current.sub, from: snapshot.sub)
                     }
@@ -3854,14 +3854,14 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     @usableFromInline
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.sub = _SwiduxRestore.restored(current.sub, from: snapshot.sub)
                         self.secret = _SwiduxRestore.restored(current.secret, from: snapshot.secret)
                     }
@@ -3929,14 +3929,14 @@ final class SwiduxMacroTests: XCTestCase {
                         observer.secretCount = snapshot.secretCount
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.secretCount = _SwiduxRestore.restored(current.secretCount, from: snapshot.secretCount)
                     }
                 }
@@ -3998,14 +3998,14 @@ final class SwiduxMacroTests: XCTestCase {
                     }
 
                     @usableFromInline
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -4047,14 +4047,14 @@ final class SwiduxMacroTests: XCTestCase {
 
                     }
 
-                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    public nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
 
                     }
                 }

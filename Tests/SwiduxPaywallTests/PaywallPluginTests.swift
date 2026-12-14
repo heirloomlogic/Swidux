@@ -548,6 +548,33 @@ struct PaywallPluginTests {
         #expect(errorState.paywall.error == nil)
     }
 
+    @Test("service-thrown CancellationError and URLError.cancelled cancel refresh and restore without setting error")
+    func serviceCancellationErrorsDispatchRefreshCancelled() async throws {
+        let cancellationErrors: [any Error] = [CancellationError(), URLError(.cancelled)]
+        for cancellationError in cancellationErrors {
+            for trigger in [PaywallAction.refreshCustomerInfo, .restorePurchases] {
+                let plugin = makePlugin(service: ThrowingPaywallService(error: cancellationError))
+                var state = TestState(paywall: PaywallState(error: "Stale error"))
+
+                let effect = plugin.reduce(state: &state, action: .paywall(trigger))
+                #expect(state.paywall.isLoading == true)
+                #expect(state.paywall.error == nil)
+
+                let actions = try await collectActions(from: effect)
+                #expect(actions.count == 1)
+                guard case .refreshCancelled = actions.first else {
+                    Issue.record("Expected refreshCancelled for \(cancellationError), got \(actions)")
+                    return
+                }
+                for action in actions {
+                    _ = plugin.reduce(state: &state, action: .paywall(action))
+                }
+                #expect(state.paywall.isLoading == false)
+                #expect(state.paywall.error == nil)
+            }
+        }
+    }
+
     @Test("observeEffectID matches the internal customerInfo observation scope identifier")
     func observeEffectIDIsNonEmptyAndHashable() {
         let first = PaywallPlugin<TestState, TestAction>.observeEffectID

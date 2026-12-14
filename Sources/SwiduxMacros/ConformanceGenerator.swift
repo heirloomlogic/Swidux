@@ -58,12 +58,12 @@ func generateConformanceExtension(
         \(applyLines)
             }
 
-            \(ufiLine)\(accessPrefix)static func applyRestore(from snapshot: Self, to current: inout Self) {
+            \(ufiLine)\(accessPrefix)nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                 guard self.restoresOnUndo else { return }
                 current = self.init(swiduxRestoring: current, from: snapshot)
             }
 
-            private init(swiduxRestoring current: Self, from snapshot: Self) {
+            private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
         \(restoreLines)
             }
         }

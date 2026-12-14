@@ -165,6 +165,15 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     @ObservationIgnored
     private var effectTasks: [UUID: EffectHandle] = [:]
 
+    /// Monotonic counter ordering launched effects and registered cancellation scopes.
+    @ObservationIgnored
+    private var nextRegistrationOrder: UInt64 = 0
+
+    private func takeRegistrationOrder() -> UInt64 {
+        nextRegistrationOrder &+= 1
+        return nextRegistrationOrder
+    }
+
     /// Cancelled effect task ids still unwinding cleanup work (`catch` blocks)
     /// before `waitForEffects` / `TestStore.finish()` reports idle.
     @ObservationIgnored
@@ -424,6 +433,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         // `send` is synchronous on the MainActor, so all static scopes in the
         // subtree are registered before the completion hop below can possibly run.
         let id = UUID()
+        let handleOrder = takeRegistrationOrder()
         var emptyScopes: [UUID: ActiveScope] = [:]
         var reports: [@MainActor @Sendable () -> Void] = []
         // Build the pre-registered scope tree before spawning the task so its
@@ -456,7 +466,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 await self?.effectFinished(id)
             }
         }
-        let handle = EffectHandle(task: task, scopes: emptyScopes)
+        let handle = EffectHandle(task: task, registrationOrder: handleOrder, scopes: emptyScopes)
         if let rootScope {
             rootScope.scope.cancellation.attach(task)
         }
@@ -497,7 +507,8 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                     id: key,
                     onCancel: onCancel,
                     send: send,
-                    enclosedBy: enclosing
+                    enclosedBy: enclosing,
+                    registrationOrder: takeRegistrationOrder()
                 )
                 scopes[token] = scope
                 return .single(token: token, scope: scope)
@@ -514,7 +525,8 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 id: key,
                 onCancel: onCancel,
                 send: send,
-                enclosedBy: enclosing
+                enclosedBy: enclosing,
+                registrationOrder: takeRegistrationOrder()
             )
             scopes[token] = scope
             var nextEnclosing = enclosing
@@ -583,7 +595,10 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             localScopes
             .filter { matched.contains($0.key) || !$0.value.enclosingScopes.isDisjoint(with: matched) }
             .map(\.value)
-            .sorted { $0.enclosingScopes.count < $1.enclosingScopes.count }
+            .sorted {
+                ($0.enclosingScopes.count, $0.registrationOrder)
+                    < ($1.enclosingScopes.count, $1.registrationOrder)
+            }
         var reports: [@MainActor @Sendable () -> Void] = []
         for scope in cancelled {
             if let cancel = scope.cancellation.prepareCancellation() {
@@ -1399,6 +1414,7 @@ private final class DeferredUndoRemovalObserver: @unchecked Sendable {
 /// Only active scopes are retained. UUID tokens distinguish nested same-key scopes.
 private struct EffectHandle {
     let task: Task<Void, Never>
+    let registrationOrder: UInt64
     var scopes: [UUID: ActiveScope] = [:]
 }
 
@@ -1419,7 +1435,9 @@ extension Store: EffectCancellationRegistrar {
             // other; only the scopes enclosing the new one are spared.
             cancelScopes(reporting: false) { $0.id == scope.id && !sparing.contains($1) }
         }
-        effectTasks[taskID]?.scopes[token] = scope
+        var registeredScope = scope
+        registeredScope.registrationOrder = takeRegistrationOrder()
+        effectTasks[taskID]?.scopes[token] = registeredScope
     }
 
     func unregister(_ taskID: UUID, scope: UUID) {
@@ -1459,13 +1477,16 @@ extension Store: EffectCancellationRegistrar {
     ) -> [@MainActor @Sendable () -> Void] {
         var reports: [@MainActor @Sendable () -> Void] = []
         var cancellations: [@Sendable () -> Void] = []
-        for handle in effectTasks.values {
+        for handle in effectTasks.values.sorted(by: { $0.registrationOrder < $1.registrationOrder }) {
             let matched = Set(handle.scopes.filter { predicate($0.value, $0.key) }.keys)
             guard !matched.isEmpty else { continue }
             let cancelled = handle.scopes
                 .filter { matched.contains($0.key) || !$0.value.enclosingScopes.isDisjoint(with: matched) }
                 .map(\.value)
-                .sorted { $0.enclosingScopes.count < $1.enclosingScopes.count }
+                .sorted {
+                    ($0.enclosingScopes.count, $0.registrationOrder)
+                        < ($1.enclosingScopes.count, $1.registrationOrder)
+                }
             for scope in cancelled {
                 guard let cancel = scope.cancellation.prepareCancellation() else { continue }
                 cancellations.append(cancel)

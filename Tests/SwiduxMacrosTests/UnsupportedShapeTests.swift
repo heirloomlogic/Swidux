@@ -71,14 +71,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -130,14 +130,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -189,14 +189,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -299,14 +299,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    fileprivate nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -370,14 +370,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.id = _SwiduxRestore.restored(current.id, from: snapshot.id)
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
@@ -420,14 +420,14 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
 
                     }
                 }
@@ -482,14 +482,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.child = snapshot.child
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
@@ -559,14 +559,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.other = snapshot.other
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                         self.limit = _SwiduxRestore.restored(current.limit, from: snapshot.limit)
                         self.other = _SwiduxRestore.restored(current.other, from: snapshot.other)
@@ -653,14 +653,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -711,14 +711,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.ChildState, to: observer.ChildState)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.ChildState = _SwiduxRestore.restored(current.ChildState, from: snapshot.ChildState)
                     }
                 }
@@ -780,14 +780,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.second, to: observer.second)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.first = _SwiduxRestore.restored(current.first, from: snapshot.first)
                         self.second = _SwiduxRestore.restored(current.second, from: snapshot.second)
                     }
@@ -973,14 +973,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -1033,14 +1033,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1099,14 +1099,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1169,14 +1169,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.phase = snapshot.phase
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.phase = _SwiduxRestore.restored(current.phase, from: snapshot.phase)
                     }
                 }
@@ -1241,14 +1241,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.mode = snapshot.mode
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.mode = _SwiduxRestore.restored(current.mode, from: snapshot.mode)
                     }
                 }
@@ -1318,14 +1318,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.fixed = snapshot.fixed
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.fixed = _SwiduxRestore.restored(current.fixed, from: snapshot.fixed)
                     }
                 }
@@ -1373,14 +1373,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.child = snapshot.child
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
                 }
@@ -1432,14 +1432,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.sub, to: observer.sub)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.Feature = _SwiduxRestore.restored(current.Feature, from: snapshot.Feature)
                         self.sub = _SwiduxRestore.restored(current.sub, from: snapshot.sub)
                     }
@@ -1494,14 +1494,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         _SwiduxRestore.apply(snapshot.child, to: observer.child)
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.Swift = _SwiduxRestore.restored(current.Swift, from: snapshot.Swift)
                         self.child = _SwiduxRestore.restored(current.child, from: snapshot.child)
                     }
@@ -1580,14 +1580,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.`_$observationRegistrar` = snapshot.`_$observationRegistrar`
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self._count = _SwiduxRestore.restored(current._count, from: snapshot._count)
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                         self.`_$observationRegistrar` = _SwiduxRestore.restored(current.`_$observationRegistrar`, \
@@ -1656,14 +1656,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    fileprivate nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -1716,14 +1716,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.item = snapshot.item
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.item = _SwiduxRestore.restored(current.item, from: snapshot.item)
                     }
                 }
@@ -1776,14 +1776,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.count = snapshot.count
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
                     }
                 }
@@ -1859,14 +1859,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.note = snapshot.note
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
 
                     }
                 }
@@ -1923,14 +1923,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.sibling = snapshot.sibling
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.sibling = _SwiduxRestore.restored(current.sibling, from: snapshot.sibling)
                     }
                 }
@@ -1983,14 +1983,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.sibling = snapshot.sibling
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.sibling = _SwiduxRestore.restored(current.sibling, from: snapshot.sibling)
                     }
                 }
@@ -2039,14 +2039,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.tag = snapshot.tag
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.tag = _SwiduxRestore.restored(current.tag, from: snapshot.tag)
                     }
                 }
@@ -2093,14 +2093,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer.tag = snapshot.tag
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.tag = _SwiduxRestore.restored(current.tag, from: snapshot.tag)
                     }
                 }
@@ -2178,14 +2178,14 @@ final class UnsupportedShapeTests: XCTestCase {
                         observer._default = snapshot._default
                     }
 
-                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
                         guard self.restoresOnUndo else {
                             return
                         }
                         current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
-                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.`default` = _SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
                         self._default = _SwiduxRestore.restored(current._default, from: snapshot._default)
                     }

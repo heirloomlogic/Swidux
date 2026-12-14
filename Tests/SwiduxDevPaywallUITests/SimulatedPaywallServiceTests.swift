@@ -318,6 +318,35 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(streamed?.isGateSatisfied == false)
     }
 
+    @Test("setTrial clears billing grace period when setting an active trial and preserves it otherwise")
+    func setTrialClearsBillingGraceOnlyWhenActive() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+        let service = SimulatedPaywallService(
+            isPro: true,
+            hasPermanentLicense: true,
+            isInBillingGracePeriod: true,
+            now: { start }
+        )
+
+        await service.setTrial(.expired(endedAt: start.addingTimeInterval(-10)))
+        let afterExpired = try await service.customerInfo()
+        #expect(afterExpired.isInBillingGracePeriod == true)
+        #expect(afterExpired.isPro == true)
+        #expect(afterExpired.hasPermanentLicense == true)
+
+        await service.setTrial(.none)
+        let afterNone = try await service.customerInfo()
+        #expect(afterNone.isInBillingGracePeriod == true)
+
+        await service.setTrial(.active(startedAt: start, expiresAt: expiry))
+        let afterActive = try await service.customerInfo()
+        #expect(afterActive.isInBillingGracePeriod == false)
+        #expect(afterActive.isPro == true)
+        #expect(afterActive.hasPermanentLicense == true)
+        #expect(afterActive.trial == .active(startedAt: start, expiresAt: expiry))
+    }
+
     @Test("init normalizes expired active trial and grantTrial/expireTrial preserve permanent license")
     func initNormalizesExpiredAndTrialPreservesPermanentLicense() async throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)

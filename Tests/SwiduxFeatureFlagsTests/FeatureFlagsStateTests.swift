@@ -82,8 +82,8 @@ struct FeatureFlagsStateTests {
         let matching = FeatureFlagsState.hydrated(
             from: store,
             deviceID: "device-1",
-            userID: "user-9",
             service: serviceA,
+            userID: "user-9",
             defaultConfig: fallback
         )
         #expect(matching.config == configA)
@@ -124,8 +124,8 @@ struct FeatureFlagsStateTests {
         let fromCorrupt = FeatureFlagsState.hydrated(
             from: store,
             deviceID: "device-1",
-            userID: "  \n\t ",
             service: StaticFeatureFlagsService(),
+            userID: "  \n\t ",
             defaultConfig: fallback
         )
         #expect(fromCorrupt.config == fallback)

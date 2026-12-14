@@ -545,9 +545,10 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         return await runServiceFlush(timeout: remaining, expectedGeneration: startGeneration)
     }
 
-    /// Cancels running worker and consent-grant tasks, drops pending droppable
-    /// and identity calls, aborts any trailing `service.flush()` calls, and
-    /// resumes callers waiting in ``flush()`` or ``flush(timeout:)``.
+    /// Cancels running worker and consent-grant tasks, drops pending droppable,
+    /// identity, and opt-in consent-grant calls, aborts any trailing
+    /// `service.flush()` calls, and resumes callers waiting in ``flush()`` or
+    /// ``flush(timeout:)``.
     ///
     /// Privacy-preserving consent withdrawals (`onConsentChange(true)`) and
     /// queued `reset` calls survive cancellation and finish in order so an

@@ -24,7 +24,7 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     public internal(set) var trial: TrialStatus = .none
     /// Reason supplied when the paywall was requested. Non-`nil` while presented.
     public internal(set) var requestedReason: String? = nil
-    /// `true` while an async purchase/restore is in flight.
+    /// `true` while an async customer-info refresh or restore is in flight.
     public internal(set) var isLoading: Bool = false
     /// Human-readable error description, or `nil`.
     public internal(set) var error: String? = nil
@@ -68,7 +68,7 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     /// protections matching ``ResilientPaywallService``.
     ///
     /// - Parameters:
-    ///   - store: Secure storage holding `.lastKnownEntitlement`.
+    ///   - store: Secure storage populated by ``ResilientPaywallService``.
     ///   - maxCacheAge: Maximum cache age honoring `isPro` (defaults to 72 hours).
     ///   - now: Reference timestamp for staleness and trial-expiry checks (defaults to `Date()`).
     /// - Returns: A hydrated ``PaywallState`` when a usable cache entry is present,

@@ -262,10 +262,14 @@ public final class PaywallPlugin<RootState, RootAction: Sendable>: SwiduxPlugin 
                     }
                 } catch {
                     let message = error.localizedDescription
-                    let isSuperseded = (error as? EntitlementReadError) == .superseded
+                    let isCancellation =
+                        Task.isCancelled
+                        || (error as? EntitlementReadError) == .superseded
+                        || error is CancellationError
+                        || (error as? URLError)?.code == .cancelled
                     await MainActor.run {
                         guard requests.isLive(generation) else { return }
-                        if Task.isCancelled || isSuperseded {
+                        if isCancellation {
                             send(.refreshCancelled(requestID: generation))
                         } else {
                             requests.endWithFailure(generation)

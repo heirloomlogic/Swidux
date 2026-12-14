@@ -81,15 +81,6 @@ public struct Effect<Action: Sendable>: Sendable {
         }
     }
 
-    var onCancel: (@MainActor @Sendable () -> Action)? {
-        switch kind {
-        case .single(_, _, let onCancel), .scoped(_, _, _, let onCancel):
-            onCancel
-        case .merged, .concatenated:
-            nil
-        }
-    }
-
     var mergedChildren: [Effect<Action>]? {
         if case .merged(let children) = kind { return children }
         return nil
@@ -194,14 +185,20 @@ public struct Effect<Action: Sendable>: Sendable {
         id: AnyHashableSendable,
         onCancel: (@MainActor @Sendable () -> Action)?,
         send: @escaping Send<Action>,
-        enclosedBy enclosingScopes: Set<UUID> = []
+        enclosedBy enclosingScopes: Set<UUID> = [],
+        registrationOrder: UInt64 = 0
     ) -> ActiveScope {
         var report: (@MainActor @Sendable () -> Void)?
         if let onCancel {
             report = { send(onCancel()) }
         }
         return ActiveScope(
-            id: id, cancellation: ScopeCancellation(), onCancel: report, enclosingScopes: enclosingScopes)
+            id: id,
+            cancellation: ScopeCancellation(),
+            onCancel: report,
+            enclosingScopes: enclosingScopes,
+            registrationOrder: registrationOrder
+        )
     }
 
     /// Runs the operation. `declaredNode` carries pre-registered static scopes

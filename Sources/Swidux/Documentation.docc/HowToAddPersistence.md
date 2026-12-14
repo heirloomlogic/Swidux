@@ -78,7 +78,7 @@ nonisolated struct AppState: Equatable, Sendable {
     var saveError: String? = nil
 }
 
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case startObserving
     case notesUpdated([Note])
     case addNote(title: String)

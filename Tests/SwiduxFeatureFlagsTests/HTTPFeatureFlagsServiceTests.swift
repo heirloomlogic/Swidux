@@ -94,7 +94,8 @@ struct HTTPFeatureFlagsServiceTests {
             response: .ok(url: url)
         )
         defer { session.invalidateAndCancel() }
-        let service = HTTPFeatureFlagsService(url: url, session: session, fetchTimeout: .seconds(5))
+        let service = HTTPFeatureFlagsService(url: url, fetchTimeout: .seconds(5), session: session)
+        #expect(service.fetchTimeout == .seconds(5))
 
         _ = try await service.fetch()
 
