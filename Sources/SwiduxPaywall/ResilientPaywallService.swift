@@ -121,17 +121,19 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
     ) -> EntitlementSnapshot? {
         let skewTolerance = min(60, maxCacheAgeInterval)
         let highWater = [cachedAt, lastSeenAt, highestObservedTime].compactMap { $0 }.max() ?? cachedAt
+        let effectiveTime = max(currentTime, highWater)
         let age = currentTime.timeIntervalSince(cachedAt)
+        let effectiveAge = effectiveTime.timeIntervalSince(cachedAt)
         let clockRolledBack =
             currentTime.timeIntervalSince(highWater) < -skewTolerance
             || age < -skewTolerance
-        if !clockRolledBack, age <= maxCacheAgeInterval {
+        if !clockRolledBack, effectiveAge <= maxCacheAgeInterval {
             let resolvedIsPro: Bool
             let resolvedGrace: Bool
             let resolvedTrial: TrialStatus
             switch trial {
             case .active(let startedAt, let expiresAt):
-                if currentTime >= expiresAt
+                if effectiveTime >= expiresAt
                     || currentTime < startedAt.addingTimeInterval(-skewTolerance)
                 {
                     resolvedTrial = .expired(endedAt: expiresAt)
@@ -177,9 +179,23 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
         currentTime: Date
     ) -> CachedEntitlement? {
         let persistedHighWater = max(cachedAt, lastSeenAt ?? cachedAt)
+        guard currentTime > persistedHighWater else { return nil }
         let skewTolerance = min(60, maxCacheAgeInterval)
         let writeThrottle = min(30, max(1, skewTolerance / 2))
-        guard currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle else {
+        let crossedCacheExpiry =
+            persistedHighWater.timeIntervalSince(cachedAt) <= maxCacheAgeInterval
+            && currentTime.timeIntervalSince(cachedAt) > maxCacheAgeInterval
+        let crossedTrialExpiry: Bool =
+            if case .active(_, let expiresAt) = trial {
+                persistedHighWater < expiresAt && currentTime >= expiresAt
+            } else {
+                false
+            }
+        guard
+            currentTime.timeIntervalSince(persistedHighWater) >= writeThrottle
+                || crossedCacheExpiry
+                || crossedTrialExpiry
+        else {
             return nil
         }
         var updated = self
@@ -597,7 +613,7 @@ public struct ResilientPaywallService: PaywallService {
                     entryToPersist.lastSeenAt ?? entryToPersist.cachedAt
                 )
                 state.highestObservedTime =
-                    [state.highestObservedTime, persistedHighWater]
+                    [state.highestObservedTime, persistedHighWater, currentTime]
                     .compactMap { $0 }
                     .max()
                 if store.setValue(entryToPersist, for: .lastKnownEntitlement) {
@@ -626,7 +642,7 @@ public struct ResilientPaywallService: PaywallService {
                         entryToReturn.lastSeenAt ?? entryToReturn.cachedAt
                     )
                     state.highestObservedTime =
-                        [state.highestObservedTime, observedHighWater]
+                        [state.highestObservedTime, observedHighWater, currentTime]
                         .compactMap { $0 }
                         .max()
                     return (entryToReturn, state.highestObservedTime)

@@ -480,6 +480,52 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
+
+    @Test("live trialExpiryTask expires when monotonic budget reaches zero despite sub-tolerance wall-clock rewind")
+    func liveTrialExpiryTaskExpiresOnMonotonicBudgetExhaustionWithSubToleranceRewind() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(3_600)
+        let clock = Mutex(start)
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let service = SimulatedPaywallService(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    sleepGate.withLock { $0 = continuation }
+                    sleepStarted.withLock {
+                        $0?.resume()
+                        $0 = nil
+                    }
+                }
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        _ = await iterator.next()
+
+        await withCheckedContinuation { started in
+            sleepStarted.withLock { $0 = started }
+            Task { await service.grantTrial(duration: .seconds(3_600)) }
+        }
+        let active = await iterator.next()
+        #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
+
+        // Exhaust full 3600s monotonic budget while wall clock rewinds only 30s (< 60s rollback threshold).
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
+        clock.withLock { $0 = expiry.addingTimeInterval(-30) }
+        sleepGate.withLock {
+            $0?.resume()
+            $0 = nil
+        }
+
+        let expired = await iterator.next()
+        #expect(expired?.trial == .expired(endedAt: expiry))
+        #expect(expired?.isPro == false)
+    }
 }
 
 private struct TestState: Sendable, Equatable {

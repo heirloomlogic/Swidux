@@ -3186,6 +3186,133 @@ struct StoreKitPaywallServiceTests {
         }
         #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2)
     }
+
+    @Test("sub-tolerance clock rollback and throttled writes cannot resurrect an expired trial")
+    func subToleranceRollbackAndThrottledWritesDoNotResurrectExpiredTrial() async throws {
+        // 1. Live monotonic expiry loop: exhausting full monotonic sleep while stepping wall clock
+        // backward within tolerance must emit `.expired` and persist `expiresAt` immediately.
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(86_400)
+        let clock = Mutex(expiresAt.addingTimeInterval(-50))
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let gate = SleepGate()
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await gate.wait() },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        let initial = try #require(await iter.next())
+        #expect(initial.trial == .active(startedAt: start, expiresAt: expiresAt))
+        await gate.waitUntilSleeping()
+
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(50)) }
+        clock.withLock { $0 = expiresAt.addingTimeInterval(-50) }
+        await gate.release()
+
+        let expired = try #require(await iter.next())
+        #expect(expired.trial == .expired(endedAt: expiresAt))
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) == expiresAt)
+
+        // 2. Crossing `expiresAt` within `< writeInterval` persists unthrottled and survives rollback.
+        let start2 = Date(timeIntervalSince1970: 1_700_200_000)
+        let expiresAt2 = start2.addingTimeInterval(86_400)
+        let clock2 = Mutex(expiresAt2.addingTimeInterval(-10))
+        let kv2 = InMemoryKeyValueStore()
+        _ = kv2.setValue(start2, for: .storeKitTrialStartDate)
+        let service2 = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kv2))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock2.withLock { $0 } }
+        )
+
+        #expect((try await service2.customerInfo()).trial == .active(startedAt: start2, expiresAt: expiresAt2))
+        #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2.addingTimeInterval(-10))
+
+        // Minor pre-expiry NTP jitter stays active while before expiresAt.
+        clock2.withLock { $0 = expiresAt2.addingTimeInterval(-25) }
+        #expect((try await service2.customerInfo()).trial == .active(startedAt: start2, expiresAt: expiresAt2))
+
+        // Crossing expiresAt by 5s (< 30s writeInterval) persists immediately (`crossedExpiry`).
+        clock2.withLock { $0 = expiresAt2.addingTimeInterval(5) }
+        #expect((try await service2.customerInfo()).trial == .expired(endedAt: expiresAt2))
+        #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2.addingTimeInterval(5))
+
+        // Sub-tolerance rollback after relaunch stays `.expired`.
+        clock2.withLock { $0 = expiresAt2.addingTimeInterval(-20) }
+        let relaunched = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kv2))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock2.withLock { $0 } }
+        )
+        #expect((try await relaunched.customerInfo()).trial == .expired(endedAt: expiresAt2))
+    }
+
+    @Test("completePurchase raced by clearCache after transaction finish drops pre-clear transaction")
+    func completePurchaseRacedByClearCacheDropsPreClearTransaction() async throws {
+        #if !os(visionOS)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let serviceBox = Mutex<StoreKitPaywallService?>(nil)
+        let clearCount = Mutex(0)
+        let backend = FakeStoreKitBackend(
+            products: [
+                StoreKitProductMetadata(
+                    id: "com.example.life",
+                    displayName: "Lifetime",
+                    description: "Unlock forever",
+                    displayPrice: "$9.99",
+                    price: 9.99,
+                    productType: .nonConsumable
+                )
+            ],
+            onCurrentEntitlements: {
+                let isFirst = clearCount.withLock { c -> Bool in
+                    c += 1
+                    return c == 1
+                }
+                if isFirst {
+                    serviceBox.withLock { $0 }?.clearCache()
+                }
+            }
+        )
+        let record = StoreKitTransactionRecord(
+            id: 777,
+            productID: "com.example.life",
+            productType: .nonConsumable,
+            purchaseDate: now
+        )
+        await backend.setNextPurchaseOutcome(.success(record))
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: backend,
+            now: { now }
+        )
+        serviceBox.withLock { $0 = service }
+
+        let result = try await service.purchase("com.example.life")
+        if case .purchased(let snapshot) = result {
+            #expect(snapshot.hasPermanentLicense == false)
+            #expect(snapshot.isPro == false)
+        } else {
+            Issue.record("expected .purchased outcome")
+        }
+        #endif
+    }
 }
 
 @Swidux

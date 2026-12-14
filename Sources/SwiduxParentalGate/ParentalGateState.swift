@@ -114,8 +114,11 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// boot session is present).
     ///
     /// Pass the same `SecureKeyValueStore` to the plugin's `keyValueStore:`.
-    /// Everything else — the pending gate, the challenge, `passedReasons` —
-    /// starts fresh; only the rate limit outlives the process.
+    /// Persisted attempt counts, active cooldown metadata, challenge
+    /// regeneration counts, and any active unattempted challenge (re-presented on
+    /// the next `.request`) outlive the process when an active cooldown or
+    /// attempt streak survives relaunch; `pendingReason`, live `challenge`, and
+    /// `passedReasons` start fresh.
     ///
     /// - Parameters:
     ///   - store: Secure key-value store holding persisted lockout state.
@@ -159,7 +162,7 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
 
     struct ReconciledCooldown: Sendable, Equatable {
         let until: Date
-        let startedAtUptime: TimeInterval
+        let startedAtUptime: TimeInterval?
         let duration: TimeInterval
     }
 
@@ -182,7 +185,7 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             duration.isFinite,
             duration > 0,
             startedUptime.isFinite,
-            startedUptime >= 0,
+            startedUptime > 0,
             systemUptime.isFinite,
             systemUptime >= startedUptime
         {
@@ -208,7 +211,8 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             }
         let remaining = resolvedUntil.timeIntervalSince(now)
         guard remaining > 0 else { return nil }
-        let safeUptime = systemUptime.isFinite && systemUptime >= 0 ? systemUptime : 0
+        let safeUptime: TimeInterval? =
+            (systemUptime.isFinite && systemUptime > 0) ? systemUptime : nil
         return ReconciledCooldown(
             until: resolvedUntil,
             startedAtUptime: safeUptime,

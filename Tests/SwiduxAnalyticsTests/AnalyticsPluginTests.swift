@@ -880,6 +880,7 @@ struct AnalyticsPluginTests {
             [AnalyticsEvent("e")]
         }
         let plugin = makePlugin(service: service, mapper: mapper)
+        defer { plugin.cancel() }
         let state = TestState()
 
         plugin.didReduce(before: state, after: state, action: .unrelated)  // spawns a hung track
@@ -952,6 +953,7 @@ struct AnalyticsPluginTests {
     func flushWithNonPositiveTimeoutReturnsImmediately() async throws {
         let service = HangingAnalyticsService()
         let plugin = makePlugin(service: service)
+        defer { plugin.cancel() }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stuck"))))
 

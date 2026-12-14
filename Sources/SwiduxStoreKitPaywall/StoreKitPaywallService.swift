@@ -520,7 +520,7 @@ public actor StoreKitPaywallService: PaywallService {
                 )
             }
             await transaction.finish()
-            _ = reconcileCacheClearIfNeeded()
+            let purchaseEpoch = reconcileCacheClearIfNeeded()
             let currentTime = now()
             let alreadyInvalidated = invalidatedPurchasedTransactionIDs.contains(transaction.id)
             if !alreadyInvalidated {
@@ -533,7 +533,9 @@ public actor StoreKitPaywallService: PaywallService {
                 try Task.checkCancellation()
                 let startEpoch = reconcileCacheClearIfNeeded()
                 let generation = beginEvaluation()
-                let included = (attempt == 0 && !alreadyInvalidated) ? transaction : nil
+                let included =
+                    (attempt == 0 && startEpoch == purchaseEpoch && !alreadyInvalidated)
+                    ? transaction : nil
                 let snapshot = try await evaluateSnapshot(including: included)
                 try Task.checkCancellation()
                 let endEpoch = reconcileCacheClearIfNeeded()
@@ -1186,15 +1188,17 @@ public actor StoreKitPaywallService: PaywallService {
             return .none
         }
 
-        highestObservedClock = highWater.map { max($0, currentTime) } ?? currentTime
+        let effectiveTime = highWater.map { max($0, currentTime) } ?? currentTime
+        highestObservedClock = effectiveTime
         switch lastSeenLookup {
         case .found(let persistedLastSeen):
             let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
-            if currentTime.timeIntervalSince(persistedLastSeen) >= writeInterval {
-                _ = anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate)
+            let crossedExpiry = persistedLastSeen < expiresAt && effectiveTime >= expiresAt
+            if effectiveTime.timeIntervalSince(persistedLastSeen) >= writeInterval || crossedExpiry {
+                _ = anchorStore.setValue(effectiveTime, for: .storeKitTrialLastSeenDate)
             }
         case .missing:
-            guard anchorStore.setValue(currentTime, for: .storeKitTrialLastSeenDate) else {
+            guard anchorStore.setValue(effectiveTime, for: .storeKitTrialLastSeenDate) else {
                 logger.warning(
                     "Unable to persist trial last-seen date in SecureKeyValueStore; trial inactive until store is writable."
                 )
@@ -1204,7 +1208,7 @@ public actor StoreKitPaywallService: PaywallService {
             break
         }
 
-        if currentTime >= expiresAt {
+        if effectiveTime >= expiresAt {
             return .expired(endedAt: expiresAt)
         }
         return .active(startedAt: startedAt, expiresAt: expiresAt)

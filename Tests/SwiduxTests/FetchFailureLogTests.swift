@@ -300,11 +300,69 @@ struct FetchFailureLogTests {
             )
         )
         #expect(commaAfterQuery.contains("https://ok.test/a"))
-        for secret in ["user", "s3cret", "token", "tok", "host.test"] {
-            _ = secret
-        }
         for secret in ["user", "s3cret", "token", "tok"] {
             #expect(!commaAfterQuery.contains(secret), "leaked \(secret) into \(commaAfterQuery)")
+        }
+
+        // Adjacent URLs without path slash separated by non-`,`/`;` chars must never leak credentials.
+        let slashlessAdjacencyCases = [
+            "from=https://ok.test&to=https://user:s3cret@host.test/b",
+            "(https://ok.test)(https://user:s3cret@host.test/b)",
+            "https://ok.test.https://user:s3cret@host.test/b",
+            "https://ok.test-https://user:s3cret@host.test/b",
+        ]
+        for raw in slashlessAdjacencyCases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            for secret in ["user", "s3cret"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
+
+        // Unencoded `/` inside userinfo password or `,` in username must not leak credentials.
+        let trickyAuthorityCases = [
+            "failed at https://user:a/http://host.test/s3cret_pw@real.test/p",
+            "failed at https://user:123/http://host.test/s3cret_pw@real.test/p",
+            "failed at https://secret_user,http://host.test/s3cret_pw@real.test/p",
+        ]
+        for raw in trickyAuthorityCases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            for secret in ["user", "secret_user", "s3cret_pw"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
+
+        // Valid `host:port,` comma-separated URLs preserve both diagnostic hosts and strip secrets.
+        let hostPortComma = FetchFailureLog.summary(
+            of: DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: [],
+                    debugDescription: "https://ok.test:8080,https://user:s3cret@host.test/b?token=tok"
+                )
+            )
+        )
+        #expect(hostPortComma.contains("https://ok.test:8080"))
+        #expect(hostPortComma.contains("https://host.test/b"))
+        for secret in ["user", "s3cret", "token", "tok"] {
+            #expect(!hostPortComma.contains(secret), "leaked \(secret) into \(hostPortComma)")
+        }
+
+        // Non-HTTP(S) proxy/socket/FTP schemes scrub userinfo and queries too.
+        let otherSchemes = [
+            "socks5://admin:hunter2@proxy.internal:1080/tunnel?token=tok",
+            "wss://user:s3cret@config.example.test/stream?api_key=xyz",
+            "ftp://user:s3cret@files.example.test/cfg",
+        ]
+        for raw in otherSchemes {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            for secret in ["admin", "hunter2", "user", "s3cret", "token", "tok", "api_key", "xyz"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
         }
     }
 }

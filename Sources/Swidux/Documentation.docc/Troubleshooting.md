@@ -16,7 +16,7 @@ Swidux depends on `swift-syntax`, which the macro system compiles from source
 on first build (a few minutes on CI-class hardware). It's cached afterwards;
 nothing is wrong. CI pipelines benefit from caching `.build/` or DerivedData.
 
-## Console shows "Re-entrant Store.send(…) — deferring"
+## Console shows "Re-entrant Store.send — deferring"
 
 Something called `store.send` synchronously from inside a reducer or plugin
 hook — usually a plugin observing state and dispatching in `afterReduce`, or a
@@ -28,11 +28,12 @@ dispatched from an `Effect` instead.
 ## `call to main actor-isolated initializer … in a synchronous nonisolated context`
 
 The module is compiling in Swift 5 language mode with
-`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. A `@Swidux nonisolated struct`
-only gets a nonisolated synthesized memberwise initializer under **Swift 6
-mode** (`SWIFT_VERSION = 6.0`); under Swift 5 mode the macro's state
-reconstruction can't call it, and adding an explicit `nonisolated init` does
-not rescue it. Switch the target to Swift 6 mode.
+`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. Under Swift 5 mode, the
+macro-generated `private init(swiduxRestoring:from:)` inside the
+`SwiduxObservable` extension (and the struct's synthesized memberwise
+initializer) is treated as `@MainActor`-isolated, so `applyRestore(from:to:)`
+can't call it; adding an explicit `nonisolated init` on the struct does not
+rescue it. Switch the target to **Swift 6 mode** (`SWIFT_VERSION = 6.0`).
 
 Under Swift 6 mode with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, also mark
 `Equatable` action enums as `nonisolated enum AppAction: Sendable, Equatable` so

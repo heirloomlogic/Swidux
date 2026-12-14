@@ -93,8 +93,11 @@ package final class FetchFailureLog: Sendable {
     /// A decoding failure reports its key path and reason; the stock
     /// `localizedDescription` says only that the data isn't in the correct
     /// format. A `URLError` reports its message and code; its `description`
-    /// includes the failing URL, query and all. Any other error reports only its
-    /// domain and code (`"<domain> error <code>"`).
+    /// includes the failing URL, query and all. A `LocalizedError` with a
+    /// non-empty `errorDescription` reports that description, and any other error
+    /// reports its domain and code (`"<domain> error <code>"`). All outputs are
+    /// scrubbed for embedded `<scheme>://` URLs and control, newline, and
+    /// bidirectional formatting scalars.
     package static func summary(of error: any Error) -> String {
         let raw: String
         if let error = error as? DecodingError {
@@ -122,9 +125,9 @@ package final class FetchFailureLog: Sendable {
         return sanitize(scrubEmbeddedURLs(in: raw))
     }
 
-    /// Redacts query, fragment, user, and password from any embedded HTTP(S) URL
-    /// inside an error description (for example `LocalizedError` or `URLError`
-    /// strings built by custom URL protocols or proxies).
+    /// Redacts query, fragment, user, and password from any embedded `<scheme>://`
+    /// URL inside an error description (for example `LocalizedError`,
+    /// proxy/custom `URLProtocol`, or `URLError` strings).
     private static func scrubEmbeddedURLs(in text: String) -> String {
         let scalars = text.unicodeScalars
         var result = String.UnicodeScalarView()
@@ -133,7 +136,7 @@ package final class FetchFailureLog: Sendable {
         while cursor < scalars.endIndex, result.count <= maxSanitizedScalars {
             let remainingBudget = (maxSanitizedScalars + 1) - result.count
             guard
-                let scheme = nextHTTPOrHTTPSScheme(
+                let scheme = nextURLScheme(
                     in: scalars,
                     from: cursor,
                     maxPrefixScalars: remainingBudget
@@ -163,8 +166,9 @@ package final class FetchFailureLog: Sendable {
                 if urlEnd > scheme.upperBound,
                     !inQueryOrFragment,
                     seenPathSlash || (!inUserinfoPassword && (prevScalar == "," || prevScalar == ";")),
-                    scalar.value == 0x68 || scalar.value == 0x48,
-                    matchesHTTPOrHTTPSScheme(in: scalars, at: urlEnd) != nil
+                    prevScalar.map({ !isSchemeScalar($0.value) }) ?? true,
+                    let innerSchemeEnd = matchesURLScheme(in: scalars, at: urlEnd),
+                    !hasAtInPathBeforeNextSchemeOrQuery(in: scalars, from: innerSchemeEnd)
                 {
                     break
                 }
@@ -172,9 +176,10 @@ package final class FetchFailureLog: Sendable {
                     inQueryOrFragment = true
                 } else if !inQueryOrFragment {
                     if scalar == "/" {
-                        seenPathSlash = true
-                        inUserinfoPassword = false
-                        seenAuthorityColon = false
+                        if !inUserinfoPassword {
+                            seenPathSlash = true
+                            seenAuthorityColon = false
+                        }
                     } else if !seenPathSlash {
                         if scalar == "@" {
                             inUserinfoPassword = false
@@ -182,9 +187,19 @@ package final class FetchFailureLog: Sendable {
                         } else if scalar == ":", openBrackets == closeBrackets {
                             seenAuthorityColon = true
                         } else if seenAuthorityColon,
+                            !inUserinfoPassword,
                             !(scalar.value >= 0x30 && scalar.value <= 0x39)
                         {
-                            inUserinfoPassword = true
+                            if scalar == "," || scalar == ";" {
+                                let after = scalars.index(after: urlEnd)
+                                if after >= scalars.endIndex
+                                    || matchesURLScheme(in: scalars, at: after) == nil
+                                {
+                                    inUserinfoPassword = true
+                                }
+                            } else {
+                                inUserinfoPassword = true
+                            }
                         }
                     }
                 }
@@ -211,11 +226,18 @@ package final class FetchFailureLog: Sendable {
                 }
                 candidateEnd = prev
             }
-            let rawCandidate = String(scalars[scheme.lowerBound..<candidateEnd])
-            if let parsed = URL(string: rawCandidate, encodingInvalidCharacters: false) {
-                result.append(contentsOf: loggable(parsed).unicodeScalars)
-            } else {
+            if containsEmbeddedSchemeBeforeQueryOrFragment(
+                in: scalars,
+                range: scheme.upperBound..<candidateEnd
+            ) {
                 result.append(contentsOf: "(redacted URL)".unicodeScalars)
+            } else {
+                let rawCandidate = String(scalars[scheme.lowerBound..<candidateEnd])
+                if let parsed = URL(string: rawCandidate, encodingInvalidCharacters: false) {
+                    result.append(contentsOf: loggable(parsed).unicodeScalars)
+                } else {
+                    result.append(contentsOf: "(redacted URL)".unicodeScalars)
+                }
             }
             result.append(contentsOf: scalars[candidateEnd..<urlEnd])
             cursor = urlEnd
@@ -223,19 +245,59 @@ package final class FetchFailureLog: Sendable {
         return String(result)
     }
 
-    private static func nextHTTPOrHTTPSScheme(
+    private static let maxSchemeScalars = 32
+
+    private static func isSchemeStart(_ code: UInt32) -> Bool {
+        (code >= 0x41 && code <= 0x5A) || (code >= 0x61 && code <= 0x7A)
+    }
+
+    private static func isSchemeScalar(_ code: UInt32) -> Bool {
+        isSchemeStart(code)
+            || (code >= 0x30 && code <= 0x39)
+            || code == 0x2B  // +
+            || code == 0x2D  // -
+            || code == 0x2E  // .
+    }
+
+    private static func hasSchemeSlashes(
+        in scalars: String.UnicodeScalarView,
+        at colonIndex: String.Index
+    ) -> String.Index? {
+        guard colonIndex < scalars.endIndex, scalars[colonIndex].value == 0x3A else { return nil }
+        let slash1 = scalars.index(after: colonIndex)
+        guard slash1 < scalars.endIndex, scalars[slash1].value == 0x2F else { return nil }
+        let slash2 = scalars.index(after: slash1)
+        guard slash2 < scalars.endIndex, scalars[slash2].value == 0x2F else { return nil }
+        return scalars.index(after: slash2)
+    }
+
+    private static func nextURLScheme(
         in scalars: String.UnicodeScalarView,
         from start: String.Index,
         maxPrefixScalars: Int
     ) -> Range<String.Index>? {
         var index = start
         var scanned = 0
-        while index < scalars.endIndex, scanned <= maxPrefixScalars {
-            let code = scalars[index].value
-            if code == 0x68 || code == 0x48,
-                let schemeEnd = matchesHTTPOrHTTPSScheme(in: scalars, at: index)
-            {
-                return index..<schemeEnd
+        let scanLimit = maxPrefixScalars + maxSchemeScalars
+        while index < scalars.endIndex, scanned <= scanLimit {
+            if let afterSlashes = hasSchemeSlashes(in: scalars, at: index) {
+                var schemeStart = index
+                var walked = 0
+                while schemeStart > start, walked < maxSchemeScalars {
+                    let prev = scalars.index(before: schemeStart)
+                    guard isSchemeScalar(scalars[prev].value) else { break }
+                    schemeStart = prev
+                    walked += 1
+                }
+                while schemeStart < index, !isSchemeStart(scalars[schemeStart].value) {
+                    schemeStart = scalars.index(after: schemeStart)
+                }
+                if schemeStart < index {
+                    if scalars.distance(from: start, to: schemeStart) > maxPrefixScalars {
+                        return nil
+                    }
+                    return schemeStart..<afterSlashes
+                }
             }
             index = scalars.index(after: index)
             scanned += 1
@@ -243,35 +305,64 @@ package final class FetchFailureLog: Sendable {
         return nil
     }
 
-    private static func matchesHTTPOrHTTPSScheme(
+    private static func matchesURLScheme(
         in scalars: String.UnicodeScalarView,
         at start: String.Index
     ) -> String.Index? {
-        var idx = start
-        @inline(__always)
-        func consume(_ lower: UInt32, _ upper: UInt32) -> Bool {
-            guard idx < scalars.endIndex else { return false }
-            let code = scalars[idx].value
-            guard code == lower || code == upper else { return false }
+        guard start < scalars.endIndex, isSchemeStart(scalars[start].value) else { return nil }
+        var idx = scalars.index(after: start)
+        var length = 1
+        while idx < scalars.endIndex, length < maxSchemeScalars, isSchemeScalar(scalars[idx].value) {
             idx = scalars.index(after: idx)
-            return true
+            length += 1
         }
-        guard consume(0x68, 0x48),  // h / H
-            consume(0x74, 0x54),  // t / T
-            consume(0x74, 0x54),  // t / T
-            consume(0x70, 0x50)  // p / P
-        else { return nil }
-        if idx < scalars.endIndex {
-            let code = scalars[idx].value
-            if code == 0x73 || code == 0x53 {  // optional s / S
-                idx = scalars.index(after: idx)
+        return hasSchemeSlashes(in: scalars, at: idx)
+    }
+
+    private static func hasAtInPathBeforeNextSchemeOrQuery(
+        in scalars: String.UnicodeScalarView,
+        from afterScheme: String.Index
+    ) -> Bool {
+        var idx = afterScheme
+        var seenSlash = false
+        while idx < scalars.endIndex {
+            let scalar = scalars[idx]
+            if scalar.properties.isWhitespace
+                || Self.hardURLDelimiters.contains(scalar)
+                || scalar == "?"
+                || scalar == "#"
+            {
+                break
             }
+            if hasSchemeSlashes(in: scalars, at: idx) != nil {
+                break
+            }
+            if scalar == "/" {
+                seenSlash = true
+            } else if seenSlash, scalar == "@" {
+                return true
+            }
+            idx = scalars.index(after: idx)
         }
-        guard consume(0x3A, 0x3A),  // :
-            consume(0x2F, 0x2F),  // /
-            consume(0x2F, 0x2F)  // /
-        else { return nil }
-        return idx
+        return false
+    }
+
+    private static func containsEmbeddedSchemeBeforeQueryOrFragment(
+        in scalars: String.UnicodeScalarView,
+        range: Range<String.Index>
+    ) -> Bool {
+        var idx = range.lowerBound
+        while idx < range.upperBound {
+            let scalar = scalars[idx]
+            if scalar == "?" || scalar == "#" {
+                return false
+            }
+            if hasSchemeSlashes(in: scalars, at: idx) != nil {
+                return true
+            }
+            idx = scalars.index(after: idx)
+        }
+        return false
     }
 
     private static let trailingURLPunctuation: Set<UnicodeScalar> = [".", ",", ";", ")", "]", "'", "\""]

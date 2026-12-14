@@ -624,6 +624,208 @@ extension ParentalGatePluginTests {
         try await retryEffect { _ in }
         #expect(kv.value(.parentalGateLockout)?.attempts == 1)
     }
+
+    @Test("zero or invalid uptime does not cause infinite lockout, bypass, or encode failure")
+    func zeroAndInvalidUptimeSafeFallback() async throws {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        // 1. uptime() == 0 omits monotonic anchor and expires normally across relaunches.
+        let pluginZero = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { t0 },
+            uptime: { 0 },
+            keyValueStore: kv
+        )
+        var sZero = TestState()
+        _ = pluginZero.reduce(state: &sZero, action: .parental(.request(reason: "buy")))
+        _ = pluginZero.reduce(state: &sZero, action: .parental(.submitAnswer(999)))
+        await pluginZero.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == nil)
+
+        let relaunchedZero = ParentalGateState.hydrated(
+            from: kv,
+            now: t0.addingTimeInterval(120),
+            systemUptime: 0
+        )
+        #expect(relaunchedZero.cooldownUntil == nil)
+
+        // 2. Non-finite/negative systemUptime falls back cleanly without fabricating 0 or breaking active lockouts.
+        let kvActive = InMemoryKeyValueStore()
+        _ = kvActive.setValue(
+            ParentalGateLockout(
+                ParentalGateState(cooldownUntil: t0.addingTimeInterval(30)),
+                cooldownDuration: 30
+            ),
+            for: .parentalGateLockout
+        )
+        let hydratedNeg = ParentalGateState.hydrated(from: kvActive, now: t0, systemUptime: -1)
+        #expect(hydratedNeg.cooldownUntil == t0.addingTimeInterval(30))
+        #expect(hydratedNeg.cooldownStartedAtUptime == nil)
+
+        let pluginReal = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kvActive
+        )
+        var stateAfterNeg = TestState(parental: hydratedNeg)
+        _ = pluginReal.reduce(state: &stateAfterNeg, action: .parental(.request(reason: "buy")))
+        #expect(stateAfterNeg.parental.cooldownUntil == t0.addingTimeInterval(30))
+
+        // 3. NaN uptime() does not fail JSON encoding in LockoutPersister.
+        let kvNaN = InMemoryKeyValueStore()
+        let pluginNaN = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { t0 },
+            uptime: { .nan },
+            keyValueStore: kvNaN
+        )
+        var sNaN = TestState()
+        _ = pluginNaN.reduce(state: &sNaN, action: .parental(.request(reason: "buy")))
+        _ = pluginNaN.reduce(state: &sNaN, action: .parental(.submitAnswer(999)))
+        await pluginNaN.flush()
+        #expect(kvNaN.value(.parentalGateLockout)?.cooldownUntil == t0.addingTimeInterval(30))
+        #expect(kvNaN.value(.parentalGateLockout)?.cooldownStartedAtUptime == nil)
+    }
+
+    @Test("retryHydrationIfNeeded compares monotonic remaining across clock jumps and clamps stored duration")
+    func retryHydrationClockJumpAndClamping() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        // +1h clock jump before Keychain unlocks must keep longer live cooldown intact (29s vs 24s).
+        do {
+            let store = FailableSecureKeyValueStore()
+            store.setAllowWrites(true)
+            store.setValue(
+                ParentalGateLockout(
+                    ParentalGateState(cooldownUntil: t0.addingTimeInterval(30)),
+                    cooldownStartedAtUptime: 5_000,
+                    cooldownDuration: 30
+                ),
+                for: .parentalGateLockout
+            )
+            store.setAllowReads(false)
+
+            let nowBox = Mutex(t0.addingTimeInterval(5))
+            let uptimeBox = Mutex<TimeInterval>(5_005)
+            let plugin = makePlugin(
+                attemptLimit: 1,
+                cooldown: .seconds(30),
+                now: { nowBox.withLock { $0 } },
+                uptime: { uptimeBox.withLock { $0 } },
+                keyValueStore: store
+            )
+            var state = TestState(
+                parental: .hydrated(from: store, now: t0.addingTimeInterval(5), systemUptime: 5_005)
+            )
+            _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+            _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+            let liveUntil = state.parental.cooldownUntil
+
+            uptimeBox.withLock { $0 = 5_006 }
+            nowBox.withLock { $0 = t0.addingTimeInterval(3_606) }
+            store.setAllowReads(true)
+            _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+            #expect(state.parental.cooldownUntil == liveUntil)
+        }
+
+        // -1h clock jump before Keychain unlocks adopts longer persisted cooldown (28s vs 5s).
+        do {
+            let store = FailableSecureKeyValueStore()
+            store.setAllowWrites(true)
+            store.setValue(
+                ParentalGateLockout(
+                    ParentalGateState(cooldownUntil: t0.addingTimeInterval(53)),
+                    cooldownStartedAtUptime: 5_023,
+                    cooldownDuration: 30
+                ),
+                for: .parentalGateLockout
+            )
+            store.setAllowReads(false)
+
+            let nowBox = Mutex(t0)
+            let uptimeBox = Mutex<TimeInterval>(5_000)
+            let plugin = makePlugin(
+                attemptLimit: 1,
+                cooldown: .seconds(30),
+                now: { nowBox.withLock { $0 } },
+                uptime: { uptimeBox.withLock { $0 } },
+                keyValueStore: store
+            )
+            var state = TestState(
+                parental: .hydrated(from: store, now: t0, systemUptime: 5_000)
+            )
+            _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+            _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+
+            // Advance 25s monotonically (live has ~5s left, stored from u=5023 has 28s left), then rewind -1h.
+            uptimeBox.withLock { $0 = 5_025 }
+            nowBox.withLock { $0 = t0.addingTimeInterval(-3_575) }
+            store.setAllowReads(true)
+            let effect = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+            #expect(effect != nil)
+            #expect(state.parental.cooldownUntil == nowBox.withLock { $0 }.addingTimeInterval(28))
+        }
+
+        // Stored 60s cooldown unlocked via .dismiss is clamped to plugin's 30s cooldown, and cooldown .zero ignores stored.
+        do {
+            let store = FailableSecureKeyValueStore()
+            store.setAllowWrites(true)
+            store.setValue(
+                ParentalGateLockout(
+                    ParentalGateState(cooldownUntil: t0.addingTimeInterval(60)),
+                    cooldownStartedAtUptime: 5_000,
+                    cooldownDuration: 60
+                ),
+                for: .parentalGateLockout
+            )
+            store.setAllowReads(false)
+
+            let plugin = makePlugin(
+                attemptLimit: 1,
+                cooldown: .seconds(30),
+                now: { t0.addingTimeInterval(1) },
+                uptime: { 5_001 },
+                keyValueStore: store
+            )
+            var state = TestState(
+                parental: .hydrated(from: store, now: t0.addingTimeInterval(1), systemUptime: 5_001)
+            )
+            _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+            store.setAllowReads(true)
+            _ = plugin.reduce(state: &state, action: .parental(.dismiss))
+            #expect(state.parental.cooldownUntil == t0.addingTimeInterval(31))
+
+            let storeZero = FailableSecureKeyValueStore()
+            storeZero.setAllowWrites(true)
+            storeZero.setValue(
+                ParentalGateLockout(
+                    ParentalGateState(cooldownUntil: t0.addingTimeInterval(60)),
+                    cooldownStartedAtUptime: 5_000,
+                    cooldownDuration: 60
+                ),
+                for: .parentalGateLockout
+            )
+            storeZero.setAllowReads(false)
+            let zeroPlugin = makePlugin(
+                attemptLimit: 1,
+                cooldown: .zero,
+                now: { t0.addingTimeInterval(1) },
+                uptime: { 5_001 },
+                keyValueStore: storeZero
+            )
+            var zeroState = TestState(
+                parental: .hydrated(from: storeZero, now: t0.addingTimeInterval(1), systemUptime: 5_001)
+            )
+            storeZero.setAllowReads(true)
+            _ = zeroPlugin.reduce(state: &zeroState, action: .parental(.dismiss))
+            #expect(zeroState.parental.cooldownUntil == nil)
+        }
+    }
 }
 
 private final class FailableSecureKeyValueStore: SecureKeyValueStore {

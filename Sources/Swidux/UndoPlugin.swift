@@ -199,7 +199,8 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     /// Restores the previous state along with the step's `UndoStepTarget`.
     package func undoStep(
         current: State,
-        preferredTarget: UndoStepTarget? = nil
+        preferredTarget: UndoStepTarget? = nil,
+        recordRedo: Bool = true
     ) -> StepResult? {
         guard canUndo else { return nil }
         var popped: SnapshotEntry?
@@ -235,7 +236,9 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         } else {
             compactUndoStackIfNeeded()
         }
-        redoStack.append(SnapshotEntry(state: current, target: resultTarget))
+        if recordRedo {
+            redoStack.append(SnapshotEntry(state: current, target: resultTarget))
+        }
         lastWasCoalescing = false
         var restored = current
         State.applyRestore(from: previous.state, to: &restored)
