@@ -273,17 +273,25 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List(store.counters) { counter in
-                CounterRow(counterID: counter.id)
-                    .listRowBackground(
-                        store.ui.selectedCounterID == counter.id
-                            ? Color.accentColor.opacity(0.15)
-                            : Color.clear
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        store.send(.selectCounter(counter.id))
+            List {
+                ForEach(store.counters) { counter in
+                    CounterRow(counterID: counter.id)
+                        .listRowBackground(
+                            store.ui.selectedCounterID == counter.id
+                                ? Color.accentColor.opacity(0.15)
+                                : Color.clear
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.send(.selectCounter(counter.id))
+                        }
+                }
+                .onDelete { offsets in
+                    let ids = offsets.map { store.counters[$0].id }
+                    for id in ids {
+                        store.send(.counter(.remove(id)))
                     }
+                }
             }
             .navigationTitle("Counters")
             .toolbar {
@@ -338,21 +346,33 @@ struct CounterRow: View {
                 Button {
                     store.send(.counter(.decrement(counterID)))
                 } label: {
-                    Image(systemName: "minus.circle")
+                    Label("Decrement", systemImage: "minus.circle")
+                        .labelStyle(.iconOnly)
                 }
+                .disabled(counter.count == 0)
 
                 Button {
                     store.send(.counter(.increment(counterID)))
                 } label: {
-                    Image(systemName: "plus.circle")
+                    Label("Increment", systemImage: "plus.circle")
+                        .labelStyle(.iconOnly)
                 }
 
                 Button {
                     store.send(.counter(.incrementAsync(counterID)))
                 } label: {
-                    Image(systemName: "clock.arrow.circlepath")
+                    Label("Increment after delay", systemImage: "clock.arrow.circlepath")
+                        .labelStyle(.iconOnly)
                 }
                 .help("Increment after 1 second delay")
+
+                Button(role: .destructive) {
+                    store.send(.counter(.remove(counterID)))
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Remove counter")
             }
             .buttonStyle(.borderless)
         }
@@ -386,7 +406,7 @@ Two cases that still want raw `Binding(get:set:)`:
 
 ## Step 9: Wire the app entry
 
-Own the store with `@State` so it survives `Scene` body re-evaluations. Inject it via `.environment()`. `ContentView` attaches `.bindUndoManager(to: store)`, which bridges cmd-Z and the Edit menu via the window's `UndoManager`. On macOS, replacing `CommandGroup(replacing: .undoRedo)` lets explicit `Undo`/`Redo` menu items drive ``Store/undo()`` and ``Store/redo()`` too (when no `UndoManager` is bridged, or alongside it through the same history):
+Own the store with `@State` so it survives `Scene` body re-evaluations. Inject it via `.environment()`. `ContentView` attaches `.bindUndoManager(to: store)`, which bridges cmd-Z and the Edit menu via the window's `UndoManager` (without overriding `CommandGroup(replacing: .undoRedo)`, so `TextField` edits and system `actionName` titles keep working on the shared window manager):
 
 ```swift
 // CounterApp.swift
@@ -401,25 +421,13 @@ struct CounterApp: App {
             ContentView()
                 .environment(store)
         }
-        #if os(macOS)
-        .commands {
-            CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { store.undo() }
-                    .keyboardShortcut("z", modifiers: .command)
-                    .disabled(!store.canUndo)
-                Button("Redo") { store.redo() }
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(!store.canRedo)
-            }
-        }
-        #endif
     }
 }
 ```
 
 ## Run it
 
-Build and run. You should see an empty list with "No Counters" placeholder text. Click `+` in the toolbar — a row appears. Click `+` again — a second row. Click on a row — its background tints with the accent color. Click `+` (per-row) to increment the count, `-` to decrement, the clock icon to increment after one second. Edit the name field — the rename updates state immediately.
+Build and run. You should see an empty list with "No Counters" placeholder text. Click `+` in the toolbar — a row appears. Click `+` again — a second row. Click on a row — its background tints with the accent color. Click `+` (per-row) to increment the count, `-` to decrement (disabled at `0`), the clock icon to increment after the configured delay, and the trash icon (or swipe to delete) to remove a row. Edit the name field — the rename updates state immediately.
 
 On macOS, hit cmd-Z to undo. Each add, remove, increment, decrement, and rename should reverse one step at a time. Renames coalesce — a single undo restores the whole previous name, not one keystroke. Hit shift-cmd-Z to redo.
 

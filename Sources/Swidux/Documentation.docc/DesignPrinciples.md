@@ -36,7 +36,7 @@ State updates synchronously inside the reducer for instant UI feedback. Disk and
 
 ## 6. Plugins extend the dispatch cycle
 
-Store extensions flow through ``SwiduxPlugin`` (six lifecycle hooks: `willReduce`, `reduce`, `afterReduce`, `didReduce`, `flush`, and `cancel`), while undo/redo is handled by ``UndoPlugin`` via `Store`'s `undo:` slot. Killswitch, parental gate, paywall, analytics, and feature flags all use ``SwiduxPlugin`` — and you can add your own without forking Swidux.
+Store extensions flow through ``SwiduxPlugin`` (seven lifecycle hooks: `prepare`, `willReduce`, `reduce`, `afterReduce`, `didReduce`, `flush`, and `cancel`), while undo/redo is handled by ``UndoPlugin`` via `Store`'s `undo:` slot. Killswitch, parental gate, paywall, analytics, and feature flags all use ``SwiduxPlugin`` — and you can add your own without forking Swidux.
 
 Two structural patterns:
 

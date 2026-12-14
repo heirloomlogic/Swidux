@@ -4,7 +4,7 @@ Extend the dispatch cycle with lifecycle hooks — from invisible infrastructure
 
 ## Overview
 
-Swidux's plugin system centers on ``SwiduxPlugin`` with six lifecycle hooks (`willReduce`, `reduce`, `afterReduce`, `didReduce`, `flush`, and `cancel`) called in order by ``Store``. All store extensibility flows through this contract, while undo/redo is handled directly by ``UndoPlugin`` via `Store`'s `undo:` parameter.
+Swidux's plugin system centers on ``SwiduxPlugin`` with seven lifecycle hooks (`prepare`, `willReduce`, `reduce`, `afterReduce`, `didReduce`, `flush`, and `cancel`) called in order by ``Store``. All store extensibility flows through this contract, while undo/redo is handled directly by ``UndoPlugin`` via `Store`'s `undo:` parameter.
 
 ## The Dispatch Lifecycle
 
@@ -21,7 +21,7 @@ plugins.didReduce(before:after:action:)   // 6. Final diff & observation (after 
 
 The generic ``Store`` implements this lifecycle internally. You don't write `send()` by hand — `Store.send()` handles reducing, plugin hooks, projecting changed fields onto the observer, and effect dispatch.
 
-Two additional lifecycle methods — `flush()` and `cancel()` — drain async buffers at shutdown and tear down background tasks when `Store` cancels effects or deinitializes.
+At `Store` initialization (`prepare(state:)`) plugins seed or synchronize initial state before `makeObserver(from:)`, and two shutdown/lifecycle methods — `flush()` and `cancel()` — drain async buffers at shutdown and tear down background tasks when `Store` cancels effects or deinitializes.
 
 All protocol hooks have default no-op implementations. Each plugin overrides only what it needs.
 
@@ -88,6 +88,8 @@ The fix is to add `import Swidux<Plugin>` to that file.
 > Important: Does the plugin need to know your action type? If **no**, it's a core plugin — put it in `Swidux` and use `willReduce`, `afterReduce`, or `didReduce`. If **yes**, it's a domain plugin — give it its own target and handle its own actions in `reduce`. A domain plugin that must also react to every dispatch adds `afterReduce` or `didReduce` (for example `AnalyticsPlugin` syncs identity in `afterReduce` and runs mappers in `didReduce`, and `FeatureFlagsPlugin` keeps its bucketing identity in sync in `afterReduce`).
 
 ## Hook Selection Guide
+
+- **`prepare(state:)`** — Synchronize or prepare initial plugin state during `Store.init` before the initial observer snapshot is built.
 
 - **`willReduce(state:action:)`** — Observe state *before* reducers mutate it. State is read-only. Use for action logging (`UndoPlugin` snapshots automatically via `Store`'s `undo:` parameter).
 - **`reduce(state:action:) -> Effect?`** — Handle domain-specific actions *after* the app reducer. Mutate the plugin's state slice and return effects. This is the only hook that can dispatch actions or do async work.

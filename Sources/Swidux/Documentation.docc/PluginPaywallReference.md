@@ -46,7 +46,7 @@ let resilient = ResilientPaywallService(
 
 Feed the wrapped instance to both `PaywallPlugin(..., service:)` and any app-side entitlement reader. The live provider stays authoritative: successful live snapshots overwrite the cache unless a newer successful read, restore, or live stream update has superseded them. A restore is ordered by when it completes, not when it started, so a read that began during a restore cannot discard the restored entitlement. A base-stream event persisted after the restore began does outrank it: the restore then returns the cached (streamed) entitlement instead of writing its own. Starting or failing an independent read does not discard another caller's successful response. Cached values preserve their original freshness window. See the type's own documentation for the staleness policy and threat model.
 
-The cache holds a single entitlement and is not scoped to an account. If your app signs users in and out, dispatch `.paywall(.reset)` (which cancels active stream observation, resets `PaywallState` to free defaults, and forwards `clearCache()` to the service) so an offline launch never hands the previous user's entitlement to the next one. Clearing also discards any read or restore still in flight, so a result for the previous account cannot write itself back. Stream events carry no account, and one produced before the sign-out can arrive after it, so the stream keeps updating `PaywallState` until cancelled or replaced.
+The cache holds a single entitlement and is not scoped to an account. If your app signs users in and out, dispatch `.paywall(.reset)` (which cancels active stream observation, resets `PaywallState` to free defaults, and forwards `clearCache()` to the service) so an offline launch never hands the previous user's entitlement to the next one. Clearing increments an internal cache generation synchronously before any live read, retry backoff, or restore in flight can commit back to storage, so results produced before `clearCache()` are discarded cleanly (and active cached trials whose deadline has passed expire instead of extending offline access). Stream events carry no account, and one produced before the sign-out can arrive after it, so the stream keeps updating `PaywallState` until cancelled or replaced.
 
 Calling `clearCache()` directly does not touch `PaywallState`, so prefer `.paywall(.reset)`, then re-subscribe and refresh for the new account:
 
@@ -91,7 +91,7 @@ public init(
 )
 ```
 
-When `openURL` is `nil` (default), it uses `UIApplication` (via dynamic lookup, safe in app extensions), `NSWorkspace`, or `WKApplication`. Override it for testing or custom routing.
+When `openURL` is `nil` (default), it uses `UIApplication` (via dynamic lookup, safe in app extensions) on iOS, tvOS, and visionOS, or `NSWorkspace` on macOS. On watchOS, the default handler logs a notice and does not open URLs — supply a custom `openURL` closure for testing or custom routing.
 
 ### `PaywallState`
 
@@ -232,7 +232,7 @@ public struct MockPaywallService: PaywallService, Equatable, Hashable {
 
 ### `SimulatedPaywallService`
 
-Stateful `actor` conformer in `SwiduxDevPaywallUI` for development and QA. Holds the current entitlement and multicasts changes through `customerInfoStream()`, so simulated grants survive a later `refreshCustomerInfo`/`restorePurchases` exactly as a real service would.
+Stateful `actor` conformer in `SwiduxDevPaywallUI` for development and QA. Holds the current entitlement and multicasts changes through `customerInfoStream()` (expiring active trials when their deadline passes or the wall clock rewinds past 60 seconds), so simulated grants survive a later `refreshCustomerInfo`/`restorePurchases` exactly as a real service would.
 
 ```swift
 public actor SimulatedPaywallService: PaywallService {
@@ -241,7 +241,7 @@ public actor SimulatedPaywallService: PaywallService {
         hasPermanentLicense: Bool = false,
         isInBillingGracePeriod: Bool = false,
         trial: TrialStatus = .none,
-        subsystem: String = "Swidux",
+        subsystem: String = "swidux",
         category: String = "Paywall"
     )
 
@@ -372,15 +372,19 @@ Sets `isPresented = true` and stores `requestedReason`. Returns no effect. Dispa
 
 ### `dismiss`
 
-Sets `isPresented = false` and clears `requestedReason`. Returns an effect that dispatches `.refreshCustomerInfo` so the entitlement is reconciled after the sheet closes (the user may have purchased while the sheet was up).
+When `requestedReason != nil` (`isPresented == true`), clears `requestedReason` (setting `isPresented = false`) and returns an effect that dispatches `.refreshCustomerInfo` so the entitlement is reconciled after the sheet closes (the user may have purchased while the sheet was up). When `requestedReason == nil` (the sheet is not presented), `.dismiss` is a no-op returning `nil`.
 
 ### `observeCustomerInfo`
 
-Returns a long-lived effect keyed by `PaywallPlugin.observeEffectID` that consumes `PaywallService.customerInfoStream()` and dispatches `.customerInfoUpdated` for every snapshot. Dispatch once on app launch (typically from a `.task` on the root view). Idempotent: `PaywallPlugin` tracks the active stream internally and guards against double-subscription, so a re-dispatched `.task` (view identity change, scene reconnect) won't start a duplicate stream.
+Returns a long-lived effect keyed by `PaywallPlugin.observeEffectID` that consumes `PaywallService.customerInfoStream()` and dispatches `.customerInfoUpdated` for every snapshot (followed by `.customerInfoStreamEnded(streamID:)` when the stream finishes). Dispatch once on app launch (typically from a `.task` on the root view). Idempotent: `PaywallPlugin` tracks the active stream internally and guards against double-subscription, so a re-dispatched `.task` (view identity change, scene reconnect) won't start a duplicate stream.
+
+### `customerInfoStreamEnded(streamID: UUID)`
+
+Emitted internally by the observation effect when the stream finishes. Clears internal stream tracking if `streamID` matches the active stream, without altering entitlement state or `isLoading`. App code does not dispatch this directly.
 
 ### `refreshCustomerInfo`
 
-Sets `isLoading = true`. Returns a one-shot effect that calls `PaywallService.customerInfo()` and dispatches `.customerInfoUpdated` on success or `.refreshFailed` on error.
+Sets `isLoading = true`. Returns a one-shot effect that calls `PaywallService.customerInfo()` and dispatches `.customerInfoUpdated` on success or `.refreshFailed` on error (or `.refreshCancelled(requestID:)` on cancellation).
 
 ### `customerInfoUpdated(EntitlementSnapshot)`
 
@@ -389,6 +393,10 @@ Sets `isPro`, `hasPermanentLicense`, `isInBillingGracePeriod`, and `trial` from 
 ### `refreshFailed(String)`
 
 Sets `error` to the given message and clears `isLoading` (unless another refresh or restore is still in flight). Returns no effect.
+
+### `refreshCancelled(requestID: UUID)`
+
+Emitted internally when a refresh or restore task is cancelled (or when a restore completes after a newer stream snapshot has already arrived). Clears `isLoading` for that request if still current, leaving entitlements and `error` unchanged. App code does not dispatch this directly.
 
 ### `restorePurchases`
 

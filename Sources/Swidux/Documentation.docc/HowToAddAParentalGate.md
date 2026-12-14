@@ -88,7 +88,7 @@ let store = Store(
 )
 ```
 
-Domain plugins use only `reduce`, so order within `plugins` rarely matters relative to other domain plugins; `undoPlugin` is always passed in `undo:` so it frames all plugin mutations automatically.
+Domain plugins handle their own actions in `reduce` (and synchronize or prepare their slice in `prepare` / `afterReduce`), so order within `plugins` rarely matters relative to other domain plugins; `undoPlugin` is always passed in `undo:` so it frames all plugin mutations automatically.
 
 After three wrong answers in a row (`attemptLimit:`) the gate refuses every answer for 30 seconds (`cooldown:`). As wired above, that limit lives in memory, so it is **per process**: a child who force-quits the app from the switcher gets a fresh set of guesses on relaunch. To make it survive, give the plugin a `SecureKeyValueStore` (`KeychainKeyValueStore` in production) and hydrate the slice from the same store:
 
@@ -107,7 +107,7 @@ var initialState = AppState()
 initialState.parentalGate = .hydrated(from: kv)
 ```
 
-Only the attempt count and the cooldown deadline are stored; `passedReasons` still resets every launch.
+The attempt count, `regenerations`, any unattempted active challenge, and the cooldown deadline are stored; `passedReasons` still resets every launch.
 
 ## Step 4: Gate an action
 

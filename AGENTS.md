@@ -116,7 +116,7 @@ Built-in test/preview doubles across targets:
 ## Hard Rules & Common Traps
 
 - **Swift 6 language mode & `@MainActor` defaults**: `SWIFT_VERSION = 6.0` required. Under `@MainActor` default isolation, mark root `@Swidux` structs `nonisolated struct` and `Equatable` action enums `nonisolated enum` (so `Equatable` isn't MainActor-isolated when using `TestStore`).
-- **`@Swidux` rules**: typed `let` constants, unqualified nested types, and custom-`init` `@Slice` structs are supported. `@Swidux` still rejects inferred types (`var x = 1`), combined `var a, b: Int`, tuple `var (a, b): ...`, `lazy`, and stored properties inside `#if`.
+- **`@Swidux` rules**: typed `let` constants (undefaulted or with compile-time constant literal defaults), backtick-escaped leaf names, implicitly unwrapped optional (`T!`) leaves, unqualified nested types, and custom-`init` `@Slice` structs are supported. `@Swidux` still rejects inferred types (`var x = 1`), `let` properties with non-literal defaults, combined `var a, b: Int`, tuple `var (a, b): ...`, `lazy`, and stored properties inside `#if`.
 - **Undo & `Store` wiring**: pass `UndoPlugin` via `Store(..., undo: undo, plugins: [...])`; return `static var restoresOnUndo: Bool { false }` on session/network/plugin slices that must not revert on Undo.
 - **Parental gate policy**: `ParentalGatePlugin` defaults to `passPolicy: .everyRequest` (Kids Category compliant); opt into `.perSession` only when appropriate and clear with `.clearPassedReasons`.
 - **Never call `store.send` inside a reducer or plugin hook**: return an `Effect`.

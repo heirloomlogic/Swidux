@@ -1,4 +1,5 @@
 import Foundation
+import Swidux
 import Synchronization
 import Testing
 
@@ -6,53 +7,65 @@ import Testing
 
 @Suite("Effect Threading")
 struct EffectThreadingTests {
-    @Test("Effects run off MainActor when dispatched with Task { @concurrent in }")
+    @Test("Store runs effect bodies off MainActor")
     @MainActor
-    func effectRunsOffMainActor() async throws {
+    func storeRunsEffectBodyOffMainActor() async throws {
         let wasOnMainThread = Mutex(false)
         let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
+        let targetID = UUID()
 
-        let effect: Effect = Effect { send in
-            wasOnMainThread.withLock { $0 = Thread.isMainThread }
-            await send(.counter(.increment(UUID())))
-        }
-
-        Task { @concurrent in
-            try? await effect { _ in
-                dispatchedIn.yield()
+        let store = Store<AppState, AppAction>(
+            initialState: AppState(),
+            reducer: { _, action in
+                guard case .counter(.incrementAsync(let id)) = action else { return nil }
+                return .init { send in
+                    wasOnMainThread.withLock { $0 = Thread.isMainThread }
+                    await send(.counter(.increment(id)))
+                    dispatchedIn.yield()
+                }
             }
-        }
+        )
+        defer { store.cancelEffects() }
+
+        store.send(.counter(.incrementAsync(targetID)))
 
         var signals = dispatched.makeAsyncIterator()
         await signals.next()
 
-        let ranOnMain = wasOnMainThread.withLock { $0 }
-        #expect(!ranOnMain, "Effect body should NOT run on the main thread")
+        #expect(!wasOnMainThread.withLock { $0 }, "Effect body should NOT run on the main thread")
     }
 
-    @Test("Send hops back to MainActor from effect")
+    @Test("Effect sends hop back to MainActor inside Store dispatch")
     @MainActor
-    func sendHopsToMainActor() async throws {
-        let sendWasOnMain = Mutex(false)
+    func storeDeliversEffectSendOnMainActor() async throws {
+        let sendWasOnMainThread = Mutex(false)
         let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
+        let targetID = UUID()
 
-        let effect: Effect = Effect { send in
-            await send(.counter(.increment(UUID())))
-        }
+        let store = Store<AppState, AppAction>(
+            initialState: AppState(),
+            reducer: { _, action in
+                switch action {
+                case .counter(.incrementAsync(let id)):
+                    return .init { send in
+                        await send(.counter(.increment(id)))
+                    }
+                case .counter(.increment):
+                    sendWasOnMainThread.withLock { $0 = Thread.isMainThread }
+                    dispatchedIn.yield()
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+        defer { store.cancelEffects() }
 
-        let send: Send = { _ in
-            sendWasOnMain.withLock { $0 = Thread.isMainThread }
-            dispatchedIn.yield()
-        }
-
-        Task { @concurrent in
-            try? await effect(send)
-        }
+        store.send(.counter(.incrementAsync(targetID)))
 
         var signals = dispatched.makeAsyncIterator()
         await signals.next()
 
-        let wasOnMain = sendWasOnMain.withLock { $0 }
-        #expect(wasOnMain, "Send should execute on the MainActor")
+        #expect(sendWasOnMainThread.withLock { $0 }, "Follow-up dispatch should execute on MainActor")
     }
 }

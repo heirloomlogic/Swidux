@@ -108,7 +108,7 @@ extension Store where State == AppState, Action == AppAction {
 }
 ```
 
-The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication`, `NSWorkspace`, or `WKApplication`).
+The default `appVersion` reads `CFBundleShortVersionString` dynamically on each evaluation, and the default `openURL` uses an app-extension-safe platform opener (`UIApplication` on iOS, tvOS, and visionOS; `NSWorkspace` on macOS; watchOS logs a notice and does not open URLs unless a custom `openURL` closure is provided).
 
 ## Step 4: Trigger fetch on launch
 
@@ -131,7 +131,7 @@ struct RootView: View {
 
 If the network call fails (excluding cancellation, which dispatches `.fetchCancelled` to clear `isFetching` without changing `verdict` or `lastFetchError`) and a cached config was not already previewed on launch, the plugin dispatches `.verdictReceived(...)` from the cache **and** `.fetchFailed(message)`. Your UI keeps a usable verdict and can still surface the error.
 
-Only one network fetch runs at a time. A `.fetch` or `.forceFetch` dispatched while one is in flight (`isFetching`) is dropped, so dispatching both at launch — `.fetch` from `.task` and `.forceFetch` on foreground — costs one request, and a slow response can never land after, and overwrite, a newer one.
+Only one network fetch is active at a time. A `.fetch` dispatched while `isFetching` is true is dropped, whereas `.forceFetch` cancels and supersedes any in-flight `.fetch`. Because results are generation-gated, an abandoned or superseded response can never call `saveCached`, overwrite failure diagnostics, or land after and overwrite a newer verdict.
 
 ## Step 5: Render the verdict
 

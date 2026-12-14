@@ -51,7 +51,7 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
     public internal(set) var isFetching: Bool             // true while a network fetch is in flight
 
     public var isBlocked: Bool              // delegates to verdict.isBlocked
-    public var canOpenUpdateURL: Bool       // .blocked AND updateURL is https, itms-apps, or macappstore
+    public var canOpenUpdateURL: Bool       // .blocked AND openable on current opener/platform
 
     public init(
         verdict: KillswitchVerdict = .unknown,
@@ -67,7 +67,7 @@ public nonisolated struct KillswitchState: Sendable, Equatable {
 }
 ```
 
-`isBlocked` and `canOpenUpdateURL` are also exposed on `KillswitchStateObserver`, so SwiftUI views can bind directly without pattern-matching `verdict` everywhere. `canOpenUpdateURL` is `verdict.openableUpdateURL != nil`, requiring `https`, `itms-apps`, or `macappstore`, a non-empty host, and no embedded userinfo credentials (`url.user == nil && url.password == nil`). Blocking verdicts carrying any other URL render without an Update button rather than opening an untrusted or credential-bearing link.
+`isBlocked` and `canOpenUpdateURL` are also exposed on `KillswitchStateObserver`, so SwiftUI views can bind directly without pattern-matching `verdict` everywhere. All allowed URLs require a non-empty host and no embedded userinfo credentials (`url.user == nil && url.password == nil`). With a custom `openURL` closure, `canOpenUpdateURL` allows `https`, `itms-apps`, and `macappstore`; with the built-in platform opener, default schemes narrow per platform (`macOS` / Mac Catalyst: all three; `iOS` / `visionOS`: `https` and `itms-apps`; `tvOS`: `itms-apps`; `watchOS`: none — logs a notice instead). Blocking verdicts carrying any other URL render without an Update button rather than opening an untrusted or credential-bearing link.
 
 ### KillswitchAction
 
@@ -84,7 +84,7 @@ public enum KillswitchAction: Sendable, Equatable, Hashable {
 }
 ```
 
-`.fetch` is the launch-time entry point — it consults the cache and skips the network when the cached config is fresh. `.forceFetch` always hits the network, suitable for pull-to-refresh or post-update health checks. Neither starts a second request while one is in flight.
+`.fetch` is the launch-time entry point — it consults the cache, skips the network when the cached config is fresh, and is ignored while another fetch is already in flight. `.forceFetch` always hits the network and cancels/supersedes any in-flight `.fetch`, suitable for pull-to-refresh or post-update health checks.
 
 ### KillswitchService
 
@@ -124,9 +124,9 @@ public struct KillswitchService: Sendable {
 
 When `session` is `nil`, `live(endpoint:)` uses a shared ephemeral `URLSession` configured with persistent cookie/URL-cache/credential storage disabled (never leaving remote-config artifacts in app HTTP caches). It decodes JSON from `endpoint` with `reloadIgnoringLocalCacheData` and persists the result to `swidux-killswitch.json` in a **bundle-scoped subdirectory** of the user's caches directory (kept warm via an in-memory freshness cache alongside the disk store). The stored payload records the endpoint it came from, and a cache written for a different endpoint reads as absent — the cached config produces a verdict with the same authority a fetched one does, so it is scoped and checked rather than trusted. See <doc:SecurityPosture> §5a. `mock(result:cached:)` keeps an in-memory cache and lets a test inject a closure that returns or throws.
 
-`fetchTimeout` is the plugin's own bound on `fetch`, whatever the service does inside it. Only one network fetch runs at a time, so a custom `fetch` that never returned would otherwise hold `isFetching`, and every later `.fetch` and `.forceFetch`, for the session. Past the bound the plugin abandons the call, even one that ignores cancellation, and handles it as a failure (`URLError.timedOut`): cache fallback plus `.fetchFailed`. A non-positive `Duration` sets no bound.
+`fetchTimeout` is the plugin's own bound on `fetch`, whatever the service does inside it. Only one network fetch is active at a time, so a custom `fetch` that never returned would otherwise hold `isFetching`, and every later `.fetch`, for the session (only `.forceFetch` supersedes it). Past the bound the plugin abandons the call, even one that ignores cancellation, and handles it as a failure (`URLError.timedOut`): cache fallback plus `.fetchFailed` (and generation checks prevent an abandoned or superseded completion from calling `saveCached` or writing failure logs). A non-positive `Duration` sets no bound.
 
-The endpoint must be **HTTPS** (`http` is allowed only for `localhost` development servers; anything else is a precondition failure) — the killswitch is a remote control channel and must not be tamperable in transit. Non-2xx responses, payloads over 64 KB, and fetches that run past `fetchTimeout` are treated as fetch failures, which fall back to the cache (and ultimately fail open). `fetchTimeout` bounds the whole fetch, headers and body together; it is not just an idle timeout, so a response trickled in a byte at a time still fails on schedule.
+The endpoint must be **HTTPS** (`http` is allowed only for `localhost`, `127.0.0.1`, and `::1` development servers; anything else is a precondition failure) — the killswitch is a remote control channel and must not be tamperable in transit. Non-2xx responses, payloads over 64 KB, and fetches that run past `fetchTimeout` are treated as fetch failures, which fall back to the cache (and ultimately fail open). `fetchTimeout` bounds the whole fetch, headers and body together; it is not just an idle timeout, so a response trickled in a byte at a time still fails on schedule.
 
 ### KillswitchConfig
 
@@ -235,7 +235,7 @@ Both initializers fail and return `nil` if the lower bound is not strictly less 
 | `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `lastFetchError`; sets `lastFetchedAt = now()` and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window | none |
 | `.fetchFailed(message)` | sets `lastFetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetchedAt`) | none |
 | `.fetchCancelled` | clears `isFetching` without changing `verdict`, `lastFetchedAt`, or `lastFetchError` | none |
-| `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` whose scheme is `https`, `itms-apps`, or `macappstore`, calls the plugin's `openURL` closure; otherwise no effect |
+| `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` permitted by the configured opener (`openableUpdateURL` for custom `openURL`, or the current platform's `defaultPlatformOpenableUpdateURL` allowlist), calls the plugin's `openURL` closure; otherwise no effect |
 
 The plugin only handles its own actions. Any action that `extractAction` returns `nil` for is ignored — the plugin's `reduce(...)` returns `nil` immediately.
 
@@ -300,7 +300,7 @@ extension View {
     public func killswitchBlocker<RootState, RootAction: Sendable>(
         store: Store<RootState, RootAction>,
         state killswitch: KeyPath<RootState.Observer, KillswitchStateObserver>,
-        action: @escaping (KillswitchAction) -> RootAction
+        action: @escaping @MainActor (KillswitchAction) -> RootAction
     ) -> some View
 
     /// Store-wired custom blocker.
@@ -318,7 +318,7 @@ extension View {
     /// Default blocker from an explicit verdict and update handler.
     public func killswitchBlocker(
         verdict: KillswitchVerdict,
-        onUpdate: (() -> Void)?
+        onUpdate: (@MainActor () -> Void)?
     ) -> some View
 
     /// Custom blocker — receives the title, message, and an optional
@@ -330,7 +330,7 @@ extension View {
         @ViewBuilder blocker: @escaping @MainActor (
             _ title: String?,
             _ message: String?,
-            _ onUpdate: (() -> Void)?
+            _ onUpdate: (@MainActor () -> Void)?
         ) -> Blocker
     ) -> some View
 }

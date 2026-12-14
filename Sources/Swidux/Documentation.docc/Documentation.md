@@ -22,7 +22,7 @@ View → store.send(.action)
   → plugin reducers handle their own actions
   → afterReduce hooks
   → observer tree projects only changed properties (per-property observation)
-  → didReduce hooks (AnalyticsPlugin and FeatureFlagsPlugin observe state here)
+  → didReduce hooks (AnalyticsPlugin observes state here)
   → effects run on Swift concurrency’s cooperative thread pool; results dispatch back via @MainActor send
 ```
 

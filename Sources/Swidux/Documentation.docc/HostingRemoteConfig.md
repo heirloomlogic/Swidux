@@ -12,7 +12,7 @@ Swidux doesn't ship a server. This article covers what the clients expect from o
 
 Both clients behave the same way:
 
-- The URL must be HTTPS. Plain `http` is allowed only for `localhost` and `127.0.0.1`.
+- The URL must be HTTPS. Plain `http` is allowed only for `localhost`, `127.0.0.1`, and `::1`.
 - Requests use `reloadIgnoringLocalCacheData`, so the device's URL cache is never consulted.
 - The whole transfer must finish within the service's `fetchTimeout` (10 seconds by default), and the body must stay under the payload limit (64 KB for killswitch, 1 MB for feature flags).
 - A **2xx response whose body decodes** replaces the client's cached config, and the client persists it as the new last-known-good.
