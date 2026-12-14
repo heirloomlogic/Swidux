@@ -41,6 +41,7 @@ struct ContentView: View {
                 }
             }
             .bindUndoManager(to: store)
+            .task { store.send(.featureFlags(.refresh)) }
         }
     }
 

@@ -152,9 +152,8 @@ struct CounterReducerTests {
 
         let testStore = TestStore(
             initialState: initialState,
-            reducer: { state, action in
-                reducer.reduce(state: &state, action: action, environment: testEnv)
-            }
+            reducer: reducer,
+            environment: testEnv
         )
 
         try testStore.send(.counter(.add)) {

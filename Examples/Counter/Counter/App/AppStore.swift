@@ -37,14 +37,12 @@ extension Store where State == AppState, Action == AppAction {
         )
 
         // Anonymous per-install identity, minted once via `deviceIdentity()` —
-        // the stable feature-flag bucketing identity. This demo persists it to
-        // UserDefaults so it runs in any (even unsigned) build; a shipping app
-        // uses `KeychainKeyValueStore(service: subsystem).deviceIdentity()` so
-        // the identity survives reinstall (see the DeviceIdentity / feature-flag
-        // docs). Either way the value flows through `deviceIDKeyPath: \.deviceID`.
-        let deviceID = UserDefaultsKeyValueStore().deviceIdentity()
+        // the stable feature-flag bucketing identity. Backed by Keychain so
+        // the identity survives reinstall in signed builds while automatically
+        // falling back to a process-scoped session UUID on unentitled builds.
+        let deviceID = KeychainKeyValueStore(service: subsystem).deviceIdentity()
 
-        let keyValueStore = InMemoryKeyValueStore()
+        let keyValueStore = UserDefaultsKeyValueStore()
         let flagsService = BundledFeatureFlagsService()
         let featureFlagsPlugin = FeatureFlagsPlugin<AppState, AppAction>(
             state: \.featureFlags,

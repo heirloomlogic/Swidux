@@ -46,7 +46,8 @@ let package = Package(
         .target(
             name: "SwiduxMacroAccessFixtures",
             dependencies: ["Swidux"],
-            path: "Tests/SwiduxMacroAccessFixtures"
+            path: "Tests/SwiduxMacroAccessFixtures",
+            swiftSettings: librarySwiftSettings
         ),
         .target(name: "SwiduxAnalytics", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
         .target(name: "SwiduxFeatureFlags", dependencies: ["Swidux"], swiftSettings: librarySwiftSettings),
@@ -114,15 +115,15 @@ let package = Package(
 // dependencies, so gate them on a gitignored `.dev-tooling` sentinel, present only in this
 // package's own working clone (and created as a CI step, before the first resolve).
 //
-// `#filePath` anchors the lookup to this manifest's directory, independent of the current
-// working directory. Attaching the plugin here, after the package is constructed, keeps the
-// target list above free of gating noise.
+// `Context.packageDirectory` anchors the lookup to this manifest's directory, independent
+// of the current working directory. Attaching the plugin here, after the package is
+// constructed, keeps the target list above free of gating noise.
 //
 // Toggling the sentinel on an already-evaluated package requires `swift package purge-cache`:
 // SwiftPM caches the evaluated manifest keyed on its source text alone, so a gate that reads
 // an external file is invisible to that cache key.
 
-let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let packageDir = URL(fileURLWithPath: Context.packageDirectory, isDirectory: true)
 let devSentinel = packageDir.appendingPathComponent(".dev-tooling").path
 
 if FileManager.default.fileExists(atPath: devSentinel) {

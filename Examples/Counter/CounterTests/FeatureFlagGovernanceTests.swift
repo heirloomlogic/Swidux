@@ -11,8 +11,9 @@ struct FeatureFlagGovernanceTests {
     /// is malformed, duplicated, or outlived its expiry. Retire the flag or
     /// bump the expiry in `FlagManifest`.
     @Test("no feature flag fails governance audit")
-    func noForeverFlags() {
-        let issues = FlagGovernance.audit(FlagManifest.all)
+    func noForeverFlags() async throws {
+        let bundled = try await BundledFeatureFlagsService().fetch()
+        let issues = FlagGovernance.audit(FlagManifest.all, knownConfig: bundled)
         #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
     }
 }

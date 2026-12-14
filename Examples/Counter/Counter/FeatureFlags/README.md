@@ -16,12 +16,12 @@ automatically.
 - `AppState` has `@Slice var featureFlags: FeatureFlagsState`.
 - `AppAction` has `case featureFlags(FeatureFlagsAction)`.
 - `AppReducer` routes the case (the plugin owns all state mutation).
-- `AppStore.configured(...)` registers a `FeatureFlagsPlugin` backed by `BundledFeatureFlagsService`, and mints a `deviceID` (via `KeyValueStore.deviceIdentity()`) as the stable bucketing identity passed through `deviceIDKeyPath: \.deviceID`. This demo persists it to UserDefaults so it runs in any build; a shipping app uses `KeychainKeyValueStore` so the identity survives reinstall.
+- `AppStore.configured(...)` registers a `FeatureFlagsPlugin` backed by `BundledFeatureFlagsService`, mints a `deviceID` via `KeychainKeyValueStore(service: subsystem).deviceIdentity()` (which persists across reinstalls on signed builds and automatically falls back to a process-scoped session UUID on unentitled builds), and persists fetched configs in `UserDefaultsKeyValueStore()`.
 - `ContentView`'s footer has a "Flags" `NavigationLink` to `FeatureFlagsDemoView`.
 
 ## No forever flags
 
-`FlagManifest.all` carries each flag's required owner + expiry, and `FeatureFlagGovernanceTests.noForeverFlags` (in `CounterTests`, calling `FlagGovernance.audit(FlagManifest.all)`) fails — naming the flag and owner — when any flag is malformed, duplicated, or outlives its expiry. Owner/expiry are enforced because the `FlagDescriptor` factories require them.
+`FlagManifest.all` carries each flag's required owner + expiry, and `FeatureFlagGovernanceTests.noForeverFlags` (in `CounterTests`, calling `FlagGovernance.audit(FlagManifest.all, knownConfig: bundled)`) fails — naming the flag and owner — when any flag is malformed, duplicated, outlives its expiry, or disagrees with `feature-flags.json`. Owner/expiry are enforced because the `FlagDescriptor` factories require them.
 
 Build the Counter scheme and tap "Flags" in the footer. Use the "Refresh" button in the toolbar
 to fetch the local JSON; the three sections render the boolean, variant, and value flags.

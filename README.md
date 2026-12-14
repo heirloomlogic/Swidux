@@ -140,7 +140,7 @@ let killswitch = KillswitchPlugin(
 
 ### Parental gate
 
-Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Prompts on every `.request(reason:)` by default (`passPolicy: .everyRequest`, App Store Kids Category compliant), or opt into `.perSession` caching (cleared via `.clearPassedReasons`). Drop in `.parentalGate(store:state:action:)` for a cross-platform challenge sheet with cooldown countdown, or pass a custom view builder. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
+Guard sensitive actions (purchases, settings changes, leaving kids mode) behind a math challenge. Prompts on every `.request(reason:)` by default (`passPolicy: .everyRequest`, App Store Kids Category compliant) or opt into `.perSession` caching (cleared via `.clearPassedReasons`), enforces `maxRegenerations` per attempt window, and optionally persists attempts/cooldowns across launches via `SecureKeyValueStore` (`KeychainKeyValueStore`). Drop in `.parentalGate(store:state:action:)` for a cross-platform challenge sheet with cooldown countdown, or pass a custom view builder. Plug in custom challenge generators via `ParentalChallengeSource`. See [Add a Parental Gate](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddaparentalgate).
 
 ```swift
 let parentalGate = ParentalGatePlugin(
@@ -182,7 +182,7 @@ someView.devPaywall(
 
 ### Analytics
 
-Centralize event tracking behind a provider-agnostic `AnalyticsService`. A declarative `AnalyticsMapper` (or `.onTransition` diff mapper) turns domain actions into tracked events in `didReduce`, auto-identify sends people-properties derived from state, `.trackScreen(_:properties:store:action:)` tracks SwiftUI appearances and changes, and opt-out and bounded shutdown flushing are first-class. The plugin doesn't know about your backend — implement `AnalyticsService` against Amplitude, PostHog, Segment, or a custom server, use `NoOpAnalyticsService` (`.noOp`) for silent previews, or drop in [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) for Mixpanel. `SwiduxAnalytics` also ships `RecordingAnalyticsService`, which records every call in order so tests and previews can assert on analytics without a vendor SDK. See [Add Analytics](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddanalytics).
+Centralize event tracking behind a provider-agnostic `AnalyticsService`. A declarative `AnalyticsMapper` (or `.onTransition` diff mapper) turns domain actions into tracked events in `didReduce`, auto-identify sends people-properties derived from state (with optional `AnalyticsIdentity.observing` memoization), `.trackScreen(_:properties:store:action:)` tracks SwiftUI appearances and modal screen stacks, and opt-out and bounded shutdown flushing are first-class. The plugin doesn't know about your backend — implement `AnalyticsService` against Amplitude, PostHog, Segment, or a custom server, use `NoOpAnalyticsService` (`.noOp`) for silent previews, or drop in [`SwiduxMixpanelAnalytics`](https://github.com/heirloomlogic/SwiduxMixpanelAnalytics) for Mixpanel. `SwiduxAnalytics` also ships `RecordingAnalyticsService`, which records every call in order so tests and previews can assert on analytics without a vendor SDK. See [Add Analytics](https://heirloomlogic.github.io/Swidux/documentation/swidux/howtoaddanalytics).
 
 ```swift
 let analytics = AnalyticsPlugin(

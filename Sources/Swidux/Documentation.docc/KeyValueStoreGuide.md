@@ -55,12 +55,18 @@ The Keychain costs more per access — hydrate once at launch and observe state
 afterward, never read inside a reducer.
 
 Prefer the Keychain for anything a user could gain by forging it. A
-last-known-good entitlement cache or trial anchor is the clearest case: it grants
-pro offline, so a `UserDefaults` plist (editable directly or via a doctored-backup
-restore) lets a spoofed value unlock the app. `SwiduxPaywall`'s
-`ResilientPaywallService` and `SwiduxStoreKitPaywall`'s trial persistence
-enforce ``SecureKeyValueStore`` at compile time — pass ``KeychainKeyValueStore`` in
+last-known-good entitlement cache, trial anchor, or parental-gate lockout
+counter is the clearest case: an editable `UserDefaults` plist (directly or via
+a doctored-backup restore) would let a spoofed value unlock the app or bypass a
+cooldown. `SwiduxPaywall`'s `ResilientPaywallService`, `SwiduxStoreKitPaywall`'s
+trial persistence, and `SwiduxParentalGate`'s lockout persistence
+(`ParentalGatePlugin` / `ParentalGateState.hydrated`) all enforce
+``SecureKeyValueStore`` at compile time — pass ``KeychainKeyValueStore`` in
 production (``InMemoryKeyValueStore`` also conforms for tests).
+``KeyValueStore/deviceIdentity(key:)`` likewise belongs on
+``KeychainKeyValueStore`` in shipping apps and gracefully falls back to a
+process-scoped session UUID on unentitled hosts (`errSecMissingEntitlement` /
+`OSStatus` −34018) or locked keychains without overwriting stored items.
 
 ### macOS sandbox & entitlements
 
