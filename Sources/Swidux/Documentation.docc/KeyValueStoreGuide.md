@@ -68,16 +68,17 @@ production (``InMemoryKeyValueStore`` also conforms for tests).
 process-scoped session UUID on unentitled hosts (`errSecMissingEntitlement` /
 `OSStatus` −34018) or locked keychains without overwriting stored items.
 
-### macOS sandbox & entitlements
+### macOS entitlements
 
 `KeychainKeyValueStore` uses the data-protection keychain, so it never raises
 a user prompt — no "Always Allow / Deny" dialog, no locked-keychain prompt, no
 Touch ID / Face ID challenge.
 
-> Tip: A *sandboxed* macOS app still needs a keychain entitlement, even when
-> not sharing items across an access group. Xcode supplies an
-> `application-identifier` automatically for provisioning-profile–signed
-> builds; otherwise add an explicit `keychain-access-groups` entry:
+> Tip: Any macOS app (sandboxed or unsandboxed) using the data-protection
+> keychain needs a keychain entitlement, even when not sharing items across an
+> access group. Xcode supplies `com.apple.application-identifier` automatically
+> for provisioning-profile–signed builds; otherwise add an explicit
+> `keychain-access-groups` entry:
 >
 > ```xml
 > <key>keychain-access-groups</key>
@@ -120,12 +121,14 @@ identical whichever entitlement you use — the access group only controls
 For a private device ID, in order of strictness:
 
 1. **Most private:** profile-signed build + `accessGroup: nil`, relying on the
-   implicit `application-identifier` group. No other app — even same-team —
+   implicit `com.apple.application-identifier` group. No other app — even same-team —
    can be entitled to it. Mirrors the iOS default; zero sharing surface.
-2. **Practically equivalent:** a `keychain-access-groups` array whose only
-   entry is the team-prefixed bundle id (the snippet above). Use when a
-   profile-signed build isn't available (unsigned local / CI dev). Only delta:
-   a same-team app you sign could also declare that string.
+2. **Practically equivalent:** a profile-signed build with an explicit
+   `keychain-access-groups` array whose only entry is the team-prefixed bundle
+   id (the snippet above). Use when you want an explicit access group (not to
+   work around unsigned local / CI builds, where no entitlements are embedded
+   and `keychain-access-groups` does not help). Only delta: a same-team app
+   you sign could also declare that string.
 3. **Intentional sharing only:** a shared group string. The *first* element
    becomes the default group for new items — never put a shared group first
    for private data.
@@ -152,7 +155,7 @@ let initialState = AppState(deviceID: deviceID, /* … */)
 Then in the analytics plugin wiring:
 
 ```swift
-AnalyticsPlugin(
+AnalyticsPlugin<AppState, AppAction>(
     state: \.analytics,
     extractAction: { if case .analytics(let a) = $0 { return a }; return nil },
     service: analytics,
@@ -171,15 +174,15 @@ Declare each key once on ``KVKey`` so the value type travels with the name —
 no magic strings at call sites:
 
 ```swift
-extension KVKey where Value == Theme {
+nonisolated extension KVKey where Value == Theme {
     static let theme = KVKey<Theme>("theme")
 }
 
-extension KVKey where Value == SortOrder {
+nonisolated extension KVKey where Value == SortOrder {
     static let sortOrder = KVKey<SortOrder>("sortOrder")
 }
 
-extension KVKey where Value == String {
+nonisolated extension KVKey where Value == String {
     static let lastSeenVersion = KVKey<String>("lastSeenVersion")
 }
 ```
@@ -188,7 +191,7 @@ Then read and write through static-member literals. The compiler enforces
 that the value type matches what you declared:
 
 ```swift
-let theme = store.value(.theme) ?? .system            // Theme?
+let theme = store.value(.theme) ?? .system            // Theme
 store.setValue(theme, for: .theme)
 store.setValue(.alphabetical, for: .sortOrder)
 store.removeValue(for: .lastSeenVersion)
@@ -333,11 +336,11 @@ incompatibly, declare a new versioned key:
 
 ```swift
 // before:
-extension KVKey where Value == Theme {
+nonisolated extension KVKey where Value == Theme {
     static let theme = KVKey<Theme>("theme")
 }
 // after a breaking shape change:
-extension KVKey where Value == Theme {
+nonisolated extension KVKey where Value == Theme {
     static let theme = KVKey<Theme>("theme.v2")
 }
 ```

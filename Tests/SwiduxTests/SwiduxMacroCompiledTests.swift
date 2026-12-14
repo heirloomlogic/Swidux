@@ -767,6 +767,147 @@ struct SwiduxMacroCompiledTests {
         store.send(1)
         #expect(store.`switch` == nil)
     }
+
+    @Test("Explicit SwiduxObservable conformances (inline and extension) compile and honor restoresOnUndo")
+    func explicitSwiduxObservableConformancesCompileAndRestore() {
+        let undo = UndoPlugin<ExplicitConformanceHostState, Int>(isUndoable: { _ in true })
+        let store = Store<ExplicitConformanceHostState, Int>(
+            initialState: ExplicitConformanceHostState(),
+            reducer: { state, delta in
+                state.inline.count += delta
+                if delta > 0 {
+                    state.optedOut.token = "updated-\(delta)"
+                }
+                return nil
+            },
+            undo: undo
+        )
+
+        store.send(2)
+        #expect(store.inline.count == 2)
+        #expect(store.optedOut.token == "updated-2")
+
+        store.undo()
+        #expect(store.inline.count == 0)
+        #expect(store.optedOut.token == "updated-2")
+    }
+
+    @Test("Backtick-escaped Self and self stored properties compile, project, and restore cleanly")
+    func backtickSelfStoredPropertyCompilesProjectsAndRestores() {
+        let undo = UndoPlugin<BacktickSelfPropertyState, Int>(isUndoable: { _ in true })
+        let store = Store<BacktickSelfPropertyState, Int>(
+            initialState: BacktickSelfPropertyState(),
+            reducer: { state, delta in
+                state.`Self` += delta
+                state.`self` += delta * 10
+                return nil
+            },
+            undo: undo
+        )
+
+        store.send(3)
+        #expect(store.`Self` == 3)
+        #expect(store.`self` == 30)
+
+        store.undo()
+        #expect(store.`Self` == 0)
+        #expect(store.`self` == 0)
+    }
+
+    @Test(
+        "Stored properties matching enclosing namespace, observer class name, or Observer compile and project cleanly"
+    )
+    func propertiesMatchingNamespaceOrObserverNameCompile() {
+        let nestedUndo = UndoPlugin<ShadowedNamespace.State, String>(isUndoable: { _ in true })
+        let nestedStore = Store<ShadowedNamespace.State, String>(
+            initialState: ShadowedNamespace.State(),
+            reducer: { state, next in
+                state.ShadowedNamespace = next
+                state.StateObserver += 1
+                state.Observer += 10
+                return nil
+            },
+            undo: nestedUndo
+        )
+        nestedStore.send("updated")
+        #expect(nestedStore.ShadowedNamespace == "updated")
+        #expect(nestedStore.StateObserver == 1)
+        #expect(nestedStore.Observer == 10)
+        nestedStore.undo()
+        #expect(nestedStore.ShadowedNamespace == "initial")
+        #expect(nestedStore.StateObserver == 0)
+        #expect(nestedStore.Observer == 0)
+
+        let topUndo = UndoPlugin<ShadowedObserverPeerState, String>(isUndoable: { _ in true })
+        let topStore = Store<ShadowedObserverPeerState, String>(
+            initialState: ShadowedObserverPeerState(),
+            reducer: { state, next in
+                state.ShadowedObserverPeerStateObserver = next
+                state.Observer += 5
+                return nil
+            },
+            undo: topUndo
+        )
+        topStore.send("updated")
+        #expect(topStore.ShadowedObserverPeerStateObserver == "updated")
+        #expect(topStore.Observer == 5)
+        topStore.undo()
+        #expect(topStore.ShadowedObserverPeerStateObserver == "initial")
+        #expect(topStore.Observer == 0)
+    }
+
+    @Test("Members and nested types named Swift do not break @Slice observation or undo")
+    func swiftNamedMembersWithSliceCompileAndRestore() {
+        let propertyUndo = UndoPlugin<SwiftPropertyShadowState, Int>(isUndoable: { _ in true })
+        let propertyStore = Store<SwiftPropertyShadowState, Int>(
+            initialState: SwiftPropertyShadowState(),
+            reducer: { state, delta in
+                state.Swift = "step-\(delta)"
+                state.child.count += delta
+                return nil
+            },
+            undo: propertyUndo
+        )
+        propertyStore.send(1)
+        #expect(propertyStore.Swift == "step-1")
+        #expect(propertyStore.child.count == 1)
+        propertyStore.undo()
+        #expect(propertyStore.Swift == "initial")
+        #expect(propertyStore.child.count == 0)
+
+        let staticStore = Store<SwiftStaticShadowState, Int>(
+            initialState: SwiftStaticShadowState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        staticStore.send(2)
+        #expect(staticStore.child.count == 2)
+        #expect(SwiftStaticShadowState.Swift == "shadow")
+
+        let nestedStore = Store<SwiftNestedTypeShadowState, Int>(
+            initialState: SwiftNestedTypeShadowState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        nestedStore.send(3)
+        #expect(nestedStore.child.count == 3)
+        #expect(SwiftNestedTypeShadowState.Swift.marker == "type-shadow")
+
+        let methodStore = Store<SwiftMethodShadowState, Int>(
+            initialState: SwiftMethodShadowState(),
+            reducer: { state, delta in
+                state.child.count += delta
+                return nil
+            }
+        )
+        methodStore.send(4)
+        #expect(methodStore.child.count == 4)
+        #expect(methodStore.state.Swift() == "method-shadow")
+    }
 }
 
 @Swidux
@@ -996,4 +1137,81 @@ private nonisolated struct BacktickLeafCollisionState: Equatable, Sendable {
             && lhs.`switch` == rhs.`switch`
             && lhs._swiduxBacking0 == rhs._swiduxBacking0
     }
+}
+
+@Swidux
+private nonisolated struct InlineConformingState: SwiduxObservable, Equatable, Sendable {
+    var count: Int = 0
+}
+
+@Swidux
+private nonisolated struct ExtensionConformingOptOutState: Equatable, Sendable {
+    var token: String = "initial"
+}
+
+extension ExtensionConformingOptOutState: SwiduxObservable {
+    static var restoresOnUndo: Bool { false }
+}
+
+@Swidux
+private nonisolated struct ExplicitConformanceHostState: Equatable, Sendable {
+    @Slice var inline: InlineConformingState = .init()
+    @Slice var optedOut: ExtensionConformingOptOutState = .init()
+}
+
+@Swidux
+private nonisolated struct BacktickSelfPropertyState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var `Self`: Int = 0
+    var `self`: Int = 0
+}
+
+private enum ShadowedNamespace {
+    @Swidux
+    nonisolated struct State: Equatable, Sendable {
+        // swift-format-ignore: AlwaysUseLowerCamelCase
+        var ShadowedNamespace: String = "initial"
+        // swift-format-ignore: AlwaysUseLowerCamelCase
+        var StateObserver: Int = 0
+        // swift-format-ignore: AlwaysUseLowerCamelCase
+        var Observer: Int = 0
+    }
+}
+
+@Swidux
+private nonisolated struct ShadowedObserverPeerState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var ShadowedObserverPeerStateObserver: String = "initial"
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var Observer: Int = 0
+}
+
+@Swidux
+private nonisolated struct SwiftPropertyShadowState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    var Swift: String = "initial"
+    @Slice var child: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct SwiftStaticShadowState: Equatable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    static let Swift = "shadow"
+    @Slice var child: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct SwiftNestedTypeShadowState: Equatable, Sendable {
+    enum Swift: Equatable, Sendable {
+        static let marker = "type-shadow"
+    }
+    @Slice var child: SliceChildState = .init()
+}
+
+@Swidux
+private nonisolated struct SwiftMethodShadowState: Equatable, Sendable {
+    @Slice var child: SliceChildState = .init()
+
+    // swift-format-ignore: AlwaysUseLowerCamelCase
+    func Swift() -> String { "method-shadow" }
 }

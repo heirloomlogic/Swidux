@@ -1,3 +1,4 @@
+import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacros
 import SwiftSyntaxMacrosTestSupport
 import XCTest
@@ -15,9 +16,9 @@ import SwiduxMacros
 /// the expansion buffer. Each must now be a pointed error on the declaration
 /// the author wrote.
 final class UnsupportedShapeTests: XCTestCase {
-    let swidux: [String: Macro.Type] = [
-        "Swidux": SwiduxMacro.self,
-        "Slice": SliceMacro.self,
+    let swidux: [String: MacroSpec] = [
+        "Swidux": MacroSpec(type: SwiduxMacro.self, conformances: ["SwiduxObservable"]),
+        "Slice": MacroSpec(type: SliceMacro.self),
     ]
 
     // MARK: @Swidux
@@ -60,7 +61,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FlagStateObserver {
-                        FlagStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -71,10 +72,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -85,7 +86,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.ifConfig, line: 5, column: 5)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -119,7 +120,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PairStateObserver {
-                        PairStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -130,10 +131,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -144,7 +145,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.tuple, line: 4, column: 9)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -178,7 +179,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> LazyStateObserver {
-                        LazyStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -189,10 +190,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -203,7 +204,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.lazy, line: 4, column: 5)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -223,7 +224,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.genericSwidux, line: 2, column: 16)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -254,7 +255,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     fixIts: [FixItSpec(message: "Change 'private' to 'fileprivate'")]
                 )
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -288,7 +289,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> HiddenStateObserver {
-                        HiddenStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -299,10 +300,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -310,7 +311,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -355,7 +356,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> KeyedStateObserver {
-                        KeyedStateObserver(
+                        self.Observer(
                             state.id,
                             state.kind,
                             state.count
@@ -370,10 +371,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -382,7 +383,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -408,7 +409,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> UntypedLetStateObserver {
-                        UntypedLetStateObserver(
+                        self.Observer(
 
                         )
                     }
@@ -419,10 +420,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -438,7 +439,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     column: 9
                 )
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -470,7 +471,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
-                        HostStateObserver(
+                        self.Observer(
                             state.child
                         )
                     }
@@ -481,10 +482,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -495,7 +496,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.sliceType, line: 3, column: 23)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -543,7 +544,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PhaseStateObserver {
-                        PhaseStateObserver(
+                        self.Observer(
                             state.phase,
                             state.limit,
                             state.other
@@ -558,10 +559,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -571,7 +572,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -601,7 +602,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.restrictedContainer, line: 4, column: 16)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -641,7 +642,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FlagStateObserver {
-                        FlagStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -652,10 +653,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -667,7 +668,7 @@ final class UnsupportedShapeTests: XCTestCase {
                 DiagnosticSpec(message: Message.ifConfig, line: 5, column: 5),
                 DiagnosticSpec(message: Message.ifConfig, line: 6, column: 5),
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -699,21 +700,21 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
-                        HostStateObserver(
-                            Swift.type(of: state.ChildState).makeObserver(from: state.ChildState)
+                        self.Observer(
+                            _SwiduxRestore.makeObserver(for: state.ChildState)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: HostStateObserver) {
-                        Swift.type(of: snapshot.ChildState).apply(snapshot.ChildState, to: observer.ChildState)
+                        _SwiduxRestore.apply(snapshot.ChildState, to: observer.ChildState)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -722,7 +723,7 @@ final class UnsupportedShapeTests: XCTestCase {
                 }
                 """,
             diagnostics: [],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -766,23 +767,23 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceDefaultStateObserver {
-                        SliceDefaultStateObserver(
-                            Swift.type(of: state.first).makeObserver(from: state.first),
-                            Swift.type(of: state.second).makeObserver(from: state.second)
+                        self.Observer(
+                            _SwiduxRestore.makeObserver(for: state.first),
+                            _SwiduxRestore.makeObserver(for: state.second)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: SliceDefaultStateObserver) {
-                        Swift.type(of: snapshot.first).apply(snapshot.first, to: observer.first)
-                        Swift.type(of: snapshot.second).apply(snapshot.second, to: observer.second)
+                        _SwiduxRestore.apply(snapshot.first, to: observer.first)
+                        _SwiduxRestore.apply(snapshot.second, to: observer.second)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -791,7 +792,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -815,7 +816,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.enclosingGeneric, line: 1, column: 18)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -837,7 +838,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.enclosingGeneric, line: 1, column: 18)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -859,7 +860,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.enclosingGeneric, line: 1, column: 20)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -881,7 +882,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.enclosingGeneric, line: 1, column: 15)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -905,7 +906,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.localScope, line: 3, column: 5)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -927,7 +928,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.mainActor, line: 1, column: 1)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -961,7 +962,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> StaticDefaultStateObserver {
-                        StaticDefaultStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -972,10 +973,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -983,7 +984,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1021,7 +1022,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> OuterStateObserver {
-                        OuterStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1032,10 +1033,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1051,7 +1052,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     column: 16
                 )
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -1087,7 +1088,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SelfQualifiedPrivateStateObserver {
-                        SelfQualifiedPrivateStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1098,10 +1099,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1117,7 +1118,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     column: 16
                 )
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -1157,7 +1158,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Outer.InnerStateObserver {
-                        Outer.InnerStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1168,10 +1169,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1187,7 +1188,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     column: 20
                 )
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1229,7 +1230,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ConditionalTypeStateObserver {
-                        ConditionalTypeStateObserver(
+                        self.Observer(
                             state.mode
                         )
                     }
@@ -1240,10 +1241,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1251,7 +1252,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1276,7 +1277,7 @@ final class UnsupportedShapeTests: XCTestCase {
                 DiagnosticSpec(message: Message.sliceMisused, line: 3, column: 5),
                 DiagnosticSpec(message: Message.sliceMisused, line: 4, column: 5),
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -1306,7 +1307,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SwiduxLetSliceStateObserver {
-                        SwiduxLetSliceStateObserver(
+                        self.Observer(
                             state.fixed
                         )
                     }
@@ -1317,10 +1318,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1331,7 +1332,7 @@ final class UnsupportedShapeTests: XCTestCase {
             diagnostics: [
                 DiagnosticSpec(message: Message.sliceMisused, line: 3, column: 5)
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -1361,7 +1362,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ForeignSliceStateObserver {
-                        ForeignSliceStateObserver(
+                        self.Observer(
                             state.child
                         )
                     }
@@ -1372,10 +1373,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1383,7 +1384,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -1418,23 +1419,23 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowQualifierStateObserver {
-                        ShadowQualifierStateObserver(
-                            Swift.type(of: state.Feature).makeObserver(from: state.Feature),
-                            Swift.type(of: state.sub).makeObserver(from: state.sub)
+                        self.Observer(
+                            _SwiduxRestore.makeObserver(for: state.Feature),
+                            _SwiduxRestore.makeObserver(for: state.sub)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: ShadowQualifierStateObserver) {
-                        Swift.type(of: snapshot.Feature).apply(snapshot.Feature, to: observer.Feature)
-                        Swift.type(of: snapshot.sub).apply(snapshot.sub, to: observer.sub)
+                        _SwiduxRestore.apply(snapshot.Feature, to: observer.Feature)
+                        _SwiduxRestore.apply(snapshot.sub, to: observer.sub)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1444,11 +1445,11 @@ final class UnsupportedShapeTests: XCTestCase {
                 }
                 """,
             diagnostics: [],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
-    func testSwiftPropertyWithSliceIsDiagnosed() throws {
+    func testSwiftPropertyWithSliceExpandsWithoutDiagnostics() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1480,23 +1481,23 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SwiftModuleShadowStateObserver {
-                        SwiftModuleShadowStateObserver(
+                        self.Observer(
                             state.Swift,
-                            Swift.type(of: state.child).makeObserver(from: state.child)
+                            _SwiduxRestore.makeObserver(for: state.child)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: SwiftModuleShadowStateObserver) {
                         observer.Swift = snapshot.Swift
-                        Swift.type(of: snapshot.child).apply(snapshot.child, to: observer.child)
+                        _SwiduxRestore.apply(snapshot.child, to: observer.child)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1505,15 +1506,8 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Property 'Swift' shadows the 'Swift' module inside generated '@Slice' methods ('Swift.type(of:)'); rename 'Swift'",
-                    line: 3,
-                    column: 9
-                )
-            ],
-            macros: swidux
+            diagnostics: [],
+            macroSpecs: swidux
         )
     }
 
@@ -1571,7 +1565,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CollisionStateObserver {
-                        CollisionStateObserver(
+                        self.Observer(
                             state._count,
                             state.count,
                             state.`_$observationRegistrar`
@@ -1586,10 +1580,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1615,7 +1609,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     column: 9
                 ),
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1651,7 +1645,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Container.InnerObserver {
-                        Container.InnerObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1662,10 +1656,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     fileprivate static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1673,7 +1667,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1711,7 +1705,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> BoxedStateObserver {
-                        BoxedStateObserver(
+                        self.Observer(
                             state.item
                         )
                     }
@@ -1722,10 +1716,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1733,7 +1727,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1771,7 +1765,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> NonLiteralLetStateObserver {
-                        NonLiteralLetStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1782,10 +1776,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1798,7 +1792,7 @@ final class UnsupportedShapeTests: XCTestCase {
                 DiagnosticSpec(message: Message.nonLiteralConstantDefault("stamp"), line: 4, column: 23),
                 DiagnosticSpec(message: Message.nonLiteralConstantDefault("child"), line: 5, column: 24),
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -1846,7 +1840,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> LiteralLetsStateObserver {
-                        LiteralLetsStateObserver(
+                        self.Observer(
                             state.offset,
                             state.label,
                             state.tags,
@@ -1865,10 +1859,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1876,7 +1870,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1918,7 +1912,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FeatureB.TargetObserver {
-                        FeatureB.TargetObserver(
+                        self.Observer(
                             state.sibling
                         )
                     }
@@ -1929,10 +1923,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -1940,7 +1934,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -1978,7 +1972,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> TargetObserver {
-                        TargetObserver(
+                        self.Observer(
                             state.sibling
                         )
                     }
@@ -1989,10 +1983,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2000,7 +1994,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -2034,7 +2028,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ProtocolOwnerObserver {
-                        ProtocolOwnerObserver(
+                        self.Observer(
                             state.tag
                         )
                     }
@@ -2045,10 +2039,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2056,7 +2050,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
 
         assertMacroExpansion(
@@ -2088,7 +2082,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PrivateProtocolOwnerObserver {
-                        PrivateProtocolOwnerObserver(
+                        self.Observer(
                             state.tag
                         )
                     }
@@ -2099,10 +2093,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2118,7 +2112,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     column: 19
                 )
             ],
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 
@@ -2171,7 +2165,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> BacktickSiblingStateObserver {
-                        BacktickSiblingStateObserver(
+                        self.Observer(
                             state.`default`,
                             state._default
                         )
@@ -2184,10 +2178,10 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
-                        guard Self.restoresOnUndo else {
+                        guard self.restoresOnUndo else {
                             return
                         }
-                        current = Self(swiduxRestoring: current, from: snapshot)
+                        current = self.init(swiduxRestoring: current, from: snapshot)
                     }
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
@@ -2196,7 +2190,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            macros: swidux
+            macroSpecs: swidux
         )
     }
 }

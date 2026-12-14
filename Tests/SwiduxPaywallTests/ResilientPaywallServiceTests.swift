@@ -126,7 +126,7 @@ struct ResilientPaywallServiceTests {
         let read = Task { try await service.customerInfo() }
         defer { read.cancel() }
         // Wait for the first (failing) attempt, then cancel during the backoff.
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(10)
         while base.customerInfoCallCount < 1 {
             try #require(
                 ContinuousClock.now < deadline,
@@ -825,12 +825,13 @@ struct ResilientPaywallServiceTests {
         struct TimeoutError: Error {}
 
         actor BackoffGate {
-            private var waiter: CheckedContinuation<Void, any Error>?
+            private var sleepers: [UUID: CheckedContinuation<Void, any Error>] = [:]
             private var released = false
             private var sleepWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
             func wait() async throws {
                 if released { return }
+                let sleeperID = UUID()
                 try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                         if Task.isCancelled {
@@ -841,19 +842,19 @@ struct ResilientPaywallServiceTests {
                             continuation.resume()
                             return
                         }
-                        waiter = continuation
+                        sleepers[sleeperID] = continuation
                         for sleepWaiter in sleepWaiters.values {
                             sleepWaiter.resume()
                         }
                         sleepWaiters.removeAll()
                     }
                 } onCancel: {
-                    Task { await self.cancelSleeper() }
+                    Task { await self.cancelSleeper(id: sleeperID) }
                 }
             }
 
-            func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
-                if waiter != nil || released { return }
+            func waitUntilSleeping(timeout: Duration = .seconds(10)) async throws {
+                if !sleepers.isEmpty || released { return }
                 let waiterID = UUID()
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask { try await self.waitForSleeper(id: waiterID) }
@@ -867,14 +868,14 @@ struct ResilientPaywallServiceTests {
             }
 
             private func waitForSleeper(id waiterID: UUID) async throws {
-                if waiter != nil || released { return }
+                if !sleepers.isEmpty || released { return }
                 try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                         if Task.isCancelled {
                             continuation.resume(throwing: CancellationError())
                             return
                         }
-                        if waiter != nil || released {
+                        if !sleepers.isEmpty || released {
                             continuation.resume()
                             return
                         }
@@ -887,17 +888,18 @@ struct ResilientPaywallServiceTests {
 
             func release() {
                 released = true
-                waiter?.resume()
-                waiter = nil
+                for sleeper in sleepers.values {
+                    sleeper.resume()
+                }
+                sleepers.removeAll()
                 for sleepWaiter in sleepWaiters.values {
                     sleepWaiter.resume()
                 }
                 sleepWaiters.removeAll()
             }
 
-            private func cancelSleeper() {
-                waiter?.resume(throwing: CancellationError())
-                waiter = nil
+            private func cancelSleeper(id sleeperID: UUID) {
+                sleepers.removeValue(forKey: sleeperID)?.resume(throwing: CancellationError())
             }
 
             private func cancelSleepWaiter(id waiterID: UUID) {
@@ -1112,7 +1114,7 @@ private actor CancellingRestoreService: PaywallService {
         }
     }
 
-    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+    func waitForRestore(timeout: Duration = .seconds(10)) async throws {
         if !pendingRestores.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()

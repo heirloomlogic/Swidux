@@ -41,7 +41,8 @@ struct SimulatedPaywallServiceTests {
 
     @Test("grantTrial yields an active trial that satisfies the gate and survives refresh")
     func grantTrialSurvivesRefresh() async throws {
-        let service = SimulatedPaywallService()
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let service = SimulatedPaywallService(now: { fixedDate })
         await service.grantTrial(duration: .seconds(7 * 86_400))
         let refreshed = try await service.customerInfo()
         #expect(refreshed.isPro == false)
@@ -49,7 +50,7 @@ struct SimulatedPaywallServiceTests {
         #expect(refreshed.isPaid == false)
         #expect(refreshed.trial.isActive == true)
         #expect(refreshed.isGateSatisfied == true)
-        #expect(refreshed.trial.daysRemaining(from: Date()) == 7)
+        #expect(refreshed.trial.daysRemaining(from: fixedDate) == 7)
     }
 
     @Test("expireTrial transitions to expired trial and drops gate satisfaction")
@@ -490,17 +491,94 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
+
+    @Test(
+        "live trialExpiryTask expires immediately when lastWallClock reaches expiry after forward jump and rewind"
+    )
+    func liveTrialExpiryTaskExpiresOnForwardJumpThenSubToleranceRewind() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(7 * 86_400)
+        let clock = Mutex(start)
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let sleepCount = Mutex(0)
+        let gate1 = TestSleepGate()
+        let gate2 = TestSleepGate()
+        defer {
+            Task {
+                await gate1.release()
+                await gate2.release()
+            }
+        }
+        let service = SimulatedPaywallService(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                let index = sleepCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if index == 1 {
+                    try await gate1.wait()
+                } else {
+                    try await gate2.wait()
+                }
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        let reader = TestSnapshotStream()
+        defer { Task { await reader.stop() } }
+        await reader.start(service.customerInfoStream())
+        _ = try await reader.next()
+
+        let grantTask = Task { await service.grantTrial(duration: .seconds(7 * 86_400)) }
+        defer { grantTask.cancel() }
+        try await gate1.waitUntilSleeping()
+        await grantTask.value
+        _ = try await reader.next()
+
+        // Jump wall clock forward 6 days before waking chunk 1, so chunk 2 sleeps 1 day to reach expiry.
+        clock.withLock { $0 = start.addingTimeInterval(6 * 86_400) }
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(86_400)) }
+        await gate1.release()
+        try await gate2.waitUntilSleeping()
+
+        // Rewind wall clock 30s (< 60s rollback threshold) just as chunk 2 finishes 1 day later:
+        // remainingBudget is 5 days and no rollback occurred, yet lastWallClock == expiry -> must expire without a 3rd sleep.
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(2 * 86_400)) }
+        clock.withLock { $0 = expiry.addingTimeInterval(-30) }
+        await gate2.release()
+
+        let expired = try await reader.next()
+        #expect(expired?.trial == .expired(endedAt: expiry))
+        #expect(expired?.isPro == false)
+        #expect(sleepCount.withLock { $0 } == 2)
+    }
+
+    @Test("sequentially allocated SimulatedPaywallService instances receive distinct instanceIDs")
+    func sequentialServiceDeallocationsProduceDistinctInstanceIDs() {
+        func allocateReleasedID() -> UUID {
+            let service = SimulatedPaywallService()
+            return service.instanceID
+        }
+        var ids: Set<UUID> = []
+        for _ in 0..<16 {
+            ids.insert(allocateReleasedID())
+        }
+        #expect(ids.count == 16)
+    }
 }
 
 private struct SimulatedPaywallTimeoutError: Error {}
 
 private actor TestSleepGate {
-    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var sleepers: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var released = false
 
     func wait() async throws {
         if released { return }
+        let sleeperID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
@@ -511,19 +589,19 @@ private actor TestSleepGate {
                     continuation.resume()
                     return
                 }
-                sleeper = continuation
+                sleepers[sleeperID] = continuation
                 for waiter in waiters.values {
                     waiter.resume()
                 }
                 waiters.removeAll()
             }
         } onCancel: {
-            Task { await self.cancelSleeper() }
+            Task { await self.cancelSleeper(id: sleeperID) }
         }
     }
 
-    func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
-        if sleeper != nil || released { return }
+    func waitUntilSleeping(timeout: Duration = .seconds(10)) async throws {
+        if !sleepers.isEmpty || released { return }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -540,8 +618,10 @@ private actor TestSleepGate {
 
     func release() {
         released = true
-        sleeper?.resume()
-        sleeper = nil
+        for sleeper in sleepers.values {
+            sleeper.resume()
+        }
+        sleepers.removeAll()
         for waiter in waiters.values {
             waiter.resume()
         }
@@ -549,14 +629,14 @@ private actor TestSleepGate {
     }
 
     private func waitForSleeper(id waiterID: UUID) async throws {
-        if sleeper != nil || released { return }
+        if !sleepers.isEmpty || released { return }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if sleeper != nil || released {
+                if !sleepers.isEmpty || released {
                     continuation.resume()
                     return
                 }
@@ -567,9 +647,8 @@ private actor TestSleepGate {
         }
     }
 
-    private func cancelSleeper() {
-        sleeper?.resume(throwing: CancellationError())
-        sleeper = nil
+    private func cancelSleeper(id sleeperID: UUID) {
+        sleepers.removeValue(forKey: sleeperID)?.resume(throwing: CancellationError())
     }
 
     private func cancelWaiter(id waiterID: UUID) {
@@ -580,7 +659,8 @@ private actor TestSleepGate {
 private actor TestSnapshotStream {
     private var buffered: [EntitlementSnapshot] = []
     private var finished = false
-    private var waiter: (id: UUID, continuation: CheckedContinuation<EntitlementSnapshot?, any Error>)?
+    private var waiters: [UUID: CheckedContinuation<EntitlementSnapshot?, any Error>] = [:]
+    private var waiterOrder: [UUID] = []
     private var consumer: Task<Void, Never>?
 
     func start(_ stream: AsyncStream<EntitlementSnapshot>) {
@@ -598,7 +678,7 @@ private actor TestSnapshotStream {
         markFinished()
     }
 
-    func next(timeout: Duration = .seconds(5)) async throws -> EntitlementSnapshot? {
+    func next(timeout: Duration = .seconds(10)) async throws -> EntitlementSnapshot? {
         if !buffered.isEmpty {
             return buffered.removeFirst()
         }
@@ -642,7 +722,8 @@ private actor TestSnapshotStream {
                     continuation.resume(returning: nil)
                     return
                 }
-                waiter = (waiterID, continuation)
+                waiters[waiterID] = continuation
+                waiterOrder.append(waiterID)
             }
         } onCancel: {
             Task { await self.cancelWaiter(id: waiterID) }
@@ -650,26 +731,28 @@ private actor TestSnapshotStream {
     }
 
     private func push(_ snapshot: EntitlementSnapshot) {
-        if let current = waiter {
-            waiter = nil
-            current.continuation.resume(returning: snapshot)
-        } else {
-            buffered.append(snapshot)
+        while !waiterOrder.isEmpty {
+            let id = waiterOrder.removeFirst()
+            if let continuation = waiters.removeValue(forKey: id) {
+                continuation.resume(returning: snapshot)
+                return
+            }
         }
+        buffered.append(snapshot)
     }
 
     private func markFinished() {
         finished = true
-        if let current = waiter {
-            waiter = nil
-            current.continuation.resume(returning: nil)
+        for continuation in waiters.values {
+            continuation.resume(returning: nil)
         }
+        waiters.removeAll()
+        waiterOrder.removeAll()
     }
 
     private func cancelWaiter(id waiterID: UUID) {
-        guard let current = waiter, current.id == waiterID else { return }
-        waiter = nil
-        current.continuation.resume(throwing: CancellationError())
+        waiterOrder.removeAll { $0 == waiterID }
+        waiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 }
 

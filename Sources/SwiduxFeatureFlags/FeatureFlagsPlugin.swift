@@ -37,6 +37,8 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     private let onExposure: (@MainActor (RootState, String, FlagValue) -> RootAction?)?
     private let fetchTimeout: Duration
     private let now: @MainActor () -> Date
+    var monotonicNow: @MainActor () -> ContinuousClock.Instant = { .now }
+    private var lastFetchedMonotonic: (wallDate: Date, instant: ContinuousClock.Instant)?
     private let refreshID = UUID()
     private let refreshGeneration = RefreshGeneration()
     private var exposedByIdentity: Set<ExposureKey> = []
@@ -173,6 +175,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
                 && configWriter.isPersisted(config)
             state.config = config
             state.lastFetchedAt = fetchedAt
+            lastFetchedMonotonic = (wallDate: fetchedAt, instant: monotonicNow())
             state.lastFetchError = nil
             state.isFetching = false
             guard !isRedundant else { return nil }
@@ -385,6 +388,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         let (outcomes, outcome) = AsyncStream<Result<FeatureFlagsConfig, any Error>>.makeStream()
         let fetch = Task {
             do {
+                try Task.checkCancellation()
                 outcome.yield(.success(try await service.fetch()))
             } catch {
                 outcome.yield(.failure(error))
@@ -420,7 +424,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         // A negative elapsed means the wall clock moved backward past the last
         // fetch; refresh rather than starving fetches for the size of the skew.
         let elapsed = now().timeIntervalSince(lastFetched)
-        return elapsed >= 0 && elapsed < minInterval.timeInterval
+        guard elapsed >= 0 && elapsed < minInterval.timeInterval else {
+            return false
+        }
+        if let recorded = lastFetchedMonotonic, recorded.wallDate == lastFetched {
+            let monotonicElapsed = recorded.instant.duration(to: monotonicNow())
+            guard monotonicElapsed >= .zero && monotonicElapsed < minInterval else {
+                return false
+            }
+        }
+        return true
     }
 }
 

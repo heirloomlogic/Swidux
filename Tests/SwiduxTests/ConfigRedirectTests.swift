@@ -96,8 +96,16 @@ struct ConfigRedirectTests {
         #expect(sameOrigin.value(forHTTPHeaderField: "Cookie") == "sid=xyz")
         #expect(sameOrigin.value(forHTTPHeaderField: "Accept") == "application/json")
 
-        // Redirects carrying embedded credentials are rejected outright.
-        for credentialed in ["https://user:pass@config.example.test/v1", "https://user@config.example.test/v1"] {
+        // Redirects carrying embedded credentials (including non-UTF-8 percent escapes) are rejected outright.
+        for credentialed in [
+            "https://user:pass@config.example.test/v1",
+            "https://user@config.example.test/v1",
+            "https://apple.com%FF@config.example.test/v1",
+            "https://%FF@config.example.test/v1",
+            "https://user:pass%FF@config.example.test/v1",
+            "https://:pass%FF@config.example.test/v1",
+            "https://@config.example.test/v1",
+        ] {
             let denied = try await redirectRequest(from: "https://config.example.test/v1", to: credentialed)
             #expect(denied == nil)
         }

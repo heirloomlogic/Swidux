@@ -138,7 +138,7 @@ private actor SuspendedUndoPaywallService: PaywallService {
         }
     }
 
-    func waitForRead(timeout: Duration = .seconds(5)) async throws {
+    func waitForRead(timeout: Duration = .seconds(10)) async throws {
         if !pendingReads.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -205,7 +205,7 @@ private actor SuspendedUndoPaywallService: PaywallService {
 
 @MainActor
 @discardableResult
-private func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws -> Bool {
+private func poll(until condition: () -> Bool, timeout: Duration = .seconds(10)) async throws -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else { return false }

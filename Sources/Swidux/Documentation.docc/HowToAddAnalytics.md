@@ -23,8 +23,8 @@ Add the `SwiduxAnalytics` product to your app target in `Package.swift`:
 .target(
     name: "MyApp",
     dependencies: [
-        "Swidux",
-        "SwiduxAnalytics",
+        .product(name: "Swidux", package: "Swidux"),
+        .product(name: "SwiduxAnalytics", package: "Swidux"),
     ]
 )
 ```
@@ -137,6 +137,7 @@ The mapper is where you decide which actions become tracked events and what prop
 
 ```swift
 import SwiduxAnalytics
+import SwiduxPaywall
 
 let mapper = AnalyticsMapper<AppState, AppAction>.onTransition { oldState, newState, action in
     switch action {
@@ -162,6 +163,10 @@ A single action can produce zero, one, or several events. Using `AnalyticsMapper
 If your app has a stable userID source (e.g. an `auth.currentUserID` slice), let the plugin watch it. The plugin auto-fires `identify` on transitions and `reset` on sign-out, with no app-level plumbing.
 
 ```swift
+import SwiduxAnalytics
+import SwiduxPaywall
+
+@MainActor
 let identity = AnalyticsIdentity<AppState>(
     userID: \.auth.currentUserID,
     userProperties: { state in
@@ -261,7 +266,7 @@ The gate above stops events Swidux dispatches. It does not tell your vendor's SD
 If your provider has a consent API, wire it through `onConsentChange` when you build the plugin:
 
 ```swift
-AnalyticsPlugin(
+AnalyticsPlugin<AppState, AppAction>(
     state: \.analytics,
     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
     service: mixpanel,
@@ -362,7 +367,7 @@ import Testing
 
 ```swift
 let service = RecordingAnalyticsService()
-let plugin = AnalyticsPlugin(
+let plugin = AnalyticsPlugin<AppState, AppAction>(
     state: \.analytics,
     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
     service: service,

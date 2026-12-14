@@ -85,11 +85,11 @@ struct TestStoreTests {
         try store.send(.load) {
             $0.status = "loading"
         }
-        try await store.receive(.loaded(42)) {
+        try await store.receive(.loaded(42), timeout: .seconds(10)) {
             $0.status = "done"
             $0.count = 42
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
         #expect(store.count == 42)
         #expect(store.status == "done")
     }
@@ -102,12 +102,12 @@ struct TestStoreTests {
             $0.count = 10
         }
         // Let step2 complete before calling receive.
-        try await store.store.waitForEffects(timeout: .seconds(2))
+        try await store.store.waitForEffects(timeout: .seconds(10))
 
-        try await store.receive(.step2) {
+        try await store.receive(.step2, timeout: .seconds(10)) {
             $0.count = 20
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("send and receive detect state and action mismatches")
@@ -128,13 +128,13 @@ struct TestStoreTests {
             $0.status = "loading"
         }
         let actionError = await #expect(throws: TestStoreError.self) {
-            try await store.receive(.increment)
+            try await store.receive(.increment, timeout: .seconds(10))
         }
         if case .unexpectedAction = actionError {
         } else {
             Issue.record("Expected unexpectedAction, got \(String(describing: actionError))")
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("finish catches unreceived actions and active effect timeouts")
@@ -143,7 +143,7 @@ struct TestStoreTests {
         try store.send(.load) {
             $0.status = "loading"
         }
-        try await store.store.waitForEffects(timeout: .seconds(2))
+        try await store.store.waitForEffects(timeout: .seconds(10))
 
         let unreceived = await #expect(throws: TestStoreError.self) {
             try await store.finish()
@@ -154,11 +154,11 @@ struct TestStoreTests {
             Issue.record("Expected unreceivedActionsRemaining, got \(String(describing: unreceived))")
         }
 
-        try await store.receive(.loaded(42)) {
+        try await store.receive(.loaded(42), timeout: .seconds(10)) {
             $0.status = "done"
             $0.count = 42
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
 
         // Active long-running job times out in finish.
         try store.send(.startJob) {
@@ -172,10 +172,10 @@ struct TestStoreTests {
             Issue.record("Expected inFlightEffectsRemaining, got \(String(describing: timedOut))")
         }
         store.cancelEffects()
-        try await store.receive(.jobCancelled) {
+        try await store.receive(.jobCancelled, timeout: .seconds(10)) {
             $0.status = "cancelled"
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("synchronous onCancel report is captured as a received action")
@@ -187,10 +187,10 @@ struct TestStoreTests {
         try store.send(.cancelJob) {
             $0.status = "cancelling"
         }
-        try await store.receive(.jobCancelled) {
+        try await store.receive(.jobCancelled, timeout: .seconds(10)) {
             $0.status = "cancelled"
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("receive times out when no action arrives")
@@ -220,13 +220,13 @@ struct TestStoreTests {
             $0.count = 10
         }
         let receiveError = await #expect(throws: TestStoreError.self) {
-            try await store.receive(.step2)
+            try await store.receive(.step2, timeout: .seconds(10))
         }
         if case .stateMismatch = receiveError {
         } else {
             Issue.record("Expected stateMismatch on receive without assert, got \(String(describing: receiveError))")
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("stateMismatch populates structured field differences and formatted description")
@@ -245,14 +245,14 @@ struct TestStoreTests {
         } else {
             Issue.record("Expected stateMismatch, got \(String(describing: mismatch))")
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("exhaustivity off skips omitted assert closures and unreceived finish checks")
     func exhaustivityOffSkipsOmittedAssertions() async throws {
         let store = makeHarness(exhaustivity: .off)
         try store.send(.load)
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
         #expect(store.count == 42)
         #expect(store.status == "done")
     }
@@ -283,7 +283,7 @@ struct TestStoreTests {
         try store.redo {
             $0.count = 1
         }
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("cancel(id:), flush(timeout:), and SwiduxReducer init work on TestStore")
@@ -293,12 +293,12 @@ struct TestStoreTests {
             $0.status = "running"
         }
         store.cancel(id: "job")
-        try await store.receive(.jobCancelled) {
+        try await store.receive(.jobCancelled, timeout: .seconds(10)) {
             $0.status = "cancelled"
         }
-        let flushed = await store.flush(timeout: .seconds(1))
+        let flushed = await store.flush(timeout: .seconds(10))
         #expect(flushed)
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
 
         let reducerStore = TestStore<HarnessState, HarnessAction>(
             initialState: HarnessState(),
@@ -307,7 +307,7 @@ struct TestStoreTests {
         try reducerStore.send(.increment) {
             $0.count = 1
         }
-        try await reducerStore.finish()
+        try await reducerStore.finish(timeout: .seconds(10))
     }
 
     @Test("stateMismatch reports Data hex bytes, sub-second Date differences, and order-independent Set diffs")

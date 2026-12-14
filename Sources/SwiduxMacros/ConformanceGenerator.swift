@@ -6,15 +6,18 @@ func generateConformanceExtension(
     typeName: String,
     properties: [ClassifiedProperty],
     accessLevel: String?,
-    availability: [String] = []
+    isUsableFromInline: Bool = false,
+    availability: [String] = [],
+    conformsToSwiduxObservable: Bool = true
 ) -> ExtensionDeclSyntax? {
     let observerName = suffixedTypeName(typeName, suffix: "Observer")
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
+    let ufiLine = isUsableFromInline ? "@usableFromInline\n    " : ""
 
     let makeArgs = properties.map { prop -> String in
         switch prop.kind {
         case .nested:
-            return "            Swift.type(of: state.\(prop.name)).makeObserver(from: state.\(prop.name))"
+            return "            _SwiduxRestore.makeObserver(for: state.\(prop.name))"
         case .leaf:
             return "            state.\(prop.name)"
         }
@@ -23,8 +26,7 @@ func generateConformanceExtension(
     let applyLines = properties.compactMap { prop -> String? in
         switch prop.kind {
         case .nested:
-            return
-                "        Swift.type(of: snapshot.\(prop.name)).apply(snapshot.\(prop.name), to: observer.\(prop.name))"
+            return "        _SwiduxRestore.apply(snapshot.\(prop.name), to: observer.\(prop.name))"
         case .leaf:
             return "        observer.\(prop.name) = snapshot.\(prop.name)"
         }
@@ -39,25 +41,26 @@ func generateConformanceExtension(
     }.joined(separator: "\n")
 
     let availabilityBlock = availability.isEmpty ? "" : availability.joined(separator: "\n") + "\n"
+    let conformanceClause = conformsToSwiduxObservable ? ": SwiduxObservable" : ""
     let source = """
-        \(availabilityBlock)extension \(typeName): SwiduxObservable {
-            \(accessPrefix)typealias Observer = \(observerName)
+        \(availabilityBlock)extension \(typeName)\(conformanceClause) {
+            \(ufiLine)\(accessPrefix)typealias Observer = \(observerName)
 
             @MainActor
-            \(accessPrefix)static func makeObserver(from state: Self) -> \(observerName) {
-                \(observerName)(
+            \(ufiLine)\(accessPrefix)static func makeObserver(from state: Self) -> \(observerName) {
+                self.Observer(
         \(makeArgs)
                 )
             }
 
             @MainActor
-            \(accessPrefix)static func apply(_ snapshot: Self, to observer: \(observerName)) {
+            \(ufiLine)\(accessPrefix)static func apply(_ snapshot: Self, to observer: \(observerName)) {
         \(applyLines)
             }
 
-            \(accessPrefix)static func applyRestore(from snapshot: Self, to current: inout Self) {
-                guard Self.restoresOnUndo else { return }
-                current = Self(swiduxRestoring: current, from: snapshot)
+            \(ufiLine)\(accessPrefix)static func applyRestore(from snapshot: Self, to current: inout Self) {
+                guard self.restoresOnUndo else { return }
+                current = self.init(swiduxRestoring: current, from: snapshot)
             }
 
             private init(swiduxRestoring current: Self, from snapshot: Self) {

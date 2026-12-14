@@ -43,7 +43,7 @@ protocol EffectCancellationRegistrar: AnyObject, Sendable {
     func syncDispatch()
     func register(_ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>)
     func unregister(_ taskID: UUID, scope: UUID)
-    func cancelCancellable(id: AnyHashableSendable)
+    func cancelCancellable(id: AnyHashableSendable, in taskID: UUID, enclosing: Set<UUID>) -> Bool
 }
 
 /// One running `Effect.cancellable(id:)` scope, as the store's registry holds it.
@@ -76,6 +76,9 @@ final class ScopeCancellation: Sendable {
 
     /// Whether the store has cancelled this scope.
     var isCancelled: Bool { state.withLock(\.isCancelled) }
+
+    /// Whether the scope's operation has returned or thrown. Test hook.
+    var isFinished: Bool { state.withLock(\.isFinished) }
 
     /// Binds the work to cancel. Cancels it at once if cancellation was signalled.
     func attach(_ task: Task<some Sendable, some Error>) {

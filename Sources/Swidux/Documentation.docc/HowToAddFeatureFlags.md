@@ -22,8 +22,8 @@ Add the `SwiduxFeatureFlags` product to your app target in `Package.swift`:
 .target(
     name: "MyApp",
     dependencies: [
-        "Swidux",
-        "SwiduxFeatureFlags",
+        .product(name: "Swidux", package: "Swidux"),
+        .product(name: "SwiduxFeatureFlags", package: "Swidux"),
     ]
 )
 ```
@@ -103,17 +103,17 @@ let store = Store(
 Declare each flag once on a namespace so reads are type-safe:
 
 ```swift
-extension BoolFlag {
+nonisolated extension BoolFlag {
     static let newOnboarding = BoolFlag("new_onboarding")
 }
 
 nonisolated enum CheckoutVariant: String, Sendable { case control, treatment }
 
-extension VariantFlag where Variant == CheckoutVariant {
+nonisolated extension VariantFlag where Variant == CheckoutVariant {
     static let checkoutLayout = VariantFlag("checkout_layout", default: .control)
 }
 
-extension ValueFlag where Value == Int {
+nonisolated extension ValueFlag where Value == Int {
     static let maxFreeUploads = ValueFlag("max_free_uploads", default: 5)
 }
 ```
@@ -144,7 +144,7 @@ The plugin debounces `.refresh` against the configured `RefreshPolicy`, so it's 
 Give every flag a required owner and expiry, and add one CI test that fails when a flag outlives its expiry. Declare a manifest alongside the typed keys — the factory `owner`/`expires` parameters are non-optional, and the keys are single-sourced from the flag declarations:
 
 ```swift
-enum FlagManifest {
+nonisolated enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(.newOnboarding, owner: "growth",
               expires: FlagGovernance.date(year: 2028, month: 1, day: 1), purpose: "New onboarding flow"),

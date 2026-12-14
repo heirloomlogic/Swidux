@@ -214,7 +214,7 @@ struct FeatureFlagsPluginTests {
         let running = Task { try? await effect { dispatched.append($0) } }
         defer { running.cancel() }
         var waited = Duration.zero
-        while dispatched.isEmpty, waited < .seconds(2) {
+        while dispatched.isEmpty, waited < .seconds(10) {
             try await Task.sleep(for: .milliseconds(5))
             waited += .milliseconds(5)
         }
@@ -239,10 +239,10 @@ struct FeatureFlagsPluginTests {
         var dispatched: [TestAction] = []
         let running = Task { try? await effect { dispatched.append($0) } }
         defer { running.cancel() }
-        try #require(await service.waitUntilParked(timeout: .seconds(2)))
+        try #require(await service.waitUntilParked(timeout: .seconds(10)))
         running.cancel()
         var waited = Duration.zero
-        while dispatched.isEmpty, waited < .seconds(2) {
+        while dispatched.isEmpty, waited < .seconds(10) {
             try await Task.sleep(for: .milliseconds(5))
             waited += .milliseconds(5)
         }
@@ -967,7 +967,7 @@ struct FeatureFlagsPluginTests {
 
         // Opted in: exposure forwards through Store and records trackedExposures.
         try store.send(.featureFlags(.recordExposure(of: BoolFlag("flag_a"))))
-        try await store.receive(.trackExposure("flag_a", .bool(true))) {
+        try await store.receive(.trackExposure("flag_a", .bool(true)), timeout: .seconds(10)) {
             $0.trackedExposures = ["flag_a=bool(true)"]
         }
 
@@ -977,7 +977,7 @@ struct FeatureFlagsPluginTests {
             $0.isAnalyticsOptedOut = true
         }
         try store.send(.featureFlags(.recordExposure(of: BoolFlag("flag_b"))))
-        try await store.receive(.trackExposure("flag_b", .bool(true)))
+        try await store.receive(.trackExposure("flag_b", .bool(true)), timeout: .seconds(10))
         #expect(store.state.trackedExposures == ["flag_a=bool(true)"])
 
         // Re-opting in and switching userID dispatches exposure for the new identity.
@@ -989,11 +989,11 @@ struct FeatureFlagsPluginTests {
             $0.featureFlags.resolvedUserID = "user-1"
         }
         try store.send(.featureFlags(.recordExposure(of: BoolFlag("flag_b"))))
-        try await store.receive(.trackExposure("flag_b", .bool(true))) {
+        try await store.receive(.trackExposure("flag_b", .bool(true)), timeout: .seconds(10)) {
             $0.trackedExposures = ["flag_a=bool(true)", "flag_b=bool(true)"]
         }
 
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("redundant refreshSucceeded skips KeyValueStore write when config is unchanged")
@@ -1088,8 +1088,8 @@ struct FeatureFlagsPluginTests {
             #expect(kv.writeLog == ["start:10"])
 
             kv.release()
-            #expect(await store.flush(timeout: .seconds(2)))
-            #expect(try await store.waitForEffects(timeout: .seconds(2)))
+            #expect(await store.flush(timeout: .seconds(10)))
+            #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
             #expect(kv.waitResult == .success)
             #expect(kv.writeLog == ["start:10", "end:10", "start:90", "end:90"])
@@ -1617,7 +1617,7 @@ struct FeatureFlagsPluginTests {
         store.cancelEffects()
         // Immediately re-dispatch on @MainActor without awaiting detached cancellation tasks.
         store.send(.featureFlags(.recordExposure(of: BoolFlag("flag"))))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         #expect(log.all.count == 1)
         #expect(log.all.first?.key == "flag")
@@ -1648,6 +1648,26 @@ struct FeatureFlagsPluginTests {
             bucketingID: nil
         )
         #expect(triggerA != triggerB)
+
+        // Sequential release-then-allocate reuse of heap memory must still produce distinct instance triggers.
+        @MainActor
+        func makeReleasedTrigger() -> ExposureTrigger {
+            let temp = Store<ExposureModifierRoot, ExposureModifierAction>(
+                initialState: ExposureModifierRoot(),
+                reducer: { _, _ in nil }
+            )
+            return ExposureModifier.trigger(
+                for: temp,
+                sliceKeyPath: \.featureFlags,
+                flagKey: "flag",
+                bucketingID: nil
+            )
+        }
+        var seenTriggers: [ExposureTrigger] = []
+        for _ in 0..<8 {
+            seenTriggers.append(makeReleasedTrigger())
+        }
+        #expect(Set(seenTriggers.map(\.storeID)).count == 8)
     }
 
     @Test("forceRefresh supersedes an in-flight refresh and ignores stale completions")
@@ -1687,14 +1707,14 @@ struct FeatureFlagsPluginTests {
         #expect(store.featureFlags.isFetching)
 
         store.send(.featureFlags(.forceRefresh))
-        for _ in 0..<200 where store.featureFlags.isFetching {
+        for _ in 0..<2_000 where store.featureFlags.isFetching {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(store.featureFlags.isBlockedOrFresh(flagKey: "fresh"))
         #expect(store.featureFlags.config.flags["stale"] == nil)
 
         firstGate.release()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(store.featureFlags.config.flags["fresh"] != nil)
         #expect(store.featureFlags.config.flags["stale"] == nil)
     }
@@ -1752,15 +1772,15 @@ struct FeatureFlagsPluginTests {
         defer { store.cancelEffects() }
 
         store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         store.send(.bumpSibling)
         store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(recordedSiblings.withLock { $0 } == [7])
 
         store.send(.featureFlags(.resetExposures))
         store.send(.featureFlags(.recordExposure(of: BoolFlag("banner"))))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(recordedSiblings.withLock { $0 } == [7, 8])
 
         // ValueFlag trigger tracks user identity transitions and resetExposures bumps exposureEpoch.
@@ -1840,7 +1860,7 @@ struct FeatureFlagsPluginTests {
         let freshConfig = FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
         genStore.send(.featureFlags(.refreshSucceeded(freshConfig, fetchedAt: Date())))
         staleGate.release()
-        #expect(try await genStore.waitForEffects(timeout: .seconds(2)))
+        #expect(try await genStore.waitForEffects(timeout: .seconds(10)))
         #expect(genStore.featureFlags.config == freshConfig)
         #expect(genStore.featureFlags.resolvedDeviceID == "")
 
@@ -1872,6 +1892,38 @@ struct FeatureFlagsPluginTests {
                     bucketingID: nil
                 ).slice
         )
+    }
+
+    @Test("partial clock rollback past monotonic debounce interval allows automatic refresh")
+    func partialClockRollbackDoesNotStarveAutomaticRefreshDebounce() async throws {
+        let startWall = Date(timeIntervalSince1970: 1_700_000_000)
+        let wallClock = Mutex(startWall)
+        let monoBase = ContinuousClock.now
+        let monotonicClock = Mutex(monoBase)
+        let service = MockFeatureFlagsService(outcome: .success(.empty))
+        let plugin = makePlugin(
+            service: service,
+            refreshPolicy: .automatic(minInterval: .seconds(300)),
+            now: { wallClock.withLock { $0 } }
+        )
+        plugin.monotonicNow = { monotonicClock.withLock { $0 } }
+
+        var state = TestState()
+        let firstEffect = try #require(plugin.reduce(state: &state, action: .featureFlags(.refresh)))
+        try await firstEffect { action in
+            _ = plugin.reduce(state: &state, action: action)
+        }
+        #expect(service.fetchCount == 1)
+
+        // Monotonic time advances +301s (> 300s minInterval) while wall clock rewinds back to +100s (< 300s).
+        wallClock.withLock { $0 = startWall.addingTimeInterval(100) }
+        monotonicClock.withLock { $0 = monoBase.advanced(by: .seconds(301)) }
+
+        let secondEffect = plugin.reduce(state: &state, action: .featureFlags(.refresh))
+        try await secondEffect? { action in
+            _ = plugin.reduce(state: &state, action: action)
+        }
+        #expect(service.fetchCount == 2)
     }
 }
 
@@ -1968,7 +2020,7 @@ private final class GatedFirstFeatureFlagsStore: KeyValueStore {
         releaseFirstWrite.signal()
     }
 
-    func waitUntilEnteredFirstWrite(timeout: Duration = .seconds(2)) async -> Bool {
+    func waitUntilEnteredFirstWrite(timeout: Duration = .seconds(10)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while !state.withLock({ $0.entered }) {
             guard ContinuousClock.now < deadline else { return false }
@@ -1999,7 +2051,7 @@ private final class GatedFirstFeatureFlagsStore: KeyValueStore {
             return false
         }
         if isFirst {
-            let result = releaseFirstWrite.wait(timeout: .now() + .seconds(5))
+            let result = releaseFirstWrite.wait(timeout: .now() + .seconds(30))
             state.withLock { $0.waitResult = result }
         }
         let ok = backing.setValue(value, for: key)
@@ -2064,7 +2116,7 @@ private final class GatedFeatureFlagsService: FeatureFlagsService {
         return config
     }
 
-    func waitUntilParked(timeout: Duration = .seconds(2)) async -> Bool {
+    func waitUntilParked(timeout: Duration = .seconds(10)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while !state.withLock({ $0.parked || $0.released }) {
             guard ContinuousClock.now < deadline else { return false }

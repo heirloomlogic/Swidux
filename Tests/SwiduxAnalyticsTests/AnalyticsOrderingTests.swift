@@ -484,7 +484,7 @@ private actor IdentifyThenResetOrderService: AnalyticsService {
     private var released = false
     private var releaseWaiter: CheckedContinuation<Void, Never>?
 
-    func waitUntilIdentifyStarted(timeout: Duration = .seconds(2)) async throws {
+    func waitUntilIdentifyStarted(timeout: Duration = .seconds(10)) async throws {
         let deadline = ContinuousClock.now + timeout
         while !started {
             guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
@@ -559,7 +559,7 @@ private actor InFlightResetCancelsService: AnalyticsService {
     private var releaseWaiter: CheckedContinuation<Void, Never>?
     private(set) var wasCancelled = false
 
-    func waitUntilStarted(timeout: Duration = .seconds(2)) async throws {
+    func waitUntilStarted(timeout: Duration = .seconds(10)) async throws {
         let deadline = ContinuousClock.now + timeout
         while !started {
             guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }

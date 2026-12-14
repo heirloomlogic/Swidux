@@ -273,10 +273,10 @@ struct MainActorConsumerTests {
         )
 
         try testStore.send(.load)
-        try await testStore.receive(.loaded) {
+        try await testStore.receive(.loaded, timeout: .seconds(10)) {
             $0.phase = .loaded
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
 
         let challenge = MathChallenge(left: 2, right: 3, op: .plus)
         let pluginTestStore = TestStore(
@@ -313,11 +313,11 @@ struct MainActorConsumerTests {
         try pluginTestStore.send(.parentalGate(.submitAnswer(5))) {
             $0.parentalGate = ParentalGateState()
         }
-        try await pluginTestStore.receive(.parentalGate(.answerAccepted(reason: "buy")))
+        try await pluginTestStore.receive(.parentalGate(.answerAccepted(reason: "buy")), timeout: .seconds(10))
         try pluginTestStore.send(.featureFlags(.refreshCancelled))
         try pluginTestStore.send(.killswitch(.fetchCancelled))
         try pluginTestStore.send(.analytics(.reset))
-        try await pluginTestStore.finish()
+        try await pluginTestStore.finish(timeout: .seconds(10))
     }
 
     @Test("LoggingPlugin, UndoPlugin, SwiduxReducer, bindings, and value conformances work under @MainActor default")
@@ -425,6 +425,27 @@ struct MainActorConsumerTests {
         PaywallPlugin<ConsumerState, ConsumerAction>.observeEffectID
     }
 
+    nonisolated private func awaitConsumerSignal(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(10)
+    ) async throws {
+        struct ConsumerSignalTimeoutError: Error {}
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                guard await iterator.next() != nil else {
+                    throw ConsumerSignalTimeoutError()
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw ConsumerSignalTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
     @Test("Effect.map accepts default-@MainActor closures and helper functions")
     func effectMapWithMainActorTransform() async throws {
         let box = MainActorActionBox()
@@ -434,6 +455,7 @@ struct MainActorConsumerTests {
         }
 
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let store = Store<ConsumerState, ConsumerAction>(
             initialState: ConsumerState(deviceID: "dev"),
             reducer: { state, action in
@@ -459,15 +481,16 @@ struct MainActorConsumerTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.load)
-        for await _ in started.stream { break }
+        try await awaitConsumerSignal(started.stream)
         store.cancel(id: "mapped")
         #expect(store.count == 42)
         #expect(box.count == 1)
 
         store.send(.increment)
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(store.count == 5)
         #expect(box.count == 11)
     }

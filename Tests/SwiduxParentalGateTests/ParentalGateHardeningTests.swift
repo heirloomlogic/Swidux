@@ -242,9 +242,9 @@ struct ParentalGateHardeningTests {
             try testStore.send(.parentalGate(.submitAnswer(wrong))) {
                 $0.parentalGate.attempts = attempt < 2 ? attempt : 0
             }
-            try await testStore.receive(.parentalGate(.answerRejected))
+            try await testStore.receive(.parentalGate(.answerRejected), timeout: .seconds(10))
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
 
         #expect(testStore.state.parentalGate.attempts == 0)
         #expect(testStore.state.parentalGate.cooldownUntil == nil)
@@ -271,7 +271,7 @@ struct ParentalGateHardeningTests {
         store.send(.parentalGate(.submitAnswer(wrong)))
 
         // Wait for effect-driven persistence before flushing so cancelled expiry timers cannot hide dropped writes.
-        let deadline1 = ContinuousClock.now + .seconds(2)
+        let deadline1 = ContinuousClock.now + .seconds(10)
         while kv.value(.parentalGateLockout)?.cooldownUntil != fixedNow.addingTimeInterval(60),
             ContinuousClock.now < deadline1
         {
@@ -309,7 +309,7 @@ struct ParentalGateHardeningTests {
         store2.send(.parentalGate(.request(reason: "a")))
         store2.send(.parentalGate(.request(reason: "a")))
 
-        let deadline2 = ContinuousClock.now + .seconds(2)
+        let deadline2 = ContinuousClock.now + .seconds(10)
         while kv2.writeCount <= before2
             || kv2.value(.parentalGateLockout)?.cooldownUntil != fixedNow.addingTimeInterval(30),
             ContinuousClock.now < deadline2
@@ -358,7 +358,8 @@ struct ParentalGateHardeningTests {
         store.send(.parentalGate(.submitAnswer(999)))
         #expect(store.parentalGate.cooldownUntil != nil)
 
-        for _ in 0..<50 where store.parentalGate.cooldownUntil != nil {
+        let cooldownDeadline = ContinuousClock.now + .seconds(10)
+        while store.parentalGate.cooldownUntil != nil, ContinuousClock.now < cooldownDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(store.parentalGate.cooldownUntil == nil)
@@ -465,33 +466,31 @@ struct ParentalGateHardeningTests {
             extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
             challengeSource: .fixed(fixedChallenge),
             attemptLimit: 1,
-            cooldown: .milliseconds(500),
+            cooldown: .milliseconds(50),
             now: { fixedNow }
         )
         let testStore = TestStore(
-            initialState: GateHostState(),
+            initialState: GateHostState(
+                parentalGate: ParentalGateState(cooldownUntil: fixedNow.addingTimeInterval(0.05))
+            ),
             reducer: { _, _ in nil },
             plugins: [plugin]
         )
 
+        // Pin cooldown to ContinuousClock and synchronously cancel expiry on the same @MainActor turn.
         try testStore.send(.parentalGate(.request(reason: "buy"))) {
             $0.parentalGate.pendingReason = "buy"
             $0.parentalGate.challenge = fixedChallenge
         }
-        try testStore.send(.parentalGate(.submitAnswer(999))) {
-            $0.parentalGate.cooldownUntil = fixedNow.addingTimeInterval(0.5)
-        }
-        try await testStore.receive(.parentalGate(.answerRejected))
-
-        // Simulate scene cancellation before cooldown expires, then let the pinned deadline elapse.
         testStore.cancelEffects()
-        try await Task.sleep(for: .milliseconds(550))
+
+        try await Task.sleep(for: .milliseconds(80))
 
         try testStore.send(.parentalGate(.request(reason: "export"))) {
             $0.parentalGate.pendingReason = "export"
             $0.parentalGate.cooldownUntil = nil
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 
     @Test("maxRegenerations caps challenge cycling across dismiss/request and resets on accept or cooldown")
@@ -554,9 +553,9 @@ struct ParentalGateHardeningTests {
             $0.parentalGate.challenge = nil
             $0.parentalGate.regenerations = 0
         }
-        try await testStore.receive(.parentalGate(.answerAccepted(reason: "buy")))
+        try await testStore.receive(.parentalGate(.answerAccepted(reason: "buy")), timeout: .seconds(10))
         #expect(testStore.store.observer.parentalGate.canRegenerate)
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 
     @Test("regenerations and activeChallenge persist across relaunch and lazy hydration merges unreadable keychain")

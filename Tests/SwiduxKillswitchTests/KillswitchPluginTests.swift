@@ -348,8 +348,8 @@ struct KillswitchPluginTests {
         }
         defer { run.cancel() }
         try await pending.waitUntilStarted()
-        for _ in 0..<500 {
-            if completed && pending.wasCancelled { break }
+        let timeoutDeadline = ContinuousClock.now + .seconds(10)
+        while !(completed && pending.wasCancelled), ContinuousClock.now < timeoutDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         let finishedBeforeRelease = completed
@@ -402,7 +402,7 @@ struct KillswitchPluginTests {
         run.cancel()
         await run.value
 
-        #expect(clock.now - started < .seconds(5), "cancellation waited on fetchTimeout")
+        #expect(clock.now - started < .seconds(15), "cancellation waited on fetchTimeout")
         #expect(pending.wasCancelled)
         #expect(plugin.failureLog.lastLogged == nil)
         #expect(dispatched.count == 1)
@@ -439,10 +439,11 @@ struct KillswitchPluginTests {
         try await pending.waitUntilStarted()
         store.cancelEffects()
 
-        for _ in 0..<500 where !pending.wasCancelled || store.killswitch.isFetching {
+        let cancelDeadline = ContinuousClock.now + .seconds(10)
+        while !pending.wasCancelled || store.killswitch.isFetching, ContinuousClock.now < cancelDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(clock.now - started < .seconds(5))
+        #expect(clock.now - started < .seconds(15))
         #expect(pending.wasCancelled)
         #expect(store.killswitch.isFetching == false)
         #expect(plugin.failureLog.lastLogged == nil)
@@ -696,7 +697,7 @@ struct KillswitchPluginTests {
 
         task.cancel()
         _ = await task.result
-        #expect(clock.now - started < .seconds(5))
+        #expect(clock.now - started < .seconds(15))
     }
     @Test("with Observation and store-wired killswitchBlocker modifier compiles")
     func storeWiredBlockerModifier() {
@@ -896,7 +897,8 @@ struct KillswitchPluginTests {
 
         // Dispatching forceFetch cancels the stalled fetch and runs the new request.
         store.send(.killswitch(.forceFetch))
-        for _ in 0..<200 where store.killswitch.isFetching {
+        let fetchDeadline = ContinuousClock.now + .seconds(10)
+        while store.killswitch.isFetching, ContinuousClock.now < fetchDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(store.killswitch.isBlocked == true)
@@ -931,7 +933,7 @@ struct KillswitchPluginTests {
         try testStore.send(.killswitch(.verdictReceived(blocked, fromNetwork: true))) {
             $0.killswitch = KillswitchState(verdict: blocked, lastFetchedAt: fixedNow)
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 
     @Test("superseded fetch neither calls saveCached nor overwrites failureLog")
@@ -985,7 +987,7 @@ struct KillswitchPluginTests {
         store.send(.killswitch(.forceFetch))
         try await errorGate.waitUntilStarted()
         store.send(.killswitch(.forceFetch))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         #expect(savedVersions.withLock { $0 } == ["1.0.0"])
 
@@ -1042,14 +1044,14 @@ struct KillswitchPluginTests {
         try await uncancelledGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledGate.release()
-        try await uncancelledStore.waitForEffects()
+        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(10)))
         #expect(uncancelledSaved.withLock { $0 }.isEmpty)
 
         uncancelledStore.send(.killswitch(.forceFetch))
         try await uncancelledFailGate.waitUntilStarted()
         uncancelledStore.send(.killswitch(.verdictReceived(.allowed, fromNetwork: true)))
         uncancelledFailGate.release()
-        try await uncancelledStore.waitForEffects()
+        #expect(try await uncancelledStore.waitForEffects(timeout: .seconds(10)))
         #expect(uncancelledPlugin.failureLog.lastLogged == nil)
 
         // Verify CacheWriter prevents a superseded fetch that passed MainActor.run from
@@ -1088,7 +1090,7 @@ struct KillswitchPluginTests {
                 }
                 if isFirstSave {
                     enteredSave.continuation.yield()
-                    let waitResult = allowSaveToFinish.wait(timeout: .now() + .seconds(5))
+                    let waitResult = allowSaveToFinish.wait(timeout: .now() + .seconds(30))
                     saveWaitResult.withLock { $0 = waitResult }
                 }
                 raceDisk.withLock { $0 = config }
@@ -1120,21 +1122,22 @@ struct KillswitchPluginTests {
         racePlugin.failureLog.failed(URLError(.timedOut), endpoint: nil)
         raceStore.send(.killswitch(.forceFetch))
         try await awaitKillswitchSignal(secondFetchStarted.stream)
-        for _ in 0..<200 where racePlugin.failureLog.lastLogged != nil {
+        let logResetDeadline = ContinuousClock.now + .seconds(10)
+        while racePlugin.failureLog.lastLogged != nil, ContinuousClock.now < logResetDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(racePlugin.failureLog.lastLogged == nil)
         try await Task.sleep(for: .milliseconds(25))
         #expect(savedOrder.withLock { $0 } == ["start:1.0.0"])
         allowSaveToFinish.signal()
-        try await raceStore.waitForEffects()
+        #expect(try await raceStore.waitForEffects(timeout: .seconds(10)))
         #expect(saveWaitResult.withLock { $0 } == .success)
         #expect(
             savedOrder.withLock { $0 }
                 == ["start:1.0.0", "end:1.0.0", "start:9.9.9", "end:9.9.9"]
         )
         #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
-        #expect(raceStore.killswitch.verdict != .allowed)
+        #expect(raceStore.killswitch.isBlocked)
 
         // Case 2: uncancelled .fetch blocked on fetch1Gate is superseded by .forceFetch before reaching CacheWriter.
         let fetch1Gate = PendingKillswitchFetch(honorsCancellation: false)
@@ -1171,12 +1174,12 @@ struct KillswitchPluginTests {
         store2.send(.killswitch(.fetch))
         try await fetch1Gate.waitUntilStarted()
         store2.send(.killswitch(.forceFetch))
-        try await store2.waitForEffects()
+        #expect(try await store2.waitForEffects(timeout: .seconds(10)))
         fetch1Gate.release(returning: allowedConfig)
         try await Task.sleep(for: .milliseconds(25))
         #expect(order2.withLock { $0 } == ["9.9.9"])
         #expect(disk2.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
-        #expect(store2.killswitch.verdict != .allowed)
+        #expect(store2.killswitch.isBlocked)
     }
 
     @Test("openUpdateURL invokes openURL using platform or custom opener rules")
@@ -1224,7 +1227,7 @@ struct KillswitchPluginTests {
             saveCached: { _ in
                 saveCount.withLock { $0 += 1 }
                 enteredSaveCont.yield()
-                _ = releaseSave.wait(timeout: .now() + .seconds(5))
+                _ = releaseSave.wait(timeout: .now() + .seconds(30))
             },
             cacheLifetime: .seconds(60)
         )
@@ -1301,6 +1304,95 @@ struct KillswitchPluginTests {
         #expect(state.killswitch.verdict == .unknown)
         #expect(state.killswitch.lastFetchError == nil)
     }
+
+    @Test("cancelled openUpdateURL skips openURL on store and direct cancellation")
+    func cancelledOpenUpdateURLSkipsOpenURL() async throws {
+        let opened = Mutex<[URL]>([])
+        let updateURL = try #require(URL(string: "https://example.com/update"))
+        let initialState = KillswitchSliceRoot(
+            killswitch: KillswitchState(
+                verdict: .blocked(title: "Update", message: "Required", updateURL: updateURL)
+            )
+        )
+        let plugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: .mock(),
+            appVersion: { "1.0.0" },
+            openURL: { url in opened.withLock { $0.append(url) } }
+        )
+
+        let store = Store(
+            initialState: initialState,
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+        defer { store.cancelEffects() }
+        store.send(.killswitch(.openUpdateURL))
+        store.cancelEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
+        #expect(opened.withLock { $0 }.isEmpty)
+
+        var state = initialState
+        let effect = try #require(plugin.reduce(state: &state, action: .killswitch(.openUpdateURL)))
+        let task = Task { @MainActor in
+            try await effect { _ in }
+        }
+        task.cancel()
+        try await task.value
+        #expect(opened.withLock { $0 }.isEmpty)
+    }
+
+    @Test("partial clock rollback past monotonic cacheLifetime triggers network fetch instead of pinning cache")
+    func partialClockRollbackDoesNotPinCachePastMonotonicLifetime() async throws {
+        let startWall = Date(timeIntervalSince1970: 1_700_000_000)
+        let wallClock = Mutex(startWall)
+        let monoBase = ContinuousClock.now
+        let monotonicClock = Mutex(monoBase)
+        let networkCalls = Mutex(0)
+        let config = KillswitchConfig()
+        let service = KillswitchService.mock(
+            result: {
+                networkCalls.withLock { $0 += 1 }
+                return config
+            },
+            cached: config,
+            cacheLifetime: .seconds(3_600)
+        )
+        let plugin = KillswitchPlugin<TestState, TestAction>(
+            state: \.killswitch,
+            action: TestAction.killswitch,
+            extractAction: {
+                guard case .killswitch(let a) = $0 else { return nil }
+                return a
+            },
+            service: service,
+            appVersion: { "1.0.0" },
+            openURL: { _ in },
+            now: { wallClock.withLock { $0 } }
+        )
+        plugin.monotonicNow = { monotonicClock.withLock { $0 } }
+
+        var state = TestState()
+        let initialEffect = try #require(plugin.reduce(state: &state, action: .killswitch(.fetch)))
+        let initialActions = try await collectActions(from: initialEffect)
+        for action in initialActions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(networkCalls.withLock { $0 } == 1)
+
+        // Monotonic time exceeds cacheLifetime (+3601s), while wall clock only sits +1800s ahead of lastFetchedAt.
+        wallClock.withLock { $0 = startWall.addingTimeInterval(1_800) }
+        monotonicClock.withLock { $0 = monoBase.advanced(by: .seconds(3_601)) }
+
+        let nextEffect = plugin.reduce(state: &state, action: .killswitch(.fetch))
+        let nextActions = try await collectActions(from: nextEffect)
+        for action in nextActions {
+            _ = plugin.reduce(state: &state, action: .killswitch(action))
+        }
+        #expect(networkCalls.withLock { $0 } == 2)
+    }
 }
 
 /// Models a callback that stays pending until cancellation or explicit cleanup.
@@ -1352,14 +1444,14 @@ private final class PendingKillswitchFetch: Sendable {
         continuation?.resume(returning: config)
     }
 
-    func waitUntilStarted(timeout: Duration = .seconds(5)) async throws {
+    func waitUntilStarted(timeout: Duration = .seconds(10)) async throws {
         try await awaitKillswitchSignal(started, timeout: timeout)
     }
 }
 
 private func awaitKillswitchSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {

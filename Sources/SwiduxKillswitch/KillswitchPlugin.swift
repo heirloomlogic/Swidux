@@ -33,6 +33,8 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     private let openURL: @MainActor (URL) async -> Void
     private let hasCustomURLOpener: Bool
     private let now: @MainActor () -> Date
+    var monotonicNow: @MainActor () -> ContinuousClock.Instant = { .now }
+    private var lastFetchedMonotonic: (wallDate: Date, instant: ContinuousClock.Instant)?
     private let fetchID = UUID()
     private let fetchGeneration = FetchGeneration()
     private let cacheWriter = CacheWriter()
@@ -148,9 +150,17 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             // last fetch; treat the cache as expired rather than letting a
             // clock change pin this install to a stale verdict.
             let cacheAge = state.lastFetchedAt.map { now().timeIntervalSince($0) }
+            let isMonotonicFresh: Bool
+            if let recorded = lastFetchedMonotonic, recorded.wallDate == state.lastFetchedAt {
+                let elapsed = recorded.instant.duration(to: monotonicNow())
+                isMonotonicFresh = elapsed >= .zero && elapsed < service.cacheLifetime
+            } else {
+                isMonotonicFresh = true
+            }
             // Expired, or fresh with nothing on disk (the write failed): go to
             // the network.
             guard let cacheAge, cacheAge >= 0, cacheAge < service.cacheLifetime.timeInterval,
+                isMonotonicFresh,
                 let cached = service.loadCached(), cached.version == 1
             else {
                 return startNetworkFetch(state: &state)
@@ -178,7 +188,9 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             // request is still in flight.
             if fromNetwork {
                 fetchGeneration.clear()
-                state.lastFetchedAt = now()
+                let fetchedAt = now()
+                state.lastFetchedAt = fetchedAt
+                lastFetchedMonotonic = (wallDate: fetchedAt, instant: monotonicNow())
                 state.isFetching = false
             }
 
@@ -198,9 +210,20 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 : state.verdict.defaultPlatformOpenableUpdateURL
             guard let url else { return nil }
             let openURL = self.openURL
-            return Effect { _ in await openURL(url) }
+            return Effect { _ in
+                guard !Task.isCancelled else { return }
+                await Self.openURLIfNotCancelled(openURL, url: url)
+            }
         }
         return nil
+    }
+
+    private static func openURLIfNotCancelled(
+        _ openURL: @MainActor (URL) async -> Void,
+        url: URL
+    ) async {
+        guard !Task.isCancelled else { return }
+        await openURL(url)
     }
 
     /// Marks a network fetch in flight and returns it. The fetch ends in
@@ -353,6 +376,7 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         let (outcomes, outcome) = AsyncStream<Result<KillswitchConfig, any Error>>.makeStream()
         let work = Task {
             do {
+                try Task.checkCancellation()
                 outcome.yield(.success(try await service.fetch()))
             } catch {
                 outcome.yield(.failure(error))

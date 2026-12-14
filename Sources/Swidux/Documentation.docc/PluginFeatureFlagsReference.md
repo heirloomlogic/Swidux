@@ -127,7 +127,7 @@ For each read, in priority:
 Owner and expiry are **required** metadata for every flag, enforced by a single unit test rather than the wire format (the JSON stays dumb and fail-open). Declare a manifest with the type-erasing factories — `owner` and `expires` are non-optional, so a flag can't be registered without them — and use `FlagGovernance.date(year:month:day:)`, `duplicateKeys(in:)`, `expirationReport(_:)`, or `audit(_:knownConfig:asOf:)`:
 
 ```swift
-enum FlagManifest {
+nonisolated enum FlagManifest {
     static let all: [FlagDescriptor] = [
         .bool(.newOnboarding, owner: "growth",
               expires: FlagGovernance.date(year: 2028, month: 1, day: 1),
@@ -210,10 +210,12 @@ let flags = FeatureFlagsPlugin<AppState, AppAction>(
 public enum RefreshPolicy: Sendable, Equatable, Hashable {
     case manual                                      // every .refresh fetches
     case automatic(minInterval: Duration)            // debounce; default .seconds(300)
+
+    public static let automatic: RefreshPolicy       // .automatic(minInterval: .seconds(300))
 }
 ```
 
-Apps dispatch `.refresh` from `App.scenePhase` transitions (or `.forceRefresh` to bypass `RefreshPolicy.automatic` and supersede any in-flight `.refresh`); the plugin's debouncing makes `.refresh` safe to call frequently. The plugin does not subscribe to `UIApplication` notifications — wiring stays in the host app.
+Apps dispatch `.refresh` from `App.scenePhase` transitions (or `.forceRefresh` to bypass `RefreshPolicy.automatic` and supersede any in-flight `.refresh`); `.automatic(minInterval:)` debounces only while both wall-clock (`0 <= now() - lastFetchedAt < minInterval`) and in-memory monotonic (`ContinuousClock`) elapsed time since the plugin's last `.refreshSucceeded` remain within `minInterval`, so backward wall-clock jumps or rollbacks cannot starve refreshes and frequent `.refresh` dispatches stay safe. The plugin does not subscribe to `UIApplication` notifications — wiring stays in the host app.
 
 ## Service protocol
 

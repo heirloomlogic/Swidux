@@ -49,7 +49,7 @@ public import Swidux
 /// Supply `onConsentChange` to bridge the two:
 ///
 /// ```swift
-/// AnalyticsPlugin(
+/// AnalyticsPlugin<AppState, AppAction>(
 ///     state: \.analytics,
 ///     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
 ///     service: mixpanel,
@@ -684,6 +684,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
                 case .wait(let hook):
                     await hook.value
                 case .run(let call):
+                    guard !Task.isCancelled else { return }
                     await call.work()
                 case .retire:
                     return
@@ -729,7 +730,9 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
                 let gid = grantSeq
                 let callSeq = call.sequence
                 let grant = Task { @concurrent [weak self] in
-                    await call.work()
+                    if !Task.isCancelled {
+                        await call.work()
+                    }
                     await self?.grantCompleted(id: gid)
                 }
                 runningGrant = (id: gid, seq: callSeq, task: grant)
@@ -896,6 +899,7 @@ public final class AnalyticsPlugin<RootState, RootAction: Sendable>: SwiduxPlugi
         let (winner, finishLine) = AsyncStream<Bool>.makeStream()
         let service = self.service
         let workTask = Task { @concurrent in
+            guard !Task.isCancelled else { return }
             await service.flush()
             finishLine.yield(true)
         }

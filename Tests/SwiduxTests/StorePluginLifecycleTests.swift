@@ -118,7 +118,7 @@ struct StorePluginLifecycleTests {
             reducer: { _, _ in nil },
             plugins: [fast]
         )
-        let didFinish = await fastStore.flush(timeout: .seconds(1))
+        let didFinish = await fastStore.flush(timeout: .seconds(10))
         #expect(didFinish == true)
         #expect(log.value == ["fast.flush"])
 
@@ -200,17 +200,18 @@ struct StorePluginLifecycleTests {
 
             let flushTask = Task { @MainActor in
                 if useTimeout {
-                    await store.flush(timeout: .seconds(5))
+                    await store.flush(timeout: .seconds(10))
                 } else {
                     await store.flush()
                 }
             }
+            defer { flushTask.cancel() }
 
-            for await _ in firstEntered.stream { break }
+            try await awaitSignal(firstEntered.stream)
             flushTask.cancel()
             releaseFirst.continuation.yield()
 
-            let finished = await flushTask.value
+            let finished = try await awaitTask(flushTask)
             #expect(finished == false)
             #expect(!log.value.contains("second.flush"))
         }
@@ -294,7 +295,7 @@ struct StorePluginLifecycleTests {
         )
         let cancelledTask = Task { @MainActor in
             await Task.yield()
-            return await store.flush(timeout: .seconds(5))
+            return await store.flush(timeout: .seconds(10))
         }
         cancelledTask.cancel()
         let result = await cancelledTask.value

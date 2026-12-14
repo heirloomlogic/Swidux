@@ -446,4 +446,21 @@ struct StoreBindingTests {
         }
         #expect(store.undoManager == nil, "tracker deinit without detach must clean up UndoManager")
     }
+
+    @Test("sequentially allocated stores after deallocation receive distinct instanceIDs")
+    @MainActor
+    func sequentialStoreDeallocationsProduceDistinctInstanceIDs() {
+        func allocateReleasedID() -> UInt64 {
+            let store = Store<BindingTestState, BindingTestAction>(
+                initialState: BindingTestState(),
+                reducer: bindingTestReducer
+            )
+            return store.instanceID
+        }
+        var ids: Set<UInt64> = []
+        for _ in 0..<16 {
+            ids.insert(allocateReleasedID())
+        }
+        #expect(ids.count == 16)
+    }
 }

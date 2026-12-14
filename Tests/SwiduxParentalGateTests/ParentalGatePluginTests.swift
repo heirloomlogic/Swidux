@@ -462,9 +462,9 @@ struct ParentalGatePluginTests {
             $0.parental.pendingReason = nil
             $0.parental.challenge = nil
         }
-        try await testStore.receive(.parental(.answerAccepted(reason: "buy")))
-        try await testStore.receive(.unrelated)
-        try await testStore.finish()
+        try await testStore.receive(.parental(.answerAccepted(reason: "buy")), timeout: .seconds(10))
+        try await testStore.receive(.unrelated, timeout: .seconds(10))
+        try await testStore.finish(timeout: .seconds(10))
     }
 }
 

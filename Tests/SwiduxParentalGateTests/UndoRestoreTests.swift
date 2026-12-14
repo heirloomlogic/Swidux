@@ -94,7 +94,7 @@ struct ParentalGateUndoRestoreTests {
         #expect(store.parentalGate.passedReasons == ["purchase"])
         store.send(.draw)
         store.send(.didEnterBackground)
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         store.undo()
 

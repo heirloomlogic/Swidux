@@ -55,7 +55,7 @@ private final class GatedFirstWriteStore: SecureKeyValueStore {
         releaseGate.signal()
     }
 
-    func waitForEnteredGatedWrite(timeout: Duration = .seconds(5)) async throws {
+    func waitForEnteredGatedWrite(timeout: Duration = .seconds(10)) async throws {
         let stream = enteredGatedWrite
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -91,7 +91,7 @@ private final class GatedFirstWriteStore: SecureKeyValueStore {
         }
         if shouldGate {
             gatedWriteEntered.continuation.yield()
-            let result = releaseGate.wait(timeout: .now() + .seconds(5))
+            let result = releaseGate.wait(timeout: .now() + .seconds(30))
             state.withLock { $0.waitResult = result }
         }
         let ok = backing.setValue(value, for: key)
@@ -145,7 +145,7 @@ struct ParentalGateLockoutStoreTests {
             }
 
             store.send(.gate(.request(reason: "purchase")))
-            try await store.waitForEffects()
+            #expect(try await store.waitForEffects(timeout: .seconds(10)))
             await store.flush()
 
             kv.armGate()
@@ -248,7 +248,7 @@ struct ParentalGateLockoutStoreTests {
         }
 
         store.send(.gate(.request(reason: "purchase")))
-        try await store.waitForEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         await store.flush()
 
         kv.armGate()
@@ -273,6 +273,154 @@ struct ParentalGateLockoutStoreTests {
         #expect(kv.completedWrites == 2)
         let relaunched = ParentalGateState.hydrated(from: kv)
         #expect(relaunched.cooldownUntil == store.parentalGate.cooldownUntil)
+    }
+
+    @Test("reboot-reanchored cooldown persists on gate request and resists same-boot clock jump")
+    func rebootReanchoredCooldownPersistsOnRequestAndResistsClockJump() async throws {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        let plugin1 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kv
+        )
+        let store1 = Store(
+            initialState: LockoutStoreRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin1]
+        )
+        defer { store1.cancelEffects() }
+
+        store1.send(.gate(.request(reason: "buy")))
+        store1.send(.gate(.submitAnswer(999)))
+        let deadline1 = ContinuousClock.now + .seconds(10)
+        while kv.value(.parentalGateLockout)?.cooldownStartedAtUptime != 5_000,
+            ContinuousClock.now < deadline1
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store1.cancelEffects()
+        await store1.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000)
+
+        // Reboot: uptime drops from 5_000 to 50 with 3_540s remaining.
+        let t1 = t0.addingTimeInterval(60)
+        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, systemUptime: 50)
+        #expect(hydrated2.cooldownStartedAtUptime == 50)
+        #expect(hydrated2.cooldownDuration == 3540)
+        #expect(hydrated2.needsLockoutSync == true)
+
+        let plugin2 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t1 },
+            uptime: { 50 },
+            keyValueStore: kv
+        )
+        let store2 = Store(
+            initialState: LockoutStoreRoot(parentalGate: hydrated2),
+            reducer: { _, _ in nil },
+            plugins: [plugin2]
+        )
+        defer { store2.cancelEffects() }
+
+        store2.send(.gate(.request(reason: "buy")))
+        let deadline2 = ContinuousClock.now + .seconds(10)
+        while kv.value(.parentalGateLockout)?.cooldownStartedAtUptime != 50,
+            ContinuousClock.now < deadline2
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50)
+        #expect(kv.value(.parentalGateLockout)?.cooldownDuration == 3540)
+        #expect(store2.parentalGate.needsLockoutSync == false)
+        store2.cancelEffects()
+
+        // Same-boot relaunch after jumping the wall clock +2h must still enforce 3_520s remaining.
+        let jumped = ParentalGateState.hydrated(
+            from: kv,
+            now: t0.addingTimeInterval(7260),
+            systemUptime: 70
+        )
+        #expect(jumped.cooldownUntil == t0.addingTimeInterval(7260 + 3520))
+    }
+
+    @Test("reboot-reanchored cooldown persists on store.flush() even without a gate action")
+    func rebootReanchoredCooldownPersistsOnStoreFlushWithoutGateAction() async throws {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        let plugin1 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kv
+        )
+        let store1 = Store(
+            initialState: LockoutStoreRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin1]
+        )
+        defer { store1.cancelEffects() }
+
+        store1.send(.gate(.request(reason: "buy")))
+        store1.send(.gate(.submitAnswer(999)))
+        let lockoutDeadline = ContinuousClock.now + .seconds(10)
+        while kv.value(.parentalGateLockout)?.cooldownStartedAtUptime != 5_000,
+            ContinuousClock.now < lockoutDeadline
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store1.cancelEffects()
+        await store1.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000)
+
+        let t1 = t0.addingTimeInterval(60)
+        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, systemUptime: 50)
+        let plugin2 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t1 },
+            uptime: { 50 },
+            keyValueStore: kv
+        )
+        let store2 = Store(
+            initialState: LockoutStoreRoot(parentalGate: hydrated2),
+            reducer: { _, _ in nil },
+            plugins: [plugin2]
+        )
+        defer { store2.cancelEffects() }
+
+        await store2.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50)
+        #expect(kv.value(.parentalGateLockout)?.cooldownDuration == 3540)
+
+        let jumped = ParentalGateState.hydrated(
+            from: kv,
+            now: t0.addingTimeInterval(7260),
+            systemUptime: 70
+        )
+        #expect(jumped.cooldownUntil == t0.addingTimeInterval(7260 + 3520))
     }
 }
 
@@ -301,8 +449,10 @@ extension ParentalGatePluginTests {
         let limit = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         let running = Task { try await limit { _ in } }
         defer { running.cancel() }
-        for _ in 0..<400
-        where ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil {
+        let cooldownDeadline = ContinuousClock.now + .seconds(10)
+        while ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil,
+            ContinuousClock.now < cooldownDeadline
+        {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil != nil)

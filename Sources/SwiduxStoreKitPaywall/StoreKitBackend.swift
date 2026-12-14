@@ -214,13 +214,17 @@ actor LiveStoreKitBackend: StoreKitBackend {
     nonisolated func transactionUpdates() -> AsyncStream<StoreKitTransactionRecord> {
         AsyncStream { continuation in
             let task = Task {
-                for await result in Transaction.unfinished {
-                    if Task.isCancelled { break }
-                    continuation.yield(Self.record(from: result))
+                if !Task.isCancelled {
+                    for await result in Transaction.unfinished {
+                        if Task.isCancelled { break }
+                        continuation.yield(Self.record(from: result))
+                    }
                 }
-                for await result in Transaction.updates {
-                    if Task.isCancelled { break }
-                    continuation.yield(Self.record(from: result))
+                if !Task.isCancelled {
+                    for await result in Transaction.updates {
+                        if Task.isCancelled { break }
+                        continuation.yield(Self.record(from: result))
+                    }
                 }
                 continuation.finish()
             }
@@ -231,9 +235,11 @@ actor LiveStoreKitBackend: StoreKitBackend {
     nonisolated func subscriptionStatusUpdates() -> AsyncStream<Void> {
         AsyncStream { continuation in
             let task = Task {
-                for await _ in Product.SubscriptionInfo.Status.updates {
-                    if Task.isCancelled { break }
-                    continuation.yield(())
+                if !Task.isCancelled {
+                    for await _ in Product.SubscriptionInfo.Status.updates {
+                        if Task.isCancelled { break }
+                        continuation.yield(())
+                    }
                 }
                 continuation.finish()
             }

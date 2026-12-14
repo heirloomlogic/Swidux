@@ -194,4 +194,18 @@ public enum _SwiduxRestore {
         guard let current, let snapshot else { return snapshot }
         return restored(current, from: snapshot)
     }
+
+    /// Creates the observer for a nested `@Slice` property without referencing
+    /// the `Swift` module identifier in macro-expanded code.
+    @MainActor
+    public static func makeObserver<Slice: SwiduxObservable>(for slice: Slice) -> Slice.Observer {
+        Slice.makeObserver(from: slice)
+    }
+
+    /// Applies `snapshot` to a nested `@Slice`'s `observer` without referencing
+    /// the `Swift` module identifier in macro-expanded code.
+    @MainActor
+    public static func apply<Slice: SwiduxObservable>(_ snapshot: Slice, to observer: Slice.Observer) {
+        Slice.apply(snapshot, to: observer)
+    }
 }

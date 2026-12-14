@@ -6,11 +6,13 @@ func generateObserverClass(
     properties: [ClassifiedProperty],
     accessLevel: String?,
     useExplicitClassAccess: Bool = true,
+    isUsableFromInline: Bool = false,
     availability: [String] = []
 ) -> DeclSyntax {
     let className = "\(unquotedIdentifier(structName))Observer"
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
     let effectiveClassPrefix = useExplicitClassAccess ? accessPrefix : ""
+    let ufiLine = isUsableFromInline ? "@usableFromInline\n" : ""
 
     var usedNames: Set<String> = []
     for prop in properties {
@@ -19,7 +21,15 @@ func generateObserverClass(
         usedNames.insert("_\(identifier)")
     }
     var backingNames: [Int: String] = [:]
-    for (index, prop) in properties.enumerated() where prop.kind == .leaf && isBacktickedIdentifier(prop.name) {
+    for (index, prop) in properties.enumerated()
+    where prop.kind == .leaf
+        && (isBacktickedIdentifier(prop.name)
+            || propertyRequiresUsableFromInline(
+                prop,
+                structAccess: accessLevel,
+                structIsUsableFromInline: isUsableFromInline
+            ))
+    {
         var candidate = "_swiduxBacking\(index)"
         while usedNames.contains(candidate) {
             candidate += "_"
@@ -33,12 +43,18 @@ func generateObserverClass(
         let binding = isImmutable ? "let" : "var"
         let access = memberAccessPrefix(structAccess: accessLevel, member: prop.accessLevel)
         let setter = isImmutable ? "" : leafSetterPrefix(structAccess: accessLevel, member: prop.accessLevel)
+        let propNeedsUFI = propertyRequiresUsableFromInline(
+            prop,
+            structAccess: accessLevel,
+            structIsUsableFromInline: isUsableFromInline
+        )
+        let propUfiLine = propNeedsUFI ? "@usableFromInline\n    " : ""
         if let backingName = backingNames[index] {
             return """
                     @ObservationIgnored
                     private var \(backingName): \(prop.observerTypeName)
 
-                    \(access)\(setter)var \(prop.name): \(prop.observerTypeName) {
+                    \(propUfiLine)\(access)\(setter)var \(prop.name): \(prop.observerTypeName) {
                         get {
                             access(keyPath: \\.\(prop.name))
                             return \(backingName)
@@ -55,7 +71,8 @@ func generateObserverClass(
                     }
                 """
         }
-        return "    \(access)\(setter)\(binding) \(prop.name): \(prop.observerTypeName)"
+        let plainUfiLine = propNeedsUFI ? "    @usableFromInline\n" : ""
+        return "\(plainUfiLine)    \(access)\(setter)\(binding) \(prop.name): \(prop.observerTypeName)"
     }.joined(separator: "\n")
 
     let memberwiseParams = properties.enumerated().map { index, prop -> String in
@@ -92,7 +109,7 @@ func generateObserverClass(
     let source = """
         \(availabilityBlock)@Observable
         @MainActor
-        \(effectiveClassPrefix)final class \(className): Sendable {
+        \(ufiLine)\(effectiveClassPrefix)final class \(className): Sendable {
         \(body)
         }
         """

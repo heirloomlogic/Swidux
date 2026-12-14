@@ -155,3 +155,65 @@ func peerAccessLevel(of structDecl: StructDeclSyntax, in lexicalContext: [Syntax
         return "public"
     }
 }
+
+func hasUsableFromInlineAttribute(_ attributes: AttributeListSyntax) -> Bool {
+    attributes.contains { element in
+        guard case .attribute(let attr) = element,
+            let identifier = attr.attributeName.as(IdentifierTypeSyntax.self)
+        else { return false }
+        return identifier.name.text == "usableFromInline"
+    }
+}
+
+/// Whether the peer observer class and `SwiduxObservable` conformance members
+/// for `structDecl` must carry `@usableFromInline` so `@inlinable` functions
+/// referencing `structDecl` across module boundaries can link.
+func requiresUsableFromInline(
+    of structDecl: StructDeclSyntax,
+    in lexicalContext: [Syntax],
+    resolvedAccessLevel: String?
+) -> Bool {
+    let resolved = AccessLevel(keyword: resolvedAccessLevel) ?? .internal
+    guard resolved == .internal || resolved == .package else { return false }
+
+    let structDeclared = AccessLevel(structDecl.modifiers)
+    let structHasUFI = hasUsableFromInlineAttribute(structDecl.attributes)
+    guard structDeclared == .public || structHasUFI else { return false }
+
+    var sawUsableFromInline = structHasUFI
+    let containers = lexicalContext.compactMap { $0.asProtocol((any DeclGroupSyntax).self) }
+    for (index, container) in containers.enumerated() {
+        if container.is(ExtensionDeclSyntax.self) {
+            continue
+        }
+        let containerDeclared: AccessLevel?
+        if let explicit = AccessLevel(container.modifiers) {
+            containerDeclared = explicit
+        } else if index + 1 < containers.count,
+            containers[index + 1].is(ExtensionDeclSyntax.self),
+            let extAccess = AccessLevel(containers[index + 1].modifiers)
+        {
+            let isExtensionOutermost = index + 1 == containers.count - 1
+            containerDeclared = (isExtensionOutermost && extAccess == .private) ? .fileprivate : extAccess
+        } else {
+            containerDeclared = nil
+        }
+        let containerHasUFI = hasUsableFromInlineAttribute(container.attributes)
+        guard containerDeclared == .public || containerHasUFI else { return false }
+        sawUsableFromInline = sawUsableFromInline || containerHasUFI
+    }
+    return sawUsableFromInline
+}
+
+/// Whether the observer class property for `property` must carry
+/// `@usableFromInline`.
+func propertyRequiresUsableFromInline(
+    _ property: ClassifiedProperty,
+    structAccess: String?,
+    structIsUsableFromInline: Bool
+) -> Bool {
+    let structLevel = AccessLevel(keyword: structAccess) ?? .internal
+    let effective = min(structLevel, property.accessLevel ?? .internal)
+    guard effective == .internal || effective == .package else { return false }
+    return property.isUsableFromInline || (structIsUsableFromInline && property.accessLevel == .public)
+}

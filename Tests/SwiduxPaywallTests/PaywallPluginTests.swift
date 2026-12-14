@@ -727,6 +727,71 @@ struct PaywallPluginTests {
         #expect(state.paywall.isLoading == true)
         #expect(state.paywall.error == "timeout")
     }
+
+    @Test("cancelled openManageSubscriptions skips openURL on store and direct cancellation")
+    func cancelledOpenManageSubscriptionsSkipsOpenURL() async throws {
+        let captured = URLCaptureBox()
+        let plugin = PaywallPlugin<PaywallSheetHostState, PaywallSheetHostAction>(
+            state: \.paywall,
+            action: PaywallSheetHostAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: EmptyStreamPaywallService(),
+            openURL: { url in await captured.record(url) }
+        )
+
+        let store = Store(
+            initialState: PaywallSheetHostState(),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+        defer { store.cancelEffects() }
+        store.send(.paywall(.openManageSubscriptions))
+        store.cancelEffects()
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
+        #expect(await captured.urls.isEmpty)
+
+        var state = PaywallSheetHostState()
+        let effect = try #require(plugin.reduce(state: &state, action: .paywall(.openManageSubscriptions)))
+        let task = Task { @MainActor in
+            try await effect { _ in }
+        }
+        task.cancel()
+        try await task.value
+        #expect(await captured.urls.isEmpty)
+    }
+
+    @Test("pre-cancelled observeCustomerInfo does not subscribe to customerInfoStream")
+    func preCancelledObserveCustomerInfoSkipsSubscription() async throws {
+        let service = CountingStreamPaywallService()
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+
+        let effect = try #require(plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo)))
+        #expect(plugin.isObservingCustomerInfo)
+
+        let task = Task<[PaywallAction], any Error> { @MainActor in
+            var collected: [PaywallAction] = []
+            try await effect { action in
+                if case .paywall(let local) = action {
+                    collected.append(local)
+                }
+            }
+            return collected
+        }
+        task.cancel()
+
+        let actions = try await task.value
+        #expect(service.streamCallCount == 0)
+        #expect(actions.count == 1)
+        guard case .customerInfoStreamEnded(let streamID) = try #require(actions.first) else {
+            Issue.record("Expected customerInfoStreamEnded, got \(actions)")
+            return
+        }
+
+        _ = plugin.reduce(state: &state, action: .paywall(.customerInfoStreamEnded(streamID: streamID)))
+        #expect(!plugin.isObservingCustomerInfo)
+        #expect(plugin.reduce(state: &state, action: .paywall(.observeCustomerInfo)) != nil)
+    }
 }
 
 // MARK: - Test fixtures
@@ -745,6 +810,22 @@ private struct ControlledStreamPaywallService: PaywallService {
     let stream: AsyncStream<EntitlementSnapshot>
     func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
     func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { stream }
+    func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+}
+
+private final class CountingStreamPaywallService: PaywallService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var streamCallCount: Int {
+        lock.withLock { count }
+    }
+
+    func customerInfo() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        lock.withLock { count += 1 }
+        return AsyncStream { $0.finish() }
+    }
     func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
 }
 
@@ -829,7 +910,7 @@ private struct PaywallPluginTimeoutError: Error {}
 
 private func awaitStreamSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {

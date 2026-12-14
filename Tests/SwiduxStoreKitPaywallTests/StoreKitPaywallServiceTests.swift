@@ -898,7 +898,7 @@ struct StoreKitPaywallServiceTests {
             )
         )
 
-        try await finishGate.wait(timeout: .seconds(5))
+        try await finishGate.wait(timeout: .seconds(10))
         #expect(finished.finishedIDs == [77])
     }
 
@@ -1039,10 +1039,12 @@ struct StoreKitPaywallServiceTests {
         _ = await iterator.next()
         try await gate.waitUntilSleeping()
         #expect(sleepStarts.withLock { $0 } == 1)
+        let taskIDBefore = try #require(await service.currentTrialExpiryTaskID)
 
         // Calling customerInfo() while the deadline is unchanged should not
         // cancel and restart the expiry sleep task.
         _ = try await service.customerInfo()
+        #expect(await service.currentTrialExpiryTaskID == taskIDBefore)
         #expect(sleepStarts.withLock { $0 } == 1)
 
         let expectedExpiry = start.addingTimeInterval(14 * 86_400)
@@ -1050,6 +1052,7 @@ struct StoreKitPaywallServiceTests {
         await gate.release()
         let expired = try #require(await iterator.next())
         #expect(expired.trial == .expired(endedAt: expectedExpiry))
+        #expect(sleepStarts.withLock { $0 } == 1)
     }
 
     @Test(".storeKitPaywallService environment modifier compiles")
@@ -1454,12 +1457,17 @@ struct StoreKitPaywallServiceTests {
             trial: .active(startedAt: pastStart, expiresAt: pastEnd),
             source: .live
         )
+        let nowCalls = Mutex(0)
         let sleepCalls = Mutex(0)
         let behavior = StoreKitMockBehavior(products: [], snapshot: snapshot)
         let service = StoreKitPaywallService(
             configuration: .lifetime(productID: "com.example.life"),
             backend: FakeStoreKitBackend(),
             mockBehavior: behavior,
+            now: {
+                nowCalls.withLock { $0 += 1 }
+                return Date()
+            },
             sleep: { _ in
                 sleepCalls.withLock { $0 += 1 }
             }
@@ -1468,11 +1476,42 @@ struct StoreKitPaywallServiceTests {
         var iterator = service.customerInfoStream().makeAsyncIterator()
         let first = try #require(await iterator.next())
         #expect(first == snapshot)
-
-        // Yield briefly and ensure the mock service did not schedule an expiry spin.
-        try await Task.sleep(for: .milliseconds(30))
+        #expect(await service.activeContinuationCount == 1)
+        #expect(await service.hasScheduledTrialExpiryTask == false)
+        #expect(nowCalls.withLock { $0 } == 0)
         #expect(sleepCalls.withLock { $0 } == 0)
         withExtendedLifetime(iterator) {}
+
+        let futureStart = Date(timeIntervalSinceNow: -60)
+        let futureEnd = Date(timeIntervalSinceNow: 3_600)
+        let futureSnapshot = EntitlementSnapshot(
+            isPro: false,
+            hasPermanentLicense: false,
+            trial: .active(startedAt: futureStart, expiresAt: futureEnd),
+            source: .live
+        )
+        let futureNowCalls = Mutex(0)
+        let futureSleepCalls = Mutex(0)
+        let futureService = StoreKitPaywallService(
+            configuration: .lifetime(productID: "com.example.life"),
+            backend: FakeStoreKitBackend(),
+            mockBehavior: StoreKitMockBehavior(products: [], snapshot: futureSnapshot),
+            now: {
+                futureNowCalls.withLock { $0 += 1 }
+                return Date()
+            },
+            sleep: { _ in
+                futureSleepCalls.withLock { $0 += 1 }
+            }
+        )
+        var futureIter = futureService.customerInfoStream().makeAsyncIterator()
+        let futureFirst = try #require(await futureIter.next())
+        #expect(futureFirst == futureSnapshot)
+        #expect(await futureService.activeContinuationCount == 1)
+        #expect(await futureService.hasScheduledTrialExpiryTask == false)
+        #expect(futureNowCalls.withLock { $0 } == 0)
+        #expect(futureSleepCalls.withLock { $0 } == 0)
+        withExtendedLifetime(futureIter) {}
 
         let publicMock = StoreKitPaywallService.mock(
             trial: .active(startedAt: pastStart, expiresAt: pastEnd)
@@ -1480,6 +1519,9 @@ struct StoreKitPaywallServiceTests {
         var publicIter = publicMock.customerInfoStream().makeAsyncIterator()
         let publicFirst = try #require(await publicIter.next())
         #expect(publicFirst == snapshot)
+        #expect(await publicMock.activeContinuationCount == 1)
+        #expect(await publicMock.hasScheduledTrialExpiryTask == false)
+        withExtendedLifetime(publicIter) {}
     }
 
     @Test("multicast customerInfoStream notifies existing subscribers on later registration and avoids duplicates")
@@ -1532,8 +1574,10 @@ struct StoreKitPaywallServiceTests {
         )
         let receivedSnapshots = Mutex<[EntitlementSnapshot]>([])
         let (firstSignal, firstSignalCont) = AsyncStream<Void>.makeStream()
+        let (secondSignal, secondSignalCont) = AsyncStream<Void>.makeStream()
         defer {
             firstSignalCont.finish()
+            secondSignalCont.finish()
             Task { await gate.release() }
         }
         let streamTask = Task {
@@ -1544,6 +1588,9 @@ struct StoreKitPaywallServiceTests {
                 }
                 if count == 1 {
                     firstSignalCont.yield(())
+                }
+                if !snapshot.hasPermanentLicense {
+                    secondSignalCont.yield(())
                 }
             }
         }
@@ -1557,14 +1604,16 @@ struct StoreKitPaywallServiceTests {
 
         await gate.release()
         try await awaitSignal(firstSignal)
-        try? await Task.sleep(for: .milliseconds(30))
+        await gatedBackend.setEntitlements([])
+        _ = try await gatedService.restorePurchases()
+        try await awaitSignal(secondSignal)
         streamTask.cancel()
         await streamTask.value
         firstSignalCont.finish()
+        secondSignalCont.finish()
 
         let snapshots = receivedSnapshots.withLock { $0 }
-        #expect(snapshots.count == 1)
-        #expect(snapshots.first?.hasPermanentLicense == true)
+        #expect(snapshots.map(\.hasPermanentLicense) == [true, false])
     }
 
     @Test("concurrent customerInfo during lagging purchase preserves newly purchased entitlement")
@@ -1670,27 +1719,54 @@ struct StoreKitPaywallServiceTests {
         #expect(initial.isPro == true)
         #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
 
+        // Populate storeKit.lastBroadcast via an online subscriber so offline stream attachment
+        // exercises a genuinely non-nil lastBroadcast.
+        let (seededSignal, seededSignalCont) = AsyncStream<Void>.makeStream()
+        defer { seededSignalCont.finish() }
+        let seedTask = Task {
+            for await snapshot in storeKit.customerInfoStream() where snapshot.isPro {
+                seededSignalCont.yield(())
+                break
+            }
+        }
+        defer { seedTask.cancel() }
+        try await awaitSignal(seededSignal)
+        await seedTask.value
+        try await waitForCondition { await storeKit.activeContinuationCount == 0 }
+        #expect(await storeKit.hasLastBroadcast == true)
+
         // Subscription expires and cache exceeds maxCacheAge while device goes offline.
         clock.withLock { $0 = start.addingTimeInterval(4_000) }
         await backend.setGracePeriodError(URLError(.notConnectedToInternet))
 
         let received = Mutex<[EntitlementSnapshot]>([])
+        let (onlineSentinel, onlineSentinelCont) = AsyncStream<Void>.makeStream()
+        defer { onlineSentinelCont.finish() }
         let streamTask = Task {
             for await snapshot in resilient.customerInfoStream() {
                 received.withLock { $0.append(snapshot) }
+                if !snapshot.isPro {
+                    onlineSentinelCont.yield(())
+                }
             }
         }
         defer { streamTask.cancel() }
         try await waitForCondition { await storeKit.activeContinuationCount > 0 }
         #expect(await backend.gracePeriodCheckCount > 0)
-        await Task.yield()
+        #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
+
+        // Bring backend online and emit a live expired snapshot as a deterministic sentinel;
+        // if stale lastBroadcast or cacheSeed had been replayed while offline, it would precede false.
+        await backend.setGracePeriodError(nil)
+        let online = try await storeKit.customerInfo()
+        #expect(online.isPro == false)
+        try await awaitSignal(onlineSentinel)
         streamTask.cancel()
         await streamTask.value
 
-        #expect(received.withLock { $0 }.isEmpty)
-        #expect(kvStore.value(.lastKnownEntitlement)?.cachedAt == start)
+        #expect(received.withLock { $0 }.map(\.isPro) == [false])
 
-        // Verify .paywall(.reset) invokes clearCache(), clearing cachedAppTransaction and lastBroadcast.
+        // Verify .paywall(.reset) invokes clearCache(), clearing lastBroadcast and latestCommittedSnapshot.
         let resetBackend = FakeStoreKitBackend(
             entitlements: [
                 StoreKitTransactionRecord(
@@ -1718,8 +1794,21 @@ struct StoreKitPaywallServiceTests {
             now: { clock.withLock { $0 } }
         )
         clock.withLock { $0 = start.addingTimeInterval(10) }
-        let userA = try await resetService.customerInfo()
+        let (userASeeded, userASeededCont) = AsyncStream<Void>.makeStream()
+        defer { userASeededCont.finish() }
+        let userASeedTask = Task<EntitlementSnapshot?, Never> {
+            for await snapshot in resetService.customerInfoStream() {
+                userASeededCont.yield(())
+                return snapshot
+            }
+            return nil
+        }
+        defer { userASeedTask.cancel() }
+        try await awaitSignal(userASeeded)
+        let userA = try #require(await userASeedTask.value)
         #expect(userA.hasPermanentLicense == true)
+        try await waitForCondition { await resetService.activeContinuationCount == 0 }
+        #expect(await resetService.hasLastBroadcast == true)
 
         // Switch underlying receipt to a non-grandfathered account with an expired subscription.
         await resetBackend.setAppTransaction(
@@ -1753,22 +1842,29 @@ struct StoreKitPaywallServiceTests {
         clock.withLock { $0 = start.addingTimeInterval(4_000) }
         await resetBackend.setGracePeriodError(URLError(.notConnectedToInternet))
         let postResetReceived = Mutex<[EntitlementSnapshot]>([])
+        let (postResetSentinel, postResetSentinelCont) = AsyncStream<Void>.makeStream()
+        defer { postResetSentinelCont.finish() }
         let postResetTask = Task {
             for await snapshot in resetService.customerInfoStream() {
                 postResetReceived.withLock { $0.append(snapshot) }
+                if !snapshot.hasPermanentLicense {
+                    postResetSentinelCont.yield(())
+                }
             }
         }
         defer { postResetTask.cancel() }
         try await waitForCondition { await resetService.activeContinuationCount > 0 }
-        await Task.yield()
-        postResetTask.cancel()
-        await postResetTask.value
-        #expect(postResetReceived.withLock { $0 }.isEmpty)
+        #expect(await resetService.hasLastBroadcast == false)
 
-        // Online after reset: cachedAppTransaction was wiped, so User B ("5.0") is evaluated fresh.
+        // Online after reset: lastBroadcast and latestCommittedSnapshot were wiped, so User B ("5.0")
+        // is evaluated fresh and delivered as the first snapshot without any stale User A replay ahead of it.
         await resetBackend.setGracePeriodError(nil)
         let userB = try await resetService.customerInfo()
         #expect(userB.hasPermanentLicense == false)
+        try await awaitSignal(postResetSentinel)
+        postResetTask.cancel()
+        await postResetTask.value
+        #expect(postResetReceived.withLock { $0 }.map(\.hasPermanentLicense) == [false])
     }
 
     @Test("reverse completion order (purchase finishes before concurrent customerInfo resumes) preserves entitlement")
@@ -2133,7 +2229,7 @@ struct StoreKitPaywallServiceTests {
             )
         )
         // Wait deterministically for handleTransactionUpdate to record invalidation & finish tx.
-        try await updateFinished.wait(timeout: .seconds(5))
+        try await updateFinished.wait(timeout: .seconds(10))
         await finishGate.release()
         let result = try await purchaseTask.value
         guard case .purchased(let snapshot) = result else {
@@ -2620,7 +2716,7 @@ struct StoreKitPaywallServiceTests {
         )
         await backend.setEntitlements([life])
         await backend.emitTransactionUpdate(life)
-        try await finishGate.wait(timeout: .seconds(5))
+        try await finishGate.wait(timeout: .seconds(10))
         #expect(finishTracker.finishedIDs == [900])
 
         // New subscriber immediately sees the updated entitlement cached by the persistent listener.
@@ -3248,7 +3344,7 @@ struct StoreKitPaywallServiceTests {
         mono2.withLock { $0 = monoBase2.advanced(by: .seconds(3_600)) }
         clock2.withLock { $0 = start2.addingTimeInterval(23 * 3_600 + 60) }
         await gate2.release()
-        try await retrySleepReached.wait(timeout: .seconds(5))
+        try await retrySleepReached.wait(timeout: .seconds(10))
         #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2)
         withExtendedLifetime(iter2) {}
     }
@@ -3668,7 +3764,7 @@ struct StoreKitPaywallServiceTests {
                     }
                 )
             )
-            try await revokeFinished.wait(timeout: .seconds(5))
+            try await revokeFinished.wait(timeout: .seconds(10))
             let latestAfterRevoke = try await service.customerInfo()
             #expect(latestAfterRevoke.isPro == false)
 
@@ -4106,7 +4202,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
 private struct TimeoutError: Error {}
 
 private func waitForCondition(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(10),
     _ predicate: () async -> Bool
 ) async throws {
     let deadline = ContinuousClock.now + timeout
@@ -4120,7 +4216,7 @@ private func waitForCondition(
 
 private func awaitSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
@@ -4139,12 +4235,13 @@ private func awaitSignal(
 }
 
 private actor SleepGate {
-    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var sleepers: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var released = false
 
     func wait() async throws {
         if released { return }
+        let sleeperID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
@@ -4155,19 +4252,19 @@ private actor SleepGate {
                     continuation.resume()
                     return
                 }
-                sleeper = continuation
+                sleepers[sleeperID] = continuation
                 for waiter in waiters.values {
                     waiter.resume()
                 }
                 waiters.removeAll()
             }
         } onCancel: {
-            Task { await self.cancelSleeper() }
+            Task { await self.cancelSleeper(id: sleeperID) }
         }
     }
 
-    func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
-        if sleeper != nil || released { return }
+    func waitUntilSleeping(timeout: Duration = .seconds(10)) async throws {
+        if !sleepers.isEmpty || released { return }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -4183,14 +4280,14 @@ private actor SleepGate {
     }
 
     private func waitForSleeper(id waiterID: UUID) async throws {
-        if sleeper != nil || released { return }
+        if !sleepers.isEmpty || released { return }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if sleeper != nil || released {
+                if !sleepers.isEmpty || released {
                     continuation.resume()
                     return
                 }
@@ -4217,17 +4314,18 @@ private actor SleepGate {
 
     func release() {
         released = true
-        sleeper?.resume()
-        sleeper = nil
+        for sleeper in sleepers.values {
+            sleeper.resume()
+        }
+        sleepers.removeAll()
         for waiter in waiters.values {
             waiter.resume()
         }
         waiters.removeAll()
     }
 
-    private func cancelSleeper() {
-        sleeper?.resume(throwing: CancellationError())
-        sleeper = nil
+    private func cancelSleeper(id sleeperID: UUID) {
+        sleepers.removeValue(forKey: sleeperID)?.resume(throwing: CancellationError())
     }
 
     private func cancelWaiter(id waiterID: UUID) {

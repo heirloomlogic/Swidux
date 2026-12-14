@@ -38,6 +38,7 @@ struct EffectCombinatorTests {
         let directLog = SendableBox<[String]>([])
         let sendEffect: Effect<TestAction> = .send(.effectAction("should-not-run"))
         let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
         let task = Task { @concurrent in
             for await _ in gate.stream { break }
             try await sendEffect { action in
@@ -46,6 +47,7 @@ struct EffectCombinatorTests {
                 }
             }
         }
+        defer { task.cancel() }
         task.cancel()
         gate.continuation.finish()
         _ = await task.result
@@ -112,10 +114,11 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in startedA.stream { break }
-        for await _ in startedB.stream { break }
+        try await awaitSignal(startedA.stream)
+        try await awaitSignal(startedB.stream)
 
         // Cancelling jobA must not cancel jobB.
         store.send(.delete(UUID()))
@@ -132,6 +135,7 @@ struct EffectCombinatorTests {
     func mergeCancelThenCancellable() async throws {
         let log = SendableBox<[String]>([])
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
 
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
@@ -155,9 +159,10 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         store.send(.insert(TestEntity()))
         try await poll(until: { log.value.contains("restarted") })
@@ -193,6 +198,7 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
         try await poll(until: { log.value.count == 3 })
@@ -209,6 +215,7 @@ struct EffectCombinatorTests {
         }
 
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let log = SendableBox<[String]>([])
 
         let childEffect: Effect<ChildAction>? = Effect.concatenate(
@@ -244,9 +251,10 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         store.send(.delete(UUID()))
         try await poll(until: { log.value.contains("cancelled") })
         #expect(log.value == ["step1", "cancelled"])
@@ -257,6 +265,7 @@ struct EffectCombinatorTests {
     func instanceCancellableWrapsCompositeEffect() async throws {
         let log = SendableBox<[String]>([])
         let started = AsyncStream.makeStream(of: Void.self)
+        defer { started.continuation.finish() }
 
         let store = Store<TestState, TestAction>(
             initialState: TestState(),
@@ -283,9 +292,10 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         try await poll(until: { log.value.contains("part1") })
         store.send(.delete(UUID()))
         try await poll(until: { log.value.contains("composite-cancelled") })
@@ -342,10 +352,11 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in startedA.stream { break }
-        for await _ in startedB.stream { break }
+        try await awaitSignal(startedA.stream)
+        try await awaitSignal(startedB.stream)
 
         // Cancelling only nestedA must not cancel nestedB or outer.
         store.send(.delete(UUID()))
@@ -401,10 +412,11 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in startedA.stream { break }
-        for await _ in startedB.stream { break }
+        try await awaitSignal(startedA.stream)
+        try await awaitSignal(startedB.stream)
 
         store.send(.delete(UUID()))
         try await poll(until: { log.value.count == 3 })
@@ -449,9 +461,10 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in failedA.stream { break }
+        try await awaitSignal(failedA.stream)
         try await Task.sleep(for: .milliseconds(20))
         releaseB.continuation.yield()
         try await poll(until: { log.value.contains("finished-B") })
@@ -486,7 +499,7 @@ struct EffectCombinatorTests {
                         for await _ in gate.stream { break }
                         await send(.effectAction("finished-\(current)"))
                     }
-                    return Effect.merge(inner)?.cancellable(id: "outer-\(current)")
+                    return Effect.merge(inner, Effect { _ in })?.cancellable(id: "outer-\(current)")
                 case .effectAction(let msg):
                     log.value.append(msg)
                     return nil
@@ -495,6 +508,7 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
         store.send(.noOp)
@@ -540,9 +554,10 @@ struct EffectCombinatorTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in failedB.stream { break }
+        try await awaitSignal(failedB.stream)
         try await Task.sleep(for: .milliseconds(20))
         releaseA.continuation.yield()
         try await poll(until: { log.value == ["finished-A"] })

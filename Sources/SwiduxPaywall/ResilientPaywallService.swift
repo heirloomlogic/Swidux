@@ -236,8 +236,8 @@ extension KVKey where Value == CachedEntitlement {
 /// cache vouches for a paid entitlement offline, and `UserDefaults` is a plist
 /// a user can edit or restore from a doctored backup, whereas the Keychain is
 /// encrypted and not plist-editable. (On unsigned macOS dev builds the Keychain
-/// can return `errSecMissingEntitlement` / −34018 — see *Sandboxing &
-/// entitlements (macOS)* on ``/Swidux/KeychainKeyValueStore``.)
+/// can return `errSecMissingEntitlement` / −34018 — see *Entitlements
+/// (macOS)* on ``/Swidux/KeychainKeyValueStore``.)
 ///
 /// ```swift
 /// let resilient = ResilientPaywallService(
@@ -423,10 +423,12 @@ public struct ResilientPaywallService: PaywallService {
                 continuation.yield(usable)
             }
             let task = Task {
-                for await snapshot in base.customerInfoStream() {
-                    if Task.isCancelled { break }
-                    guard service.persistStream(snapshot, openedEpoch: openedEpoch) else { break }
-                    continuation.yield(snapshot)
+                if !Task.isCancelled {
+                    for await snapshot in base.customerInfoStream() {
+                        if Task.isCancelled { break }
+                        guard service.persistStream(snapshot, openedEpoch: openedEpoch) else { break }
+                        continuation.yield(snapshot)
+                    }
                 }
                 continuation.finish()
             }

@@ -70,7 +70,7 @@ struct FeatureFlagsUndoRestoreTests {
 
 /// Polls `condition` on the main actor until it holds or `timeout` elapses.
 @MainActor
-private func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
+private func poll(until condition: () -> Bool, timeout: Duration = .seconds(10)) async throws {
     var waited = Duration.zero
     while !condition(), waited < timeout {
         try await Task.sleep(for: .milliseconds(5))
