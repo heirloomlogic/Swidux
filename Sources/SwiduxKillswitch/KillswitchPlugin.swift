@@ -53,9 +53,10 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
     ///   - appVersion: Returns a version string (`"1.2.3"`, marketing versions
     ///     such as `"2.0"`, or 4-part Apple versions tolerated) — defaults to
     ///     `Bundle.main.infoDictionary?["CFBundleShortVersionString"]`.
-    ///     **Fail-open policy:** if the returned string is unparseable, or the
-    ///     config can't be fetched and no cache exists, the verdict is
-    ///     `.allowed` — a broken config channel never locks users out.
+    ///     **Fail-open policy:** if the returned string is unparseable, evaluation
+    ///     yields `.allowed`; if the config can't be fetched and no cache exists,
+    ///     the verdict stays `.unknown` (or unchanged from prior state), neither
+    ///     of which blocks the app — a broken config channel never locks users out.
     ///   - openURL: Opens the blocked verdict's update URL. Defaults to an
     ///     app-extension-safe platform opener (`UIApplication` via dynamic
     ///     lookup or `NSWorkspace`). On watchOS, `WKApplication.openSystemURL`

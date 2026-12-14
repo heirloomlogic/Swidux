@@ -3313,6 +3313,194 @@ struct StoreKitPaywallServiceTests {
         }
         #endif
     }
+
+    @Test("purchase raced by clearCache or revocation during purchase/finish never leaks or retains transaction")
+    func purchaseRacedByClearCacheOrRevocationDuringPurchaseAndFinish() async throws {
+        #if !os(visionOS)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let product = StoreKitProductMetadata(
+            id: "com.example.life",
+            displayName: "Lifetime",
+            description: "Unlock forever",
+            displayPrice: "$9.99",
+            price: 9.99,
+            productType: .nonConsumable
+        )
+
+        // 1. clearCache() during transaction.finish() drops pre-clear transaction and in-flight cache.
+        do {
+            let serviceBox = Mutex<StoreKitPaywallService?>(nil)
+            let finishEntered = AsyncStream<Void>.makeStream()
+            let finishGate = SleepGate()
+            let backend = FakeStoreKitBackend(products: [product])
+            let tx = StoreKitTransactionRecord(
+                id: 901,
+                productID: "com.example.life",
+                productType: .nonConsumable,
+                purchaseDate: now,
+                finish: {
+                    finishEntered.continuation.yield()
+                    try? await finishGate.wait()
+                }
+            )
+            await backend.setNextPurchaseOutcome(.success(tx))
+            let service = StoreKitPaywallService(
+                configuration: .lifetime(productID: "com.example.life"),
+                backend: backend,
+                now: { now }
+            )
+            serviceBox.withLock { $0 = service }
+
+            let task = Task { try await service.purchase("com.example.life") }
+            for await _ in finishEntered.stream { break }
+            service.clearCache()
+            await finishGate.release()
+
+            let result = try await task.value
+            guard case .purchased(let snap) = result else {
+                Issue.record("expected .purchased outcome")
+                return
+            }
+            #expect(snap.hasPermanentLicense == false)
+            #expect((try await service.customerInfo()).hasPermanentLicense == false)
+        }
+
+        // 2. Revocation update + clearCache() during transaction.finish() cannot resurrect revoked tx.
+        do {
+            let serviceBox = Mutex<StoreKitPaywallService?>(nil)
+            let finishEntered = AsyncStream<Void>.makeStream()
+            let finishGate = SleepGate()
+            let revocationSeen = AsyncStream<Void>.makeStream()
+            let backend = FakeStoreKitBackend(
+                products: [product],
+                onCurrentEntitlements: {
+                    revocationSeen.continuation.yield()
+                }
+            )
+            let service = StoreKitPaywallService(
+                configuration: .lifetime(productID: "com.example.life"),
+                backend: backend,
+                now: { now }
+            )
+            serviceBox.withLock { $0 = service }
+            var iter = service.customerInfoStream().makeAsyncIterator()
+            _ = try #require(await iter.next())
+
+            let tx = StoreKitTransactionRecord(
+                id: 905,
+                productID: "com.example.life",
+                productType: .nonConsumable,
+                purchaseDate: now,
+                finish: {
+                    finishEntered.continuation.yield()
+                    try? await finishGate.wait()
+                }
+            )
+            await backend.setNextPurchaseOutcome(.success(tx))
+
+            let task = Task { try await service.purchase("com.example.life") }
+            for await _ in finishEntered.stream { break }
+            await backend.emitTransactionUpdate(
+                StoreKitTransactionRecord(
+                    id: 905,
+                    productID: "com.example.life",
+                    productType: .nonConsumable,
+                    purchaseDate: now,
+                    revocationDate: now.addingTimeInterval(1)
+                )
+            )
+            for await _ in revocationSeen.stream { break }
+            service.clearCache()
+            await finishGate.release()
+
+            let result = try await task.value
+            guard case .purchased(let snap) = result else {
+                Issue.record("expected .purchased outcome")
+                return
+            }
+            #expect(snap.hasPermanentLicense == false)
+            #expect((try await service.customerInfo()).hasPermanentLicense == false)
+        }
+
+        // 3. clearCache() during backend.purchase drops pre-clear transaction.
+        do {
+            let purchaseEntered = AsyncStream<Void>.makeStream()
+            let purchaseGate = SleepGate()
+            let backend = FakeStoreKitBackend(
+                products: [product],
+                onPurchase: {
+                    purchaseEntered.continuation.yield()
+                    try? await purchaseGate.wait()
+                }
+            )
+            let tx = StoreKitTransactionRecord(
+                id: 909,
+                productID: "com.example.life",
+                productType: .nonConsumable,
+                purchaseDate: now
+            )
+            await backend.setNextPurchaseOutcome(.success(tx))
+            let service = StoreKitPaywallService(
+                configuration: .lifetime(productID: "com.example.life"),
+                backend: backend,
+                now: { now }
+            )
+
+            let task = Task { try await service.purchase("com.example.life") }
+            for await _ in purchaseEntered.stream { break }
+            service.clearCache()
+            await purchaseGate.release()
+
+            let result = try await task.value
+            guard case .purchased(let snap) = result else {
+                Issue.record("expected .purchased outcome")
+                return
+            }
+            #expect(snap.hasPermanentLicense == false)
+            #expect((try await service.customerInfo()).hasPermanentLicense == false)
+        }
+        #endif
+    }
+
+    @Test("scheduleTrialExpiryIfNeeded seeds timer from highestObservedClock on sub-tolerance rewind")
+    func scheduleTrialExpirySeedsFromEffectiveTimeOnSubToleranceRewind() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(86_400)
+        let clock = Mutex(expiresAt.addingTimeInterval(-10))
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let sleepDurations = Mutex<[Duration]>([])
+        let gate = SleepGate()
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(1, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { duration in
+                sleepDurations.withLock { $0.append(duration) }
+                try await gate.wait()
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        #expect((try await service.customerInfo()).trial == .active(startedAt: start, expiresAt: expiresAt))
+
+        // Step clock backward 50s (< 60s tolerance) before attaching stream: remaining must stay 10s, not 60s.
+        clock.withLock { $0 = expiresAt.addingTimeInterval(-60) }
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        _ = try #require(await iter.next())
+        await gate.waitUntilSleeping()
+        #expect(sleepDurations.withLock { $0 } == [.seconds(10)])
+
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(10)) }
+        await gate.release()
+        let expired = try #require(await iter.next())
+        #expect(expired.trial == .expired(endedAt: expiresAt))
+    }
 }
 
 @Swidux
@@ -3337,6 +3525,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     private var onAppTransaction: (@Sendable () async -> Void)?
     private var appTransactionProvider: (@Sendable () -> StoreKitAppTransactionInfo?)?
     private var onGracePeriodCheck: (@Sendable () async -> Void)?
+    private var onPurchase: (@Sendable () async -> Void)?
     private var nextPurchaseOutcome: StoreKitBackendPurchaseOutcome = .userCancelled
     private let updateContinuations = Mutex<[UUID: AsyncStream<StoreKitTransactionRecord>.Continuation]>([:])
     private let statusContinuations = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
@@ -3354,7 +3543,8 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         onCurrentEntitlements: (@Sendable () async -> Void)? = nil,
         onAppTransaction: (@Sendable () async -> Void)? = nil,
         appTransactionProvider: (@Sendable () -> StoreKitAppTransactionInfo?)? = nil,
-        onGracePeriodCheck: (@Sendable () async -> Void)? = nil
+        onGracePeriodCheck: (@Sendable () async -> Void)? = nil,
+        onPurchase: (@Sendable () async -> Void)? = nil
     ) {
         self.entitlements = entitlements
         self.appTx = appTransaction
@@ -3365,6 +3555,7 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         self.onAppTransaction = onAppTransaction
         self.appTransactionProvider = appTransactionProvider
         self.onGracePeriodCheck = onGracePeriodCheck
+        self.onPurchase = onPurchase
     }
 
     func setEntitlements(_ records: [StoreKitTransactionRecord]) {
@@ -3456,7 +3647,8 @@ private actor FakeStoreKitBackend: StoreKitBackend {
 
     #if !os(visionOS)
     func purchase(productID: String) async throws -> StoreKitBackendPurchaseOutcome {
-        nextPurchaseOutcome
+        await onPurchase?()
+        return nextPurchaseOutcome
     }
     #endif
 
@@ -3465,7 +3657,8 @@ private actor FakeStoreKitBackend: StoreKitBackend {
         productID: String,
         confirmIn scene: UIScene
     ) async throws -> StoreKitBackendPurchaseOutcome {
-        nextPurchaseOutcome
+        await onPurchase?()
+        return nextPurchaseOutcome
     }
     #endif
 

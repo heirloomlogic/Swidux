@@ -87,12 +87,35 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     @ObservationIgnored
     private var stepManagers: [ObjectIdentifier: WeakUndoManagerBox] = [:]
 
-    /// Eagerly registered redo inverses queued from `performPlatformUndo` during an
-    /// active dispatch cycle; cleared if an intervening `registerUndo`, eviction,
-    /// or `clearUndoHistory` wipes them before `applyPlatformUndoStep` drains.
+    private final class PendingEagerInverse {
+        enum Kind {
+            case redo
+            case undo
+        }
+
+        let kind: Kind
+        let target: UndoPlugin<State, Action>.UndoStepTarget
+        let managerBox: WeakUndoManagerBox
+        var isConsumedByPlatform = false
+        var isInvalidated = false
+
+        init(
+            kind: Kind,
+            target: UndoPlugin<State, Action>.UndoStepTarget,
+            manager: UndoManager
+        ) {
+            self.kind = kind
+            self.target = target
+            self.managerBox = WeakUndoManagerBox(manager: manager)
+        }
+    }
+
+    /// Eagerly registered undo/redo inverses queued from `performPlatformUndo` /
+    /// `performPlatformRedo` during an active dispatch cycle; tracked with
+    /// per-invocation tokens so interleaved undo/redo chains, `registerUndo`,
+    /// evictions, and `clearUndoHistory` stay synchronized.
     @ObservationIgnored
-    private var pendingEagerRedoInverses:
-        [ObjectIdentifier: (target: UndoPlugin<State, Action>.UndoStepTarget, managerBox: WeakUndoManagerBox)] = [:]
+    private var pendingEagerInverses: [PendingEagerInverse] = []
 
     /// Guards against re-entrant dispatch; see `send(_:)`.
     @ObservationIgnored
@@ -102,12 +125,6 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// inline inside the active `perform` cycle without faulting or deferring again.
     @ObservationIgnored
     private var isAcceptingCancelReport = false
-
-    /// Count of platform `UndoManager` undo calls queued in `pendingWork`,
-    /// ensuring a re-entrant `redo()` queued right after a deferred `undo()` also
-    /// routes through `pendingWork` in FIFO order.
-    @ObservationIgnored
-    private var pendingPlatformUndoSteps = 0
 
     private enum PendingWork {
         case inline(@MainActor () -> Void)
@@ -635,20 +652,14 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// describes only the store's own history; enable a button that should
     /// match the Edit menu from the manager's `canUndo` instead.
     public func undo() {
+        if isDispatching {
+            pendingWork.append(.platform { [weak self] in self?.undo() })
+            return
+        }
         if let undoManager,
             routesThroughUndoManager(undoManager, canStep: undoManager.canUndo)
         {
-            if isDispatching {
-                pendingPlatformUndoSteps += 1
-                pendingWork.append(
-                    .platform { [weak self] in
-                        guard let self else { return }
-                        self.pendingPlatformUndoSteps -= 1
-                        self.undo()
-                    })
-            } else {
-                undoManager.undo()
-            }
+            undoManager.undo()
             return
         }
         performOrRunInlineDuringPlatformDrain {
@@ -682,17 +693,14 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// Routed through an attached ``undoManager`` exactly as ``undo()`` is,
     /// with the same one-history contract.
     public func redo() {
+        if isDispatching {
+            pendingWork.append(.platform { [weak self] in self?.redo() })
+            return
+        }
         if let undoManager,
-            routesThroughUndoManager(
-                undoManager,
-                canStep: undoManager.canRedo || pendingPlatformUndoSteps > 0
-            )
+            routesThroughUndoManager(undoManager, canStep: undoManager.canRedo)
         {
-            if isDispatching {
-                pendingWork.append(.platform { [weak self] in self?.redo() })
-            } else {
-                undoManager.redo()
-            }
+            undoManager.redo()
             return
         }
         performOrRunInlineDuringPlatformDrain {
@@ -727,15 +735,17 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             let targets = self.undoPlugin?.activeTargets ?? []
             self.undoPlugin?.clear()
             self.removePlatformActions(for: targets)
-            for (id, entry) in self.pendingEagerRedoInverses {
+            for entry in self.pendingEagerInverses {
+                entry.isInvalidated = true
                 entry.managerBox.manager?.removeAllActions(withTarget: entry.target)
+                let id = ObjectIdentifier(entry.target)
                 if self.stepManagers[id]?.manager === entry.managerBox.manager
                     || self.stepManagers[id]?.manager == nil
                 {
                     self.stepManagers.removeValue(forKey: id)
                 }
             }
-            self.pendingEagerRedoInverses.removeAll()
+            self.pendingEagerInverses.removeAll()
             self.syncUndoState()
         }
     }
@@ -743,7 +753,24 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     private enum InverseRegistration {
         case none
         case registerNow
-        case alreadyRegistered
+        case alreadyRegistered(PendingEagerInverse)
+    }
+
+    private func effectiveUndoRedoCounts() -> (undo: Int, redo: Int) {
+        guard let undoPlugin else { return (0, 0) }
+        var undo = undoPlugin.undoCount
+        var redo = undoPlugin.redoCount
+        for entry in pendingEagerInverses {
+            switch entry.kind {
+            case .redo:
+                undo -= 1
+                if !entry.isInvalidated { redo += 1 }
+            case .undo:
+                redo -= 1
+                if !entry.isInvalidated { undo += 1 }
+            }
+        }
+        return (undo, redo)
     }
 
     private func performPlatformUndo(
@@ -764,23 +791,31 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             }
             return
         }
-        var registeredInverse = false
-        if let originatingManager, originatingManager.isUndoing, undoPlugin?.canUndo == true {
-            registeredInverse = true
+        let counts = effectiveUndoRedoCounts()
+        var registeredToken: PendingEagerInverse?
+        if let originatingManager, originatingManager.isUndoing, counts.undo > 0 {
+            if let matchingUndo = pendingEagerInverses.first(where: { entry in
+                entry.kind == .undo
+                    && !entry.isConsumedByPlatform
+                    && !entry.isInvalidated
+                    && entry.target === target
+                    && entry.managerBox.manager === originatingManager
+            }) {
+                matchingUndo.isConsumedByPlatform = true
+            }
             registerPlatformStep(target: target, on: originatingManager) { store, redoManager in
                 store.performPlatformRedo(target: target, from: redoManager)
             }
-            pendingEagerRedoInverses[ObjectIdentifier(target)] = (
-                target: target,
-                managerBox: WeakUndoManagerBox(manager: originatingManager)
-            )
+            let token = PendingEagerInverse(kind: .redo, target: target, manager: originatingManager)
+            pendingEagerInverses.append(token)
+            registeredToken = token
         }
         pendingWork.append(
             .inline { [weak self, weak originatingManager] in
                 guard let self else { return }
                 let inverse: InverseRegistration =
-                    if registeredInverse {
-                        .alreadyRegistered
+                    if let registeredToken {
+                        .alreadyRegistered(registeredToken)
                     } else if originatingManager?.isUndoing == true {
                         .registerNow
                     } else {
@@ -808,19 +843,31 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             }
             return
         }
-        var registeredInverse = false
-        if originatingManager?.isRedoing == true, undoPlugin?.canRedo == true {
-            registeredInverse = true
+        let counts = effectiveUndoRedoCounts()
+        var registeredToken: PendingEagerInverse?
+        if let originatingManager, originatingManager.isRedoing, counts.redo > 0 {
+            if let matchingRedo = pendingEagerInverses.first(where: { entry in
+                entry.kind == .redo
+                    && !entry.isConsumedByPlatform
+                    && !entry.isInvalidated
+                    && entry.target === target
+                    && entry.managerBox.manager === originatingManager
+            }) {
+                matchingRedo.isConsumedByPlatform = true
+            }
             registerPlatformStep(target: target, on: originatingManager) { store, undoManager in
                 store.performPlatformUndo(target: target, from: undoManager)
             }
+            let token = PendingEagerInverse(kind: .undo, target: target, manager: originatingManager)
+            pendingEagerInverses.append(token)
+            registeredToken = token
         }
         pendingWork.append(
             .inline { [weak self, weak originatingManager] in
                 guard let self else { return }
                 let inverse: InverseRegistration =
-                    if registeredInverse {
-                        .alreadyRegistered
+                    if let registeredToken {
+                        .alreadyRegistered(registeredToken)
                     } else if originatingManager?.isRedoing == true {
                         .registerNow
                     } else {
@@ -835,20 +882,28 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         from originatingManager: UndoManager?,
         inverse: InverseRegistration
     ) {
-        let eagerRedoStillValid: Bool =
-            if inverse == .alreadyRegistered {
-                pendingEagerRedoInverses.removeValue(forKey: ObjectIdentifier(target)) != nil
-            } else {
-                false
-            }
+        let shouldRecordRedo: Bool
+        let dropInverseTarget: Bool
+        switch inverse {
+        case .alreadyRegistered(let token):
+            pendingEagerInverses.removeAll { $0 === token }
+            shouldRecordRedo = !token.isInvalidated
+            dropInverseTarget = token.isInvalidated
+        case .none:
+            shouldRecordRedo = true
+            dropInverseTarget = true
+        case .registerNow:
+            shouldRecordRedo = true
+            dropInverseTarget = false
+        }
         guard let undoPlugin = self.undoPlugin,
             let step = undoPlugin.undoStep(
                 current: self.state,
                 preferredTarget: target,
-                recordRedo: inverse != .alreadyRegistered || eagerRedoStillValid
+                recordRedo: shouldRecordRedo
             )
         else {
-            if inverse == .alreadyRegistered {
+            if case .alreadyRegistered = inverse {
                 originatingManager?.removeAllActions(withTarget: target)
                 let targetID = ObjectIdentifier(target)
                 if stepManagers[targetID]?.manager === originatingManager
@@ -867,7 +922,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         {
             previousOwner.removeAllActions(withTarget: step.target)
         }
-        if inverse == .none || (inverse == .alreadyRegistered && !eagerRedoStillValid) {
+        if dropInverseTarget {
             stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
             if step.target !== target {
                 let targetID = ObjectIdentifier(target)
@@ -879,7 +934,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             }
         }
         applyRestored(step.state)
-        if inverse == .registerNow, let originatingManager {
+        if case .registerNow = inverse, let originatingManager {
             registerPlatformStep(target: step.target, on: originatingManager) { store, redoManager in
                 store.performPlatformRedo(target: step.target, from: redoManager)
             }
@@ -891,10 +946,20 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         from originatingManager: UndoManager?,
         inverse: InverseRegistration
     ) {
+        let dropInverseTarget: Bool
+        switch inverse {
+        case .alreadyRegistered(let token):
+            pendingEagerInverses.removeAll { $0 === token }
+            dropInverseTarget = token.isInvalidated
+        case .none:
+            dropInverseTarget = true
+        case .registerNow:
+            dropInverseTarget = false
+        }
         guard let undoPlugin = self.undoPlugin,
             let step = undoPlugin.redoStep(current: self.state, preferredTarget: target)
         else {
-            if inverse == .alreadyRegistered {
+            if case .alreadyRegistered = inverse {
                 originatingManager?.removeAllActions(withTarget: target)
                 let targetID = ObjectIdentifier(target)
                 if stepManagers[targetID]?.manager === originatingManager
@@ -916,11 +981,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         {
             previousOwner.removeAllActions(withTarget: step.target)
         }
-        if inverse == .none {
+        if dropInverseTarget {
             stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
+            if step.target !== target {
+                let targetID = ObjectIdentifier(target)
+                if stepManagers[targetID]?.manager === originatingManager
+                    || stepManagers[targetID]?.manager == nil
+                {
+                    stepManagers.removeValue(forKey: targetID)
+                }
+            }
         }
         applyRestored(step.state)
-        if inverse == .registerNow, let originatingManager {
+        if case .registerNow = inverse, let originatingManager {
             registerPlatformStep(target: step.target, on: originatingManager) { store, undoManager in
                 store.performPlatformUndo(target: step.target, from: undoManager)
             }
@@ -929,8 +1002,11 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 
     private func removePlatformActions(for targets: [UndoPlugin<State, Action>.UndoStepTarget]) {
         for target in targets {
+            for entry in pendingEagerInverses where entry.target === target {
+                entry.isInvalidated = true
+            }
+            pendingEagerInverses.removeAll { $0.target === target }
             let id = ObjectIdentifier(target)
-            pendingEagerRedoInverses.removeValue(forKey: id)
             if let tracked = stepManagers.removeValue(forKey: id) {
                 tracked.manager?.removeAllActions(withTarget: target)
             } else {
@@ -981,15 +1057,18 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         let manager = explicitManager ?? self.undoManager
         guard let manager else { return }
         if !manager.isUndoing && !manager.isRedoing {
-            let invalidated = pendingEagerRedoInverses.compactMap { id, entry -> ObjectIdentifier? in
-                (entry.managerBox.manager == nil || entry.managerBox.manager === manager) ? id : nil
-            }
-            for id in invalidated {
-                pendingEagerRedoInverses.removeValue(forKey: id)
+            for entry in pendingEagerInverses
+            where entry.kind == .redo
+                && !entry.isConsumedByPlatform
+                && (entry.managerBox.manager == nil || entry.managerBox.manager === manager)
+            {
+                entry.isInvalidated = true
+                let id = ObjectIdentifier(entry.target)
                 if stepManagers[id]?.manager === manager || stepManagers[id]?.manager == nil {
                     stepManagers.removeValue(forKey: id)
                 }
             }
+            pendingEagerInverses.removeAll { $0.isInvalidated }
         }
         stepManagers[ObjectIdentifier(target)] = WeakUndoManagerBox(manager: manager)
         manager.registerUndo(withTarget: target) { [weak self, weak manager] _ in

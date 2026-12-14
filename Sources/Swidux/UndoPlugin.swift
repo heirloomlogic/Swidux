@@ -114,6 +114,9 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     /// Whether there is a state to redo to.
     public var canRedo: Bool { !redoStack.isEmpty }
 
+    package var undoCount: Int { undoStack.count - undoHead }
+    package var redoCount: Int { redoStack.count }
+
     /// Snapshots pushed so far. The store compares it across a dispatch to
     /// learn whether that dispatch opened a new undo step — `canUndo` can't
     /// tell, and neither can the stack's depth once it's capped at `maxDepth`.

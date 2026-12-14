@@ -71,8 +71,8 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
 
     /// Creates a service that fetches the feature-flags JSON from `url`.
     ///
-    /// The URL must be HTTPS (`http` is allowed only for `localhost` /
-    /// `127.0.0.1` development servers) — flags gate features and rollouts,
+    /// The URL must be HTTPS (`http` is allowed only for `localhost`,
+    /// `127.0.0.1`, or `::1` development servers) — flags gate features and rollouts,
     /// so the channel must not be tamperable in transit, regardless of the
     /// host app's ATS configuration.
     ///

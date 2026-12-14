@@ -245,8 +245,6 @@ package final class FetchFailureLog: Sendable {
         return String(result)
     }
 
-    private static let maxSchemeScalars = 32
-
     private static func isSchemeStart(_ code: UInt32) -> Bool {
         (code >= 0x41 && code <= 0x5A) || (code >= 0x61 && code <= 0x7A)
     }
@@ -278,26 +276,22 @@ package final class FetchFailureLog: Sendable {
     ) -> Range<String.Index>? {
         var index = start
         var scanned = 0
-        let scanLimit = maxPrefixScalars + maxSchemeScalars
-        while index < scalars.endIndex, scanned <= scanLimit {
-            if let afterSlashes = hasSchemeSlashes(in: scalars, at: index) {
-                var schemeStart = index
-                var walked = 0
-                while schemeStart > start, walked < maxSchemeScalars {
-                    let prev = scalars.index(before: schemeStart)
-                    guard isSchemeScalar(scalars[prev].value) else { break }
-                    schemeStart = prev
-                    walked += 1
+        var firstAlphaInRun: String.Index?
+        while index < scalars.endIndex {
+            if let afterSlashes = hasSchemeSlashes(in: scalars, at: index),
+                let schemeStart = firstAlphaInRun
+            {
+                return schemeStart..<afterSlashes
+            }
+            guard firstAlphaInRun != nil || scanned < maxPrefixScalars else { return nil }
+            let code = scalars[index].value
+            if isSchemeScalar(code) {
+                if firstAlphaInRun == nil, isSchemeStart(code) {
+                    if scanned >= maxPrefixScalars { return nil }
+                    firstAlphaInRun = index
                 }
-                while schemeStart < index, !isSchemeStart(scalars[schemeStart].value) {
-                    schemeStart = scalars.index(after: schemeStart)
-                }
-                if schemeStart < index {
-                    if scalars.distance(from: start, to: schemeStart) > maxPrefixScalars {
-                        return nil
-                    }
-                    return schemeStart..<afterSlashes
-                }
+            } else {
+                firstAlphaInRun = nil
             }
             index = scalars.index(after: index)
             scanned += 1
@@ -311,10 +305,8 @@ package final class FetchFailureLog: Sendable {
     ) -> String.Index? {
         guard start < scalars.endIndex, isSchemeStart(scalars[start].value) else { return nil }
         var idx = scalars.index(after: start)
-        var length = 1
-        while idx < scalars.endIndex, length < maxSchemeScalars, isSchemeScalar(scalars[idx].value) {
+        while idx < scalars.endIndex, isSchemeScalar(scalars[idx].value) {
             idx = scalars.index(after: idx)
-            length += 1
         }
         return hasSchemeSlashes(in: scalars, at: idx)
     }

@@ -364,5 +364,20 @@ struct FetchFailureLogTests {
                 #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
             }
         }
+
+        // Schemes longer than 32 scalars (including trailing 32 chars without letters) are still scrubbed.
+        let longSchemeCases = [
+            "app-12345678-1234-5678-9012-123456789012://user:s3cret@host.test/cb?token=tok",
+            "https://ok.test/a,app-12345678-1234-5678-9012-123456789012://user:s3cret@host.test/b?api_key=xyz",
+        ]
+        for raw in longSchemeCases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            #expect(summary.contains("app-12345678-1234-5678-9012-123456789012://host.test/"))
+            for secret in ["user", "s3cret", "token", "tok", "api_key", "xyz"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
     }
 }

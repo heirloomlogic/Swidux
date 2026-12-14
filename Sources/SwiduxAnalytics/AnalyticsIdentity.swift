@@ -5,12 +5,13 @@
 
 /// Declarative source-of-truth for the active user's identity.
 ///
-/// When configured on ``AnalyticsPlugin``, both closures are re-evaluated
-/// each non-analytics dispatch as pure functions of state. The plugin
-/// diffs their return values and fires `service.identify` whenever
-/// `userID` or `userProperties` changes, and `service.reset` when
-/// `userID` transitions to `nil`. There's no separate "identify on
-/// transition" moment — derived people-properties (subscription tier,
+/// When configured on ``AnalyticsPlugin``, both closures are re-evaluated as
+/// pure functions of state on each non-analytics dispatch (`afterReduce`),
+/// before explicit `.track` / `.screenView` / `.screenEntered` actions, and
+/// after `.setOptedOut(false)`. The plugin diffs their return values and fires
+/// `service.identify` whenever `userID` or `userProperties` changes, and
+/// `service.reset` when `userID` transitions to `nil`. There's no separate
+/// "identify on transition" moment — derived people-properties (subscription tier,
 /// paywall entitlements, feature flags) are sent with each change. A key
 /// that `userProperties` stops returning is omitted from the next
 /// `identify`, not deleted; return ``AnalyticsValue/null`` for it to
@@ -29,8 +30,9 @@ public struct AnalyticsIdentity<State>: Sendable {
     public let userID: @MainActor (State) -> String?
 
     /// Returns the people-properties to attach when identifying. Re-evaluated
-    /// every non-analytics dispatch; `identify` re-fires whenever the
-    /// returned dictionary differs from the last value sent.
+    /// on non-analytics dispatches, before explicit `.track` / `.screenView` /
+    /// `.screenEntered` actions, and after `.setOptedOut(false)`; `identify`
+    /// re-fires whenever the returned dictionary differs from the last value sent.
     public let userProperties: @MainActor (State) -> [String: AnalyticsValue]
 
     private let evaluator: (@MainActor (State) -> IdentityEvaluation)?

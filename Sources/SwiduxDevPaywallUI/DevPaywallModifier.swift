@@ -254,6 +254,7 @@ public struct DevPaywallView: View {
             async let refresh = service.refreshShouldFail
             async let delay = service.artificialDelay
             let (nextRestore, nextRefresh, nextDelay) = await (restore, refresh, delay)
+            guard !Task.isCancelled else { return }
             if !editedRestoreFail { restoreShouldFail = nextRestore }
             if !editedRefreshFail { refreshShouldFail = nextRefresh }
             if !editedDelay { delaySeconds = max(0, Self.seconds(of: nextDelay)) }
