@@ -92,7 +92,7 @@ enum AppAction: Sendable {
 Start the observation stream once from your root view's `.task`, and return a write `Effect` whenever the user mutates data:
 
 ```swift
-private struct ObserveNotesID: Hashable, Sendable {}
+private nonisolated struct ObserveNotesID: Hashable, Sendable {}
 
 struct AppReducer: SwiduxReducer {
     func reduce(

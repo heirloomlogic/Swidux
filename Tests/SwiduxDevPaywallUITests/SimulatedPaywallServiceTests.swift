@@ -355,38 +355,29 @@ struct SimulatedPaywallServiceIntegrationTests {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let expiry = start.addingTimeInterval(600)
         let clock = Mutex(start)
-        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
-        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let sleepGate = TestSleepGate()
+        defer { Task { await sleepGate.release() } }
         let service = SimulatedPaywallService(
             now: { clock.withLock { $0 } },
-            sleep: { _ in
-                try await withCheckedThrowingContinuation { continuation in
-                    sleepGate.withLock { $0 = continuation }
-                    sleepStarted.withLock {
-                        $0?.resume()
-                        $0 = nil
-                    }
-                }
-            }
+            sleep: { _ in try await sleepGate.wait() }
         )
 
-        var iterator = service.customerInfoStream().makeAsyncIterator()
-        _ = await iterator.next()  // initial free snapshot
+        let reader = TestSnapshotStream()
+        defer { Task { await reader.stop() } }
+        await reader.start(service.customerInfoStream())
+        _ = try await reader.next()  // initial free snapshot
 
-        await withCheckedContinuation { started in
-            sleepStarted.withLock { $0 = started }
-            Task { await service.grantTrial(duration: .seconds(600)) }
-        }
-        let active = await iterator.next()
+        let grantTask = Task { await service.grantTrial(duration: .seconds(600)) }
+        defer { grantTask.cancel() }
+        try await sleepGate.waitUntilSleeping()
+        await grantTask.value
+        let active = try await reader.next()
         #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
 
         clock.withLock { $0 = expiry.addingTimeInterval(1) }
-        sleepGate.withLock {
-            $0?.resume()
-            $0 = nil
-        }
+        await sleepGate.release()
 
-        let expired = await iterator.next()
+        let expired = try await reader.next()
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
@@ -396,39 +387,30 @@ struct SimulatedPaywallServiceIntegrationTests {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let expiry = start.addingTimeInterval(600)
         let clock = Mutex(start)
-        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
-        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let sleepGate = TestSleepGate()
+        defer { Task { await sleepGate.release() } }
         let service = SimulatedPaywallService(
             now: { clock.withLock { $0 } },
-            sleep: { _ in
-                try await withCheckedThrowingContinuation { continuation in
-                    sleepGate.withLock { $0 = continuation }
-                    sleepStarted.withLock {
-                        $0?.resume()
-                        $0 = nil
-                    }
-                }
-            }
+            sleep: { _ in try await sleepGate.wait() }
         )
 
-        var iterator = service.customerInfoStream().makeAsyncIterator()
-        _ = await iterator.next()
+        let reader = TestSnapshotStream()
+        defer { Task { await reader.stop() } }
+        await reader.start(service.customerInfoStream())
+        _ = try await reader.next()
 
-        await withCheckedContinuation { started in
-            sleepStarted.withLock { $0 = started }
-            Task { await service.grantTrial(duration: .seconds(600)) }
-        }
-        let active = await iterator.next()
+        let grantTask = Task { await service.grantTrial(duration: .seconds(600)) }
+        defer { grantTask.cancel() }
+        try await sleepGate.waitUntilSleeping()
+        await grantTask.value
+        let active = try await reader.next()
         #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
 
         // Simulate user rolling the system clock back by 2 hours while trial timer sleeps.
         clock.withLock { $0 = start.addingTimeInterval(-7_200) }
-        sleepGate.withLock {
-            $0?.resume()
-            $0 = nil
-        }
+        await sleepGate.release()
 
-        let expired = await iterator.next()
+        let expired = try await reader.next()
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
@@ -440,30 +422,24 @@ struct SimulatedPaywallServiceIntegrationTests {
         let clock = Mutex(start)
         let monotonicBase = ContinuousClock.now
         let monotonicClock = Mutex(monotonicBase)
-        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
-        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let sleepGate = TestSleepGate()
+        defer { Task { await sleepGate.release() } }
         let service = SimulatedPaywallService(
             now: { clock.withLock { $0 } },
-            sleep: { _ in
-                try await withCheckedThrowingContinuation { continuation in
-                    sleepGate.withLock { $0 = continuation }
-                    sleepStarted.withLock {
-                        $0?.resume()
-                        $0 = nil
-                    }
-                }
-            },
+            sleep: { _ in try await sleepGate.wait() },
             monotonicNow: { monotonicClock.withLock { $0 } }
         )
 
-        var iterator = service.customerInfoStream().makeAsyncIterator()
-        _ = await iterator.next()
+        let reader = TestSnapshotStream()
+        defer { Task { await reader.stop() } }
+        await reader.start(service.customerInfoStream())
+        _ = try await reader.next()
 
-        await withCheckedContinuation { started in
-            sleepStarted.withLock { $0 = started }
-            Task { await service.grantTrial(duration: .seconds(3_600)) }
-        }
-        let active = await iterator.next()
+        let grantTask = Task { await service.grantTrial(duration: .seconds(3_600)) }
+        defer { grantTask.cancel() }
+        try await sleepGate.waitUntilSleeping()
+        await grantTask.value
+        let active = try await reader.next()
         #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
 
         // During a 3600s monotonic sleep, user rewinds wall clock by 59m back to start + 60s.
@@ -471,12 +447,9 @@ struct SimulatedPaywallServiceIntegrationTests {
         // and reset remainingBudget infinitely.
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
         clock.withLock { $0 = start.addingTimeInterval(60) }
-        sleepGate.withLock {
-            $0?.resume()
-            $0 = nil
-        }
+        await sleepGate.release()
 
-        let expired = await iterator.next()
+        let expired = try await reader.next()
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
@@ -488,43 +461,215 @@ struct SimulatedPaywallServiceIntegrationTests {
         let clock = Mutex(start)
         let monotonicBase = ContinuousClock.now
         let monotonicClock = Mutex(monotonicBase)
-        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
-        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let sleepGate = TestSleepGate()
+        defer { Task { await sleepGate.release() } }
         let service = SimulatedPaywallService(
             now: { clock.withLock { $0 } },
-            sleep: { _ in
-                try await withCheckedThrowingContinuation { continuation in
-                    sleepGate.withLock { $0 = continuation }
-                    sleepStarted.withLock {
-                        $0?.resume()
-                        $0 = nil
-                    }
-                }
-            },
+            sleep: { _ in try await sleepGate.wait() },
             monotonicNow: { monotonicClock.withLock { $0 } }
         )
 
-        var iterator = service.customerInfoStream().makeAsyncIterator()
-        _ = await iterator.next()
+        let reader = TestSnapshotStream()
+        defer { Task { await reader.stop() } }
+        await reader.start(service.customerInfoStream())
+        _ = try await reader.next()
 
-        await withCheckedContinuation { started in
-            sleepStarted.withLock { $0 = started }
-            Task { await service.grantTrial(duration: .seconds(3_600)) }
-        }
-        let active = await iterator.next()
+        let grantTask = Task { await service.grantTrial(duration: .seconds(3_600)) }
+        defer { grantTask.cancel() }
+        try await sleepGate.waitUntilSleeping()
+        await grantTask.value
+        let active = try await reader.next()
         #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
 
         // Exhaust full 3600s monotonic budget while wall clock rewinds only 30s (< 60s rollback threshold).
         monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
         clock.withLock { $0 = expiry.addingTimeInterval(-30) }
-        sleepGate.withLock {
-            $0?.resume()
-            $0 = nil
-        }
+        await sleepGate.release()
 
-        let expired = await iterator.next()
+        let expired = try await reader.next()
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
+    }
+}
+
+private struct SimulatedPaywallTimeoutError: Error {}
+
+private actor TestSleepGate {
+    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    private var released = false
+
+    func wait() async throws {
+        if released { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if released {
+                    continuation.resume()
+                    return
+                }
+                sleeper = continuation
+                for waiter in waiters.values {
+                    waiter.resume()
+                }
+                waiters.removeAll()
+            }
+        } onCancel: {
+            Task { await self.cancelSleeper() }
+        }
+    }
+
+    func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
+        if sleeper != nil || released { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await self.waitForSleeper(id: waiterID)
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw SimulatedPaywallTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    func release() {
+        released = true
+        sleeper?.resume()
+        sleeper = nil
+        for waiter in waiters.values {
+            waiter.resume()
+        }
+        waiters.removeAll()
+    }
+
+    private func waitForSleeper(id waiterID: UUID) async throws {
+        if sleeper != nil || released { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if sleeper != nil || released {
+                    continuation.resume()
+                    return
+                }
+                waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelSleeper() {
+        sleeper?.resume(throwing: CancellationError())
+        sleeper = nil
+    }
+
+    private func cancelWaiter(id waiterID: UUID) {
+        waiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
+    }
+}
+
+private actor TestSnapshotStream {
+    private var buffered: [EntitlementSnapshot] = []
+    private var finished = false
+    private var waiter: (id: UUID, continuation: CheckedContinuation<EntitlementSnapshot?, any Error>)?
+    private var consumer: Task<Void, Never>?
+
+    func start(_ stream: AsyncStream<EntitlementSnapshot>) {
+        consumer = Task {
+            for await snapshot in stream {
+                self.push(snapshot)
+            }
+            self.markFinished()
+        }
+    }
+
+    func stop() {
+        consumer?.cancel()
+        consumer = nil
+        markFinished()
+    }
+
+    func next(timeout: Duration = .seconds(5)) async throws -> EntitlementSnapshot? {
+        if !buffered.isEmpty {
+            return buffered.removeFirst()
+        }
+        if finished {
+            return nil
+        }
+        let waiterID = UUID()
+        return try await withThrowingTaskGroup(of: EntitlementSnapshot?.self) { group in
+            group.addTask { try await self.waitNext(id: waiterID) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw SimulatedPaywallTimeoutError()
+            }
+            defer { group.cancelAll() }
+            guard let nextValue = try await group.next() else {
+                throw SimulatedPaywallTimeoutError()
+            }
+            return nextValue
+        }
+    }
+
+    private func waitNext(id waiterID: UUID) async throws -> EntitlementSnapshot? {
+        if !buffered.isEmpty {
+            return buffered.removeFirst()
+        }
+        if finished {
+            return nil
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<EntitlementSnapshot?, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if !buffered.isEmpty {
+                    continuation.resume(returning: buffered.removeFirst())
+                    return
+                }
+                if finished {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                waiter = (waiterID, continuation)
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    private func push(_ snapshot: EntitlementSnapshot) {
+        if let current = waiter {
+            waiter = nil
+            current.continuation.resume(returning: snapshot)
+        } else {
+            buffered.append(snapshot)
+        }
+    }
+
+    private func markFinished() {
+        finished = true
+        if let current = waiter {
+            waiter = nil
+            current.continuation.resume(returning: nil)
+        }
+    }
+
+    private func cancelWaiter(id waiterID: UUID) {
+        guard let current = waiter, current.id == waiterID else { return }
+        waiter = nil
+        current.continuation.resume(throwing: CancellationError())
     }
 }
 
