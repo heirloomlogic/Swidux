@@ -1468,6 +1468,7 @@ struct StoreKitPaywallServiceTests {
         // Yield briefly and ensure the mock service did not schedule an expiry spin.
         try await Task.sleep(for: .milliseconds(30))
         #expect(sleepCalls.withLock { $0 } == 0)
+        withExtendedLifetime(iterator) {}
 
         let publicMock = StoreKitPaywallService.mock(
             trial: .active(startedAt: pastStart, expiresAt: pastEnd)
@@ -1666,10 +1667,9 @@ struct StoreKitPaywallServiceTests {
                 received.withLock { $0.append(snapshot) }
             }
         }
-        while await backend.gracePeriodCheckCount == 0 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try await Task.sleep(for: .milliseconds(25))
+        try await waitForCondition { await storeKit.activeContinuationCount > 0 }
+        #expect(await backend.gracePeriodCheckCount > 0)
+        await Task.yield()
         streamTask.cancel()
         await streamTask.value
 
@@ -3150,7 +3150,7 @@ struct StoreKitPaywallServiceTests {
         let kv2 = InMemoryKeyValueStore()
         _ = kv2.setValue(start2, for: .storeKitTrialStartDate)
         let gate2 = SleepGate()
-        let retrySleepReached = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let retrySleepReached = SleepGate()
         let sleepCallCount = Mutex(0)
         let backend2 = FakeStoreKitBackend(
             entitlements: [
@@ -3176,10 +3176,7 @@ struct StoreKitPaywallServiceTests {
                     return c
                 }
                 guard call == 1 else {
-                    retrySleepReached.withLock {
-                        $0?.resume()
-                        $0 = nil
-                    }
+                    await retrySleepReached.release()
                     throw CancellationError()
                 }
                 try await gate2.wait()
@@ -3194,11 +3191,10 @@ struct StoreKitPaywallServiceTests {
         await backend2.setGracePeriodError(URLError(.notConnectedToInternet))
         mono2.withLock { $0 = monoBase2.advanced(by: .seconds(3_600)) }
         clock2.withLock { $0 = start2.addingTimeInterval(23 * 3_600 + 60) }
-        await withCheckedContinuation { cont in
-            retrySleepReached.withLock { $0 = cont }
-            Task { await gate2.release() }
-        }
+        await gate2.release()
+        try await retrySleepReached.wait(timeout: .seconds(5))
         #expect(kv2.value(.storeKitTrialLastSeenDate) == expiresAt2)
+        withExtendedLifetime(iter2) {}
     }
 
     @Test("sub-tolerance clock rollback and throttled writes cannot resurrect an expired trial")

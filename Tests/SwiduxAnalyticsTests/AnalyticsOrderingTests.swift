@@ -53,15 +53,19 @@ extension AnalyticsPluginTests {
     }
 
     @Test("Opting out removes queued calls at once while the service is stalled")
-    func optOutFreesQueuedCallsBehindStalledService() async {
+    func optOutFreesQueuedCallsBehindStalledService() async throws {
         let service = StallingAnalyticsService()
         let plugin = makePlugin(
             service: service,
             mapper: .init { _, _ in [AnalyticsEvent("mapped")] },
             onConsentChange: { await service.setOptedOut($0) })
+        defer {
+            plugin.cancel()
+            Task { await service.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stalled"))))
-        await service.trackStarted()
+        try await service.trackStarted()
 
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("explicit"))))
         _ = plugin.reduce(state: &state, action: .analytics(.screenView("Home")))
@@ -80,7 +84,7 @@ extension AnalyticsPluginTests {
     }
 
     @Test("A call queued behind a slow opt-in hook is dropped by a later opt-out")
-    func callBehindOptInHookDroppedByLaterOptOut() async {
+    func callBehindOptInHookDroppedByLaterOptOut() async throws {
         let service = RecordingAnalyticsService()
         let entered = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
@@ -92,12 +96,17 @@ extension AnalyticsPluginTests {
                 entered.continuation.yield()
                 for await _ in release.stream { break }
             })
+        defer {
+            release.continuation.finish()
+            entered.continuation.finish()
+            plugin.cancel()
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
-        for await _ in entered.stream { break }
+        try await waitForSignal(entered.stream)
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("gated"))))
         // Give the worker a chance to run; it must leave the call queued while the hook is out.
-        try? await poll(until: { plugin.queuedCallCount == 0 }, timeout: .milliseconds(50))
+        _ = try? await poll(until: { plugin.queuedCallCount == 0 }, timeout: .milliseconds(50))
         #expect(plugin.queuedCallCount == 1)
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         release.continuation.yield()
@@ -107,12 +116,16 @@ extension AnalyticsPluginTests {
     }
 
     @Test("Identity calls survive overflow; the oldest queued track is dropped")
-    func identityCallsSurviveOverflow() async {
+    func identityCallsSurviveOverflow() async throws {
         let service = StallingAnalyticsService()
         let plugin = makePlugin(service: service, identity: AnalyticsIdentity(userID: \.userID))
+        defer {
+            plugin.cancel()
+            Task { await service.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stalled"))))
-        await service.trackStarted()
+        try await service.trackStarted()
 
         let capacity = ServiceCallQueue.droppableCapacity
         state.userID = "u1"
@@ -137,7 +150,7 @@ extension AnalyticsPluginTests {
     }
 
     @Test("Consent withdrawal bypasses a stalled tracking call")
-    func consentBypassesBlockedTracking() async {
+    func consentBypassesBlockedTracking() async throws {
         let service = StallingAnalyticsService()
         let consentDone = AsyncStream<Void>.makeStream()
         let plugin = makePlugin(
@@ -147,11 +160,16 @@ extension AnalyticsPluginTests {
                 consentDone.continuation.yield()
             }
         )
+        defer {
+            consentDone.continuation.finish()
+            plugin.cancel()
+            Task { await service.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("blocked"))))
-        await service.trackStarted()
+        try await service.trackStarted()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
-        for await _ in consentDone.stream { break }
+        try await waitForSignal(consentDone.stream)
         #expect(await service.log == ["track", "consent(true)"])
         await service.release()
         await plugin.flush()
@@ -159,12 +177,16 @@ extension AnalyticsPluginTests {
     }
 
     @Test("Opt-in behind a stalled call waits for the opt-out's reset")
-    func optInWaitsForOptOutReset() async {
+    func optInWaitsForOptOutReset() async throws {
         let service = StallingAnalyticsService()
         let plugin = makePlugin(service: service, onConsentChange: { await service.setOptedOut($0) })
+        defer {
+            plugin.cancel()
+            Task { await service.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stalled"))))
-        await service.trackStarted()
+        try await service.trackStarted()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
         await plugin.flush(timeout: .milliseconds(50))
@@ -177,12 +199,16 @@ extension AnalyticsPluginTests {
     }
 
     @Test("An opt-in still queued is dropped by a later opt-out")
-    func queuedOptInDroppedByLaterOptOut() async {
+    func queuedOptInDroppedByLaterOptOut() async throws {
         let service = StallingAnalyticsService()
         let plugin = makePlugin(service: service, onConsentChange: { await service.setOptedOut($0) })
+        defer {
+            plugin.cancel()
+            Task { await service.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("stalled"))))
-        await service.trackStarted()
+        try await service.trackStarted()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
@@ -194,7 +220,7 @@ extension AnalyticsPluginTests {
     }
 
     @Test("An opt-out waits for an opt-in hook that is still running")
-    func optOutWaitsForRunningOptInHook() async {
+    func optOutWaitsForRunningOptInHook() async throws {
         let service = RecordingAnalyticsService()
         let entered = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
@@ -208,9 +234,14 @@ extension AnalyticsPluginTests {
                 // Logged on completion: what matters is which call the SDK finishes last.
                 await service.setOptedOut(optedOut)
             })
+        defer {
+            release.continuation.finish()
+            entered.continuation.finish()
+            plugin.cancel()
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
-        for await _ in entered.stream { break }
+        try await waitForSignal(entered.stream)
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         await plugin.flush(timeout: .milliseconds(50))
         release.continuation.yield()
@@ -220,7 +251,7 @@ extension AnalyticsPluginTests {
     }
 
     @Test("cancel() during slow opt-in hook preserves ordering before opt-out and protects in-flight reset")
-    func cancelPreservesConsentOrderAndInFlightReset() async {
+    func cancelPreservesConsentOrderAndInFlightReset() async throws {
         let service = RecordingAnalyticsService()
         let optInEntered = AsyncStream<Void>.makeStream()
         let optInGate = ConsentGrantGate()
@@ -237,9 +268,14 @@ extension AnalyticsPluginTests {
                 events.withLock { $0.append("end(\(optedOut))") }
             }
         )
+        defer {
+            optInGate.release()
+            optInEntered.continuation.finish()
+            plugin.cancel()
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
-        for await _ in optInEntered.stream { break }
+        try await waitForSignal(optInEntered.stream)
 
         // Cancelling effects mid opt-in hook must not let a subsequent opt-out overtake it.
         plugin.cancel()
@@ -254,9 +290,13 @@ extension AnalyticsPluginTests {
         // An in-flight reset is never cancelled by plugin.cancel().
         let resetService = InFlightResetCancelsService()
         let resetPlugin = makePlugin(service: resetService)
+        defer {
+            resetPlugin.cancel()
+            Task { await resetService.release() }
+        }
         var resetState = TestState()
         _ = resetPlugin.reduce(state: &resetState, action: .analytics(.reset))
-        await resetService.waitUntilStarted()
+        try await resetService.waitUntilStarted()
         resetPlugin.cancel()
         await resetService.release()
         await resetPlugin.flush()
@@ -265,15 +305,19 @@ extension AnalyticsPluginTests {
     }
 
     @Test("Evicting unconfirmed identify from ServiceCallQueue triggers resync on next auto-identify")
-    func evictingUnconfirmedIdentifyTriggersResync() async {
+    func evictingUnconfirmedIdentifyTriggersResync() async throws {
         let stalledService = StallingAnalyticsService()
         let plugin = makePlugin(
             service: stalledService,
             identity: AnalyticsIdentity<TestState>(userID: \.userID)
         )
+        defer {
+            plugin.cancel()
+            Task { await stalledService.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("blocker"))))
-        await stalledService.trackStarted()
+        try await stalledService.trackStarted()
 
         state.userID = "user-evicted"
         plugin.afterReduce(state: &state, action: .unrelated)
@@ -297,7 +341,7 @@ extension AnalyticsPluginTests {
     }
 
     @Test("Events following opt-in wait for the SDK consent hook")
-    func optInWaitsForConsent() async {
+    func optInWaitsForConsent() async throws {
         let service = RecordingAnalyticsService()
         let entered = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
@@ -307,9 +351,14 @@ extension AnalyticsPluginTests {
                 entered.continuation.yield()
                 for await _ in release.stream { break }
             })
+        defer {
+            release.continuation.finish()
+            entered.continuation.finish()
+            plugin.cancel()
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
-        for await _ in entered.stream { break }
+        try await waitForSignal(entered.stream)
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("after opt-in"))))
         await plugin.flush(timeout: .milliseconds(50))
         #expect(await service.trackedEvents.isEmpty)
@@ -319,12 +368,16 @@ extension AnalyticsPluginTests {
     }
 
     @Test("cancel() serializes retiring identify worker before post-cancel opt-out reset")
-    func cancelSerializesRetiringIdentifyBeforeOptOutReset() async {
+    func cancelSerializesRetiringIdentifyBeforeOptOutReset() async throws {
         let service = IdentifyThenResetOrderService()
         let plugin = makePlugin(service: service)
+        defer {
+            plugin.cancel()
+            Task { await service.releaseIdentify() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "u1")))
-        await service.waitUntilIdentifyStarted()
+        try await service.waitUntilIdentifyStarted()
 
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         plugin.cancel()
@@ -335,15 +388,19 @@ extension AnalyticsPluginTests {
     }
 
     @Test("evicting explicit .identify clears explicitIdentityPin so auto-identify resyncs")
-    func evictingExplicitIdentifyClearsExplicitIdentityPin() async {
+    func evictingExplicitIdentifyClearsExplicitIdentityPin() async throws {
         let stalledService = StallingAnalyticsService()
         let plugin = makePlugin(
             service: stalledService,
             identity: AnalyticsIdentity<TestState>(userID: \.userID)
         )
+        defer {
+            plugin.cancel()
+            Task { await stalledService.release() }
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("blocker"))))
-        await stalledService.trackStarted()
+        try await stalledService.trackStarted()
 
         state.userID = "derived-user"
         _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "explicit-user")))
@@ -380,20 +437,26 @@ extension AnalyticsPluginTests {
                 }
             }
         )
+        defer {
+            gate.release()
+            grantEntered.continuation.finish()
+            plugin.cancel()
+        }
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
-        for await _ in grantEntered.stream { break }
+        try await waitForSignal(grantEntered.stream)
 
         plugin.cancel()
         let flushTask = Task { @MainActor in
             await plugin.flush()
             return grantFinished.withLock { $0 }
         }
-        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
+        defer { flushTask.cancel() }
+        try #require(await poll(until: { plugin.parkedFlushWaiterCount == 1 }))
         #expect(grantFinished.withLock { $0 } == false)
 
         gate.release()
-        #expect(await flushTask.value == true)
+        #expect(try await awaitWithTimeout(task: flushTask) == true)
     }
 
     @Test("afterReduce without identity resets ExtractionCacheStage on interrupted sequence")
@@ -418,15 +481,19 @@ extension AnalyticsPluginTests {
 private actor IdentifyThenResetOrderService: AnalyticsService {
     private(set) var events: [String] = []
     private var started = false
-    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
     private var releaseWaiter: CheckedContinuation<Void, Never>?
 
-    func waitUntilIdentifyStarted() async {
-        guard !started else { return }
-        await withCheckedContinuation { startWaiter = $0 }
+    func waitUntilIdentifyStarted(timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !started {
+            guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func releaseIdentify() {
+        released = true
         releaseWaiter?.resume()
         releaseWaiter = nil
     }
@@ -438,9 +505,15 @@ private actor IdentifyThenResetOrderService: AnalyticsService {
     func identify(userID: String, properties: [String: AnalyticsValue]) async {
         events.append("identify.start")
         started = true
-        startWaiter?.resume()
-        startWaiter = nil
-        await withCheckedContinuation { releaseWaiter = $0 }
+        if !released {
+            await withCheckedContinuation { continuation in
+                if released {
+                    continuation.resume()
+                } else {
+                    releaseWaiter = continuation
+                }
+            }
+        }
         events.append("identify.end")
     }
 
@@ -482,16 +555,20 @@ private final class ConsentGrantGate: Sendable {
 
 private actor InFlightResetCancelsService: AnalyticsService {
     private var started = false
-    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
     private var releaseWaiter: CheckedContinuation<Void, Never>?
     private(set) var wasCancelled = false
 
-    func waitUntilStarted() async {
-        guard !started else { return }
-        await withCheckedContinuation { startedWaiter = $0 }
+    func waitUntilStarted(timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !started {
+            guard ContinuousClock.now < deadline else { throw AnalyticsTestTimeoutError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func release() {
+        released = true
         releaseWaiter?.resume()
         releaseWaiter = nil
     }
@@ -502,12 +579,18 @@ private actor InFlightResetCancelsService: AnalyticsService {
 
     func reset() async {
         started = true
-        startedWaiter?.resume()
-        startedWaiter = nil
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { releaseWaiter = $0 }
-        } onCancel: {
-            Task { await self.markCancelled() }
+        if !released {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if released {
+                        continuation.resume()
+                    } else {
+                        releaseWaiter = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.markCancelled() }
+            }
         }
         if Task.isCancelled {
             wasCancelled = true
