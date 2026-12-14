@@ -49,7 +49,7 @@ public import Swidux
 /// Supply `onConsentChange` to bridge the two:
 ///
 /// ```swift
-/// AnalyticsPlugin(
+/// AnalyticsPlugin<AppState, AppAction>(
 ///     state: \.analytics,
 ///     extractAction: { if case .analytics(let a) = $0 { a } else { nil } },
 ///     service: mixpanel,

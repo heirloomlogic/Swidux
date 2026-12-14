@@ -7,8 +7,10 @@ public import Foundation
 
 /// Actions handled by ``FeatureFlagsPlugin``.
 public enum FeatureFlagsAction: Sendable, Equatable, Hashable {
-    /// Trigger a fetch. Debounced against `lastFetchedAt + minInterval`
-    /// when the plugin's `refreshPolicy` is `.automatic`.
+    /// Trigger a fetch. Under `.automatic(minInterval:)`, debounced while both
+    /// wall-clock (`lastFetchedAt`) and in-memory monotonic (`ContinuousClock`)
+    /// elapsed time remain within `minInterval`; backward clock jumps and elapsed
+    /// monotonic windows still refresh.
     case refresh
 
     /// Trigger a fetch unconditionally, bypassing `.automatic` refresh debouncing

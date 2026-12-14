@@ -45,6 +45,7 @@ public enum SimulatedPaywallError: LocalizedError, Sendable, Equatable, Hashable
 /// > as a submission tripwire: replace it with a real `PaywallService` before
 /// > shipping to the App Store.
 public actor SimulatedPaywallService: PaywallService {
+    nonisolated let instanceID = UUID()
     private var current: EntitlementSnapshot
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
     private var trialExpiryTask: Task<Void, Never>?
@@ -456,7 +457,7 @@ public actor SimulatedPaywallService: PaywallService {
                     break
                 }
                 lastWallClock = max(lastWallClock, current)
-                let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
+                let remaining = min(expiresAt.timeIntervalSince(lastWallClock), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
                 let monotonicStart = monotonicNow()
@@ -474,7 +475,7 @@ public actor SimulatedPaywallService: PaywallService {
             guard !Task.isCancelled, let self else { return }
             await self.refreshAfterTrialExpiry(
                 taskID: taskID,
-                forceExpire: clockRollbackDetected || remainingBudget <= 0
+                forceExpire: clockRollbackDetected || remainingBudget <= 0 || lastWallClock >= expiresAt
             )
         }
     }

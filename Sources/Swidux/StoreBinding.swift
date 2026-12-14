@@ -169,7 +169,7 @@ private struct UndoManagerBindingModifier<
             .onAppear {
                 tracker.appear(store: store, undoManager: undoManager)
             }
-            .onChange(of: ObjectIdentifier(store)) { _, _ in
+            .onChange(of: store.instanceID) { _, _ in
                 tracker.update(store: store, undoManager: undoManager)
             }
             .onChange(of: undoManager) { _, newValue in

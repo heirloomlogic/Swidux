@@ -43,7 +43,7 @@ protocol EffectCancellationRegistrar: AnyObject, Sendable {
     func syncDispatch()
     func register(_ scope: ActiveScope, token: UUID, in taskID: UUID, cancelInFlight: Bool, sparing: Set<UUID>)
     func unregister(_ taskID: UUID, scope: UUID)
-    func cancelCancellable(id: AnyHashableSendable)
+    func cancelCancellable(id: AnyHashableSendable, in taskID: UUID, enclosing: Set<UUID>) -> Bool
 }
 
 /// One running `Effect.cancellable(id:)` scope, as the store's registry holds it.

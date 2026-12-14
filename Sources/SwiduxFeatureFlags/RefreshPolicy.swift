@@ -9,7 +9,9 @@ import Foundation
 public enum RefreshPolicy: Sendable, Equatable, Hashable {
     /// Every `.refresh` triggers a fetch. No debouncing.
     case manual
-    /// Debounce against `lastFetchedAt + minInterval`. Default 5 minutes.
+    /// Debounce refreshes while both wall-clock (`0 <= now() - lastFetchedAt < minInterval`)
+    /// and in-memory monotonic (`ContinuousClock`) elapsed time stay within `minInterval`.
+    /// Default 5 minutes.
     case automatic(minInterval: Duration)
 
     /// Default automatic policy: 5-minute debounce.
