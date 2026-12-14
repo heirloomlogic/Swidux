@@ -256,7 +256,14 @@ final class SecureConfigRedirects: NSObject, URLSessionTaskDelegate {
             let host = url.host()?.lowercased(),
             !host.isEmpty,
             url.user == nil,
-            url.password == nil
+            url.password == nil,
+            url.user(percentEncoded: true) == nil,
+            url.password(percentEncoded: true) == nil,
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+            components.user == nil,
+            components.password == nil,
+            components.percentEncodedUser == nil,
+            components.percentEncodedPassword == nil
         else {
             return completionHandler(nil)
         }

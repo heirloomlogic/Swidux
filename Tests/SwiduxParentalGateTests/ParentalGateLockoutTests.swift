@@ -274,6 +274,148 @@ struct ParentalGateLockoutStoreTests {
         let relaunched = ParentalGateState.hydrated(from: kv)
         #expect(relaunched.cooldownUntil == store.parentalGate.cooldownUntil)
     }
+
+    @Test("reboot-reanchored cooldown persists on gate request and resists same-boot clock jump")
+    func rebootReanchoredCooldownPersistsOnRequestAndResistsClockJump() async throws {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        let plugin1 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kv
+        )
+        let store1 = Store(
+            initialState: LockoutStoreRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin1]
+        )
+        defer { store1.cancelEffects() }
+
+        store1.send(.gate(.request(reason: "buy")))
+        store1.send(.gate(.submitAnswer(999)))
+        for _ in 0..<200 {
+            if kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store1.cancelEffects()
+        await store1.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000)
+
+        // Reboot: uptime drops from 5_000 to 50 with 3_540s remaining.
+        let t1 = t0.addingTimeInterval(60)
+        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, systemUptime: 50)
+        #expect(hydrated2.cooldownStartedAtUptime == 50)
+        #expect(hydrated2.cooldownDuration == 3540)
+        #expect(hydrated2.needsLockoutSync == true)
+
+        let plugin2 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t1 },
+            uptime: { 50 },
+            keyValueStore: kv
+        )
+        let store2 = Store(
+            initialState: LockoutStoreRoot(parentalGate: hydrated2),
+            reducer: { _, _ in nil },
+            plugins: [plugin2]
+        )
+        defer { store2.cancelEffects() }
+
+        store2.send(.gate(.request(reason: "buy")))
+        for _ in 0..<200 {
+            if kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50)
+        #expect(kv.value(.parentalGateLockout)?.cooldownDuration == 3540)
+        #expect(store2.parentalGate.needsLockoutSync == false)
+        store2.cancelEffects()
+
+        // Same-boot relaunch after jumping the wall clock +2h must still enforce 3_520s remaining.
+        let jumped = ParentalGateState.hydrated(
+            from: kv,
+            now: t0.addingTimeInterval(7260),
+            systemUptime: 70
+        )
+        #expect(jumped.cooldownUntil == t0.addingTimeInterval(7260 + 3520))
+    }
+
+    @Test("reboot-reanchored cooldown persists on store.flush() even without a gate action")
+    func rebootReanchoredCooldownPersistsOnStoreFlushWithoutGateAction() async throws {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+        let plugin1 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t0 },
+            uptime: { 5_000 },
+            keyValueStore: kv
+        )
+        let store1 = Store(
+            initialState: LockoutStoreRoot(),
+            reducer: { _, _ in nil },
+            plugins: [plugin1]
+        )
+        defer { store1.cancelEffects() }
+
+        store1.send(.gate(.request(reason: "buy")))
+        store1.send(.gate(.submitAnswer(999)))
+        for _ in 0..<200 {
+            if kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store1.cancelEffects()
+        await store1.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000)
+
+        let t1 = t0.addingTimeInterval(60)
+        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, systemUptime: 50)
+        let plugin2 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+            state: \.parentalGate,
+            action: LockoutStoreAction.gate,
+            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+            attemptLimit: 1,
+            cooldown: .seconds(3600),
+            now: { t1 },
+            uptime: { 50 },
+            keyValueStore: kv
+        )
+        let store2 = Store(
+            initialState: LockoutStoreRoot(parentalGate: hydrated2),
+            reducer: { _, _ in nil },
+            plugins: [plugin2]
+        )
+        defer { store2.cancelEffects() }
+
+        await store2.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 50)
+        #expect(kv.value(.parentalGateLockout)?.cooldownDuration == 3540)
+
+        let jumped = ParentalGateState.hydrated(
+            from: kv,
+            now: t0.addingTimeInterval(7260),
+            systemUptime: 70
+        )
+        #expect(jumped.cooldownUntil == t0.addingTimeInterval(7260 + 3520))
+    }
 }
 
 extension ParentalGatePluginTests {
