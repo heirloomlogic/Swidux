@@ -268,7 +268,8 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     /// `UndoStepTarget` and any step evicted past `maxDepth`.
     package func redoStep(
         current: State,
-        preferredTarget: UndoStepTarget? = nil
+        preferredTarget: UndoStepTarget? = nil,
+        recordUndo: Bool = true
     ) -> StepResult? {
         guard let next = redoStack.popLast() else { return nil }
         var resultTarget = next.target
@@ -282,7 +283,7 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
             resultTarget = preferredTarget
         }
         var evicted: UndoStepTarget?
-        if maxDepth > 0 {
+        if recordUndo, maxDepth > 0 {
             undoStack.append(SnapshotEntry(state: current, target: resultTarget))
             if (undoStack.count - undoHead) > maxDepth {
                 if let evictedEntry = undoStack[undoHead] {

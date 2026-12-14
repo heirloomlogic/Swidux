@@ -122,7 +122,7 @@ struct KillswitchBlockerModifier<Blocker: View>: ViewModifier {
         return verdict.openableUpdateURL != nil
     }
 
-    private var effectiveOnUpdate: (@MainActor () -> Void)? {
+    var effectiveOnUpdate: (@MainActor () -> Void)? {
         resolvesOpenableUpdate ? onUpdate : nil
     }
 

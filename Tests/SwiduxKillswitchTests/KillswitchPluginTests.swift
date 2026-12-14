@@ -1060,6 +1060,7 @@ struct KillswitchPluginTests {
         let enteredSave = AsyncStream<Void>.makeStream()
         let secondFetchStarted = AsyncStream<Void>.makeStream()
         let allowSaveToFinish = DispatchSemaphore(value: 0)
+        let saveWaitResult = Mutex<DispatchTimeoutResult?>(nil)
         let raceService = KillswitchService(
             fetch: {
                 let call = callIndex.withLock { c -> Int in
@@ -1082,7 +1083,8 @@ struct KillswitchPluginTests {
                 }
                 if isFirstSave {
                     enteredSave.continuation.yield()
-                    _ = allowSaveToFinish.wait(timeout: .now() + .seconds(2))
+                    let waitResult = allowSaveToFinish.wait(timeout: .now() + .seconds(5))
+                    saveWaitResult.withLock { $0 = waitResult }
                 }
                 raceDisk.withLock { $0 = config }
                 savedOrder.withLock { $0.append("end:\(version)") }
@@ -1108,10 +1110,18 @@ struct KillswitchPluginTests {
         }
         raceStore.send(.killswitch(.fetch))
         for await _ in enteredSave.stream { break }
+        racePlugin.failureLog.failed(URLError(.timedOut), endpoint: nil)
         raceStore.send(.killswitch(.forceFetch))
         for await _ in secondFetchStarted.stream { break }
+        for _ in 0..<200 where racePlugin.failureLog.lastLogged != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(racePlugin.failureLog.lastLogged == nil)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(savedOrder.withLock { $0 } == ["start:1.0.0"])
         allowSaveToFinish.signal()
         try await raceStore.waitForEffects()
+        #expect(saveWaitResult.withLock { $0 } == .success)
         #expect(
             savedOrder.withLock { $0 }
                 == ["start:1.0.0", "end:1.0.0", "start:9.9.9", "end:9.9.9"]

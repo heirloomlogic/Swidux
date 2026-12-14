@@ -304,7 +304,7 @@ Each case below describes the state mutation the plugin performs and the service
 
 ### `track(AnalyticsEvent)`
 
-Queues `service.track(event)`, with `currentScreen` auto-attached as the `screen` property if the event doesn't already specify one. Skipped entirely when opted out. No state mutation.
+Queues `service.track(event)`, with `currentScreen` auto-attached as the `screen` property if the event doesn't already specify one. Skipped entirely when opted out. Does not mutate `currentScreen` or `isOptedOut`; when an `AnalyticsIdentity` is configured and the user is not opted out, pre-event auto-identify runs first and updates `lastIdentifiedUserID` and `lastIdentifiedProperties` if derived identity or properties changed.
 
 ### `screenView(String, properties:)` & `screenEntered` / `screenExited`
 
