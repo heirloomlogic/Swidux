@@ -77,6 +77,7 @@ public struct AnnouncementService: Sendable {
 ## Step 4: Implement the Plugin
 
 ```swift
+import Foundation
 import Swidux
 
 @MainActor

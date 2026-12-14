@@ -205,12 +205,13 @@ struct StorePluginLifecycleTests {
                     await store.flush()
                 }
             }
+            defer { flushTask.cancel() }
 
-            for await _ in firstEntered.stream { break }
+            try await awaitSignal(firstEntered.stream)
             flushTask.cancel()
             releaseFirst.continuation.yield()
 
-            let finished = await flushTask.value
+            let finished = try await awaitTask(flushTask)
             #expect(finished == false)
             #expect(!log.value.contains("second.flush"))
         }

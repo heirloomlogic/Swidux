@@ -206,6 +206,14 @@ public actor StoreKitPaywallService: PaywallService {
         continuations.count
     }
 
+    var hasScheduledTrialExpiryTask: Bool {
+        trialExpiryTask != nil
+    }
+
+    var hasLastBroadcast: Bool {
+        lastBroadcast != nil
+    }
+
     // MARK: - PaywallService
 
     /// Clears in-memory broadcast snapshots and pending purchase bookkeeping

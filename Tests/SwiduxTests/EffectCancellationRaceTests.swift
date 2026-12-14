@@ -41,6 +41,10 @@ struct EffectCancellationRaceTests {
     func cancelledResultIsSuppressed() async throws {
         let started = AsyncStream<Void>.makeStream()
         let resume = AsyncStream<Void>.makeStream()
+        defer {
+            started.continuation.finish()
+            resume.continuation.finish()
+        }
         let entity = TestEntity(name: "stale")
         let store = Store<TestState, TestAction>(initialState: .init()) { state, action in
             if case .insert(let value) = action {
@@ -53,8 +57,9 @@ struct EffectCancellationRaceTests {
                 await send(.insert(entity))
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         store.cancel(id: "fetch")
         resume.continuation.yield()
         #expect(try await store.waitForEffects(timeout: .seconds(2)))
@@ -72,14 +77,19 @@ extension EffectCancellationRaceTests {
     func noOpCancellationReleasesID() async throws {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             Effect { _ in
                 started.continuation.yield()
                 for await _ in release.stream { break }
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         weak var released: CancellationReference?
         do {
             let id = CancellationReference()
@@ -95,6 +105,10 @@ extension EffectCancellationRaceTests {
     func completedScopesAreRemoved() async throws {
         let playbackStarted = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
+        defer {
+            playbackStarted.continuation.finish()
+            release.continuation.finish()
+        }
         let cancelled = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             Effect { send in
@@ -108,8 +122,9 @@ extension EffectCancellationRaceTests {
                 try await playback(send)
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in playbackStarted.stream { break }
+        try await awaitSignal(playbackStarted.stream)
         store.cancel(id: "download")
         release.continuation.yield()
         #expect(try await store.waitForEffects(timeout: .seconds(2)))
@@ -122,6 +137,10 @@ extension EffectCancellationRaceTests {
     func nestedSameKeyScopeSurvives() async throws {
         let outerParked = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
+        defer {
+            outerParked.continuation.finish()
+            release.continuation.finish()
+        }
         let cancelled = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             Effect.cancellable(id: "scope") { send in
@@ -132,8 +151,9 @@ extension EffectCancellationRaceTests {
                 cancelled.value = Task.isCancelled
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in outerParked.stream { break }
+        try await awaitSignal(outerParked.stream)
         store.cancel(id: "scope")
         release.continuation.yield()
         #expect(try await store.waitForEffects(timeout: .seconds(2)))
@@ -157,6 +177,10 @@ extension EffectCancellationRaceTests {
     func undeclaredWorkIsNotCancelled() async throws {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
         let ran = SendableBox(false)
         let store = Store<TestState, TestAction>(initialState: .init()) { _, _ in
             Effect { send in
@@ -166,8 +190,9 @@ extension EffectCancellationRaceTests {
                 try await future(send)
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         store.cancel(id: "future")
         release.continuation.yield()
         #expect(try await store.waitForEffects(timeout: .seconds(2)))
@@ -185,8 +210,8 @@ extension EffectCancellationRaceTests {
     /// and whose `.effectAction` appends to `log`.
     private func makeSearchStore(
         log: SendableBox<[String]>,
-        started: AsyncStream<Void>.Continuation,
-        cancelInFlight: Bool = false
+        cancelInFlight: Bool = false,
+        onStart: @escaping @Sendable () -> Void
     ) -> Store<TestState, TestAction> {
         Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
@@ -195,7 +220,7 @@ extension EffectCancellationRaceTests {
                     id: "search", cancelInFlight: cancelInFlight, onCancel: .effectAction("cancelled")
                 ) {
                     send in
-                    started.yield()
+                    onStart()
                     do {
                         try await Task.sleep(for: .seconds(60))
                     } catch {
@@ -218,9 +243,11 @@ extension EffectCancellationRaceTests {
     func imperativeCancelReports() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
-        let store = makeSearchStore(log: log, started: started)
+        defer { started.finish() }
+        let store = makeSearchStore(log: log) { started.yield() }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in startedStream { break }
+        try await awaitSignal(startedStream)
 
         store.cancel(id: "search")  // `.onDisappear`, where no reducer runs
 
@@ -230,12 +257,14 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("A cancel(id:) effect dispatches onCancel after the action that returned it")
-    func cancelEffectReports() async {
+    func cancelEffectReports() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
-        let store = makeSearchStore(log: log, started: started)
+        defer { started.finish() }
+        let store = makeSearchStore(log: log) { started.yield() }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in startedStream { break }
+        try await awaitSignal(startedStream)
 
         store.send(.delete(UUID()))
 
@@ -243,12 +272,14 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("cancelEffects() dispatches onCancel; the store stays usable")
-    func cancelEffectsReports() async {
+    func cancelEffectsReports() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
-        let store = makeSearchStore(log: log, started: started)
+        defer { started.finish() }
+        let store = makeSearchStore(log: log) { started.yield() }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in startedStream { break }
+        try await awaitSignal(startedStream)
 
         store.cancelEffects()
 
@@ -256,16 +287,17 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("A cancelInFlight replacement does not dispatch the replaced scope's onCancel")
-    func replacementDoesNotReport() async {
+    func replacementDoesNotReport() async throws {
         let log = SendableBox<[String]>([])
-        let (startedStream, started) = AsyncStream<Void>.makeStream()
-        let store = makeSearchStore(log: log, started: started, cancelInFlight: true)
-        var starts = startedStream.makeAsyncIterator()
+        let started = TestSignalChannel<Void>()
+        defer { started.finish() }
+        let store = makeSearchStore(log: log, cancelInFlight: true) { started.yield() }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        await starts.next()
+        try await started.next()
 
         store.send(.noOp)  // the new search is still in flight; its reducer owns the flag
-        await starts.next()
+        try await started.next()
         #expect(log.value.isEmpty)
 
         store.cancel(id: "search")
@@ -276,9 +308,11 @@ extension EffectCancellationRaceTests {
     func onCancelOnlyForLiveScopes() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
-        let store = makeSearchStore(log: log, started: started)
+        defer { started.finish() }
+        let store = makeSearchStore(log: log) { started.yield() }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in startedStream { break }
+        try await awaitSignal(startedStream)
 
         store.cancel(id: "search")
         store.cancel(id: "search")
@@ -290,9 +324,10 @@ extension EffectCancellationRaceTests {
     }
 
     @Test("Mapping an effect preserves onCancel")
-    func mappedOnCancelIsPreserved() async {
+    func mappedOnCancelIsPreserved() async throws {
         let log = SendableBox<[String]>([])
         let (startedStream, started) = AsyncStream<Void>.makeStream()
+        defer { started.finish() }
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
             case .noOp:
@@ -308,8 +343,9 @@ extension EffectCancellationRaceTests {
                 return nil
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in startedStream { break }
+        try await awaitSignal(startedStream)
 
         store.cancel(id: "mapped")
 
@@ -344,6 +380,10 @@ extension EffectCancellationRaceTests {
     func nestedCancelSparesHost() async throws {
         let (events, feed) = AsyncStream<Int>.makeStream()
         let fetchStarted = AsyncStream<Void>.makeStream()
+        defer {
+            feed.finish()
+            fetchStarted.continuation.finish()
+        }
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { send in
@@ -359,9 +399,10 @@ extension EffectCancellationRaceTests {
                 }
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
         feed.yield(1)
-        for await _ in fetchStarted.stream { break }
+        try await awaitSignal(fetchStarted.stream)
 
         store.cancel(id: "fetch")  // abandon only the slow fetch
         #expect(log.value == ["fetch 1 cancelled"])
@@ -374,18 +415,22 @@ extension EffectCancellationRaceTests {
 
     @Test("Cancelling a nested scope leaves a sibling scope in the same effect running")
     func nestedCancelSparesSibling() async throws {
-        let started = AsyncStream<String>.makeStream()
+        let started = TestSignalChannel<String>()
         let release = AsyncStream<Void>.makeStream()
+        defer {
+            started.finish()
+            release.continuation.finish()
+        }
         let siblingCancelled = SendableBox<Bool?>(nil)
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { send in
                 let slow: Effect<TestAction> = Effect.cancellable(id: "slow") { _ in
-                    started.continuation.yield("slow")
+                    started.yield("slow")
                     try await Task.sleep(for: .seconds(60))
                 }
                 let sibling: Effect<TestAction> = Effect.cancellable(id: "sibling") { send in
-                    started.continuation.yield("sibling")
+                    started.yield("sibling")
                     for await _ in release.stream { break }
                     siblingCancelled.value = Task.isCancelled
                     await send(.effectAction("sibling done"))
@@ -396,10 +441,9 @@ extension EffectCancellationRaceTests {
                 }
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        var starts = started.stream.makeAsyncIterator()
-        _ = await starts.next()
-        _ = await starts.next()
+        _ = try await started.drain(2)
 
         store.cancel(id: "slow")
         release.continuation.yield()
@@ -413,6 +457,7 @@ extension EffectCancellationRaceTests {
     @Test("cancelInFlight replaces a concurrent nested scope in the same effect")
     func nestedCancelInFlightDedupesSiblings() async throws {
         let firstStarted = AsyncStream<Void>.makeStream()
+        defer { firstStarted.continuation.finish() }
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { send in
@@ -432,6 +477,7 @@ extension EffectCancellationRaceTests {
                 await send(.effectAction("host done"))
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
 
         try await poll(until: { log.value.contains("host done") })
@@ -488,9 +534,11 @@ extension EffectCancellationRaceTests {
     func nestedReportUnderSilentHostCancelEffects() async throws {
         let log = SendableBox<[String]>([])
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let store = makeNestedReportStore(log: log, started: started.continuation, hostReports: false)
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         store.cancelEffects()
 
@@ -501,9 +549,11 @@ extension EffectCancellationRaceTests {
     func nestedReportUnderSilentHostCancelID() async throws {
         let log = SendableBox<[String]>([])
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let store = makeNestedReportStore(log: log, started: started.continuation, hostReports: false)
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         store.cancel(id: "screen")
 
@@ -517,6 +567,10 @@ extension EffectCancellationRaceTests {
         let context = SendableBox<EffectContext?>(nil)
         let started = AsyncStream<Void>.makeStream()
         let parked = AsyncStream<Void>.makeStream()
+        defer {
+            started.continuation.finish()
+            parked.continuation.finish()
+        }
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { _ in
@@ -525,14 +579,19 @@ extension EffectCancellationRaceTests {
                 for await _ in parked.stream { break }
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
         let taskID = try #require(context.value?.taskID)
         let parentToken = UUID()
         let parentCancellation = ScopeCancellation()
         let childCancellation = ScopeCancellation()
         let armed = AsyncStream<Void>.makeStream()
         let parentParked = AsyncStream<Void>.makeStream()
+        defer {
+            armed.continuation.finish()
+            parentParked.continuation.finish()
+        }
         let parentWork = Task {
             await withTaskCancellationHandler {
                 armed.continuation.yield()
@@ -543,7 +602,8 @@ extension EffectCancellationRaceTests {
                 childCancellation.finish()
             }
         }
-        for await _ in armed.stream { break }
+        defer { parentWork.cancel() }
+        try await awaitSignal(armed.stream)
         parentCancellation.attach(parentWork)
         store.register(
             ActiveScope(id: AnyHashableSendable("screen"), cancellation: parentCancellation, onCancel: nil),
@@ -559,7 +619,7 @@ extension EffectCancellationRaceTests {
         #expect(log.value == ["search cancelled"])
         #expect(childCancellation.isCancelled)
         store.cancelEffects()
-        await parentWork.value
+        try await awaitTask(parentWork)
     }
 
     @Test("late task attachment waits until claimed cancellations are signalled")
@@ -567,6 +627,10 @@ extension EffectCancellationRaceTests {
         let scope = ScopeCancellation()
         let armed = AsyncStream<Void>.makeStream()
         let parked = AsyncStream<Void>.makeStream()
+        defer {
+            armed.continuation.finish()
+            parked.continuation.finish()
+        }
         let handlerRan = SendableBox(false)
         let work = Task {
             await withTaskCancellationHandler {
@@ -576,7 +640,8 @@ extension EffectCancellationRaceTests {
                 handlerRan.value = true
             }
         }
-        for await _ in armed.stream { break }
+        defer { work.cancel() }
+        try await awaitSignal(armed.stream)
         let signal = try #require(scope.prepareCancellation())
         #expect(scope.isCancelled, "sends must be suppressed as soon as cancellation is claimed")
 
@@ -585,7 +650,7 @@ extension EffectCancellationRaceTests {
         signal()
 
         #expect(handlerRan.value)
-        await work.value
+        try await awaitTask(work)
     }
 
     @Test("onCancel is not dispatched for a scope whose operation already returned")
@@ -593,6 +658,7 @@ extension EffectCancellationRaceTests {
         let log = SendableBox<[String]>([])
         let returned = SendableBox(false)
         let (delivered, deliveredIn) = AsyncStream<Void>.makeStream()
+        defer { deliveredIn.finish() }
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
             case .noOp:
@@ -608,8 +674,9 @@ extension EffectCancellationRaceTests {
                 return nil
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in delivered { break }
+        try await awaitSignal(delivered)
 
         // Hold the main actor from here on, so the scope's unregistering hop
         // can't run: the cancel below lands after the operation returned but
@@ -629,9 +696,11 @@ extension EffectCancellationRaceTests {
     func nestedAndHostBothReport() async throws {
         let log = SendableBox<[String]>([])
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let store = makeNestedReportStore(log: log, started: started.continuation, hostReports: true)
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         store.cancel(id: "screen")
 
@@ -689,6 +758,11 @@ extension EffectCancellationRaceTests {
         let startedA = AsyncStream<Void>.makeStream()
         let startedB = AsyncStream<Void>.makeStream()
         let resumeB = AsyncStream<Void>.makeStream()
+        defer {
+            startedA.continuation.finish()
+            startedB.continuation.finish()
+            resumeB.continuation.finish()
+        }
         let stale = TestEntity(name: "stale-from-b")
         let store = Store<TestState, TestAction>(initialState: .init()) { state, action in
             switch action {
@@ -712,12 +786,13 @@ extension EffectCancellationRaceTests {
                 return nil
             }
         }
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in startedA.stream { break }
+        try await awaitSignal(startedA.stream)
 
         store.cancel(id: "A")
-        for await _ in startedB.stream { break }
+        try await awaitSignal(startedB.stream)
 
         store.cancel(id: "B")
         resumeB.continuation.yield()
@@ -731,6 +806,10 @@ extension EffectCancellationRaceTests {
         let context = SendableBox<EffectContext?>(nil)
         let started = AsyncStream<Void>.makeStream()
         let parked = AsyncStream<Void>.makeStream()
+        defer {
+            started.continuation.finish()
+            parked.continuation.finish()
+        }
         let log = SendableBox<[String]>([])
         let store = makeHostStore(log: log) {
             Effect { _ in
@@ -739,8 +818,9 @@ extension EffectCancellationRaceTests {
                 for await _ in parked.stream { break }
             }
         }
+        defer { store.cancelEffects() }
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         let taskID = try #require(context.value?.taskID)
         let cancelledEnclosing = UUID()

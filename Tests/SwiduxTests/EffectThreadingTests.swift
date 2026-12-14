@@ -21,6 +21,7 @@ struct EffectThreadingTests {
     func effectDispatchesActions() async throws {
         let store = ActionRecorder()
         let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
+        defer { dispatchedIn.finish() }
 
         let effect: Effect<TestAction> = Effect { send in
             await send(.effectAction("from background"))
@@ -30,43 +31,47 @@ struct EffectThreadingTests {
             store.send(action)
             dispatchedIn.yield()
         }
-        Task { @concurrent in
+        let task = Task { @concurrent in
             try? await effect(send)
         }
+        defer { task.cancel() }
 
         // Deterministic: the send closure signals when the action lands.
-        var signals = dispatched.makeAsyncIterator()
-        await signals.next()
+        try await awaitSignal(dispatched)
+        await task.value
 
         #expect(store.dispatched.count == 1)
         #expect(store.dispatched.first == TestAction.effectAction("from background"))
     }
 
-    @Test("@concurrent runs the effect body off the MainActor")
+    @Test("@concurrent runs Store effects off the MainActor")
     @MainActor
     func effectRunsOffMainActor() async throws {
-        let wasOnMainThread = Mutex(false)
-        let (dispatched, dispatchedIn) = AsyncStream<Void>.makeStream()
+        let wasOnMainThread = Mutex<Bool?>(nil)
+        let completed = TestEntity(name: "off-main")
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { state, action in
+                switch action {
+                case .noOp:
+                    return Effect { send in
+                        wasOnMainThread.withLock { $0 = Thread.isMainThread }
+                        await send(.insert(completed))
+                    }
+                case .insert(let entity):
+                    state.items.append(entity)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+        defer { store.cancelEffects() }
 
-        let effect: Effect<TestAction> = Effect { send in
-            wasOnMainThread.withLock { $0 = Thread.isMainThread }
-            await send(.noOp)
-        }
-
-        let store = ActionRecorder()
-        let send: Send<TestAction> = { action in
-            store.send(action)
-            dispatchedIn.yield()
-        }
-        Task { @concurrent in
-            try? await effect(send)
-        }
-
-        var signals = dispatched.makeAsyncIterator()
-        await signals.next()
-
-        let ranOnMain = wasOnMainThread.withLock { $0 }
-        #expect(!ranOnMain, "Effect body should NOT run on the main thread")
+        store.send(.noOp)
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(store.items == [completed])
+        #expect(wasOnMainThread.withLock { $0 } == false, "Effect body should NOT run on the main thread")
     }
 }
 

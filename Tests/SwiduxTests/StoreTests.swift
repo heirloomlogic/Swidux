@@ -154,9 +154,10 @@ struct StoreTests {
 
     @Test("effects dispatch follow-up actions")
     @MainActor
-    func effectsDispatchFollowUp() async {
+    func effectsDispatchFollowUp() async throws {
         let effectEntity = TestEntity(name: "From Effect")
         let (inserted, insertedIn) = AsyncStream<Void>.makeStream()
+        defer { insertedIn.finish() }
 
         func reducer(state: inout TestState, action: TestAction) -> Effect<TestAction>? {
             switch action {
@@ -177,11 +178,11 @@ struct StoreTests {
             initialState: TestState(),
             reducer: reducer
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
         // Deterministic: the reducer signals when the follow-up action lands.
-        var signals = inserted.makeAsyncIterator()
-        await signals.next()
+        try await awaitSignal(inserted)
 
         #expect(store.items.contains(effectEntity))
     }
@@ -1888,6 +1889,7 @@ struct StoreUndoManagerTests {
         let holder = StoreHolder()
         let manager = UndoManager()
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let a = TestEntity(name: "A")
         var triggered = false
         var actionLog: [String] = []
@@ -1934,9 +1936,10 @@ struct StoreUndoManagerTests {
         )
         holder.store = store
         store.undoManager = manager
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         event(manager) { store.send(.rename(a.id, "v1")) }
         let sentinel = NSObject()
@@ -2102,8 +2105,9 @@ struct StoreUndoManagerTests {
 extension StoreTests {
     @Test("onCancel report runs inline in FIFO order without double-deferral")
     @MainActor
-    func onCancelReportOrderIsPreserved() async {
+    func onCancelReportOrderIsPreserved() async throws {
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let log = SendableBox<[String]>([])
         let holder = StoreHolder()
         var armed = false
@@ -2148,9 +2152,10 @@ extension StoreTests {
             },
             plugins: [spy]
         )
+        defer { store.cancelEffects() }
 
         store.send(.noOp)
-        for await _ in started.stream { break }
+        try await awaitSignal(started.stream)
 
         holder.store = store
         armed = true

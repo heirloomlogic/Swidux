@@ -122,10 +122,12 @@ For a private device ID, in order of strictness:
 1. **Most private:** profile-signed build + `accessGroup: nil`, relying on the
    implicit `application-identifier` group. No other app — even same-team —
    can be entitled to it. Mirrors the iOS default; zero sharing surface.
-2. **Practically equivalent:** a `keychain-access-groups` array whose only
-   entry is the team-prefixed bundle id (the snippet above). Use when a
-   profile-signed build isn't available (unsigned local / CI dev). Only delta:
-   a same-team app you sign could also declare that string.
+2. **Practically equivalent:** a profile-signed build with an explicit
+   `keychain-access-groups` array whose only entry is the team-prefixed bundle
+   id (the snippet above). Use when you want an explicit access group (not to
+   work around unsigned local / CI builds, where no entitlements are embedded
+   and `keychain-access-groups` does not help). Only delta: a same-team app
+   you sign could also declare that string.
 3. **Intentional sharing only:** a shared group string. The *first* element
    becomes the default group for new items — never put a shared group first
    for private data.

@@ -425,6 +425,27 @@ struct MainActorConsumerTests {
         PaywallPlugin<ConsumerState, ConsumerAction>.observeEffectID
     }
 
+    nonisolated private func awaitConsumerSignal(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(5)
+    ) async throws {
+        struct ConsumerSignalTimeoutError: Error {}
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                guard await iterator.next() != nil else {
+                    throw ConsumerSignalTimeoutError()
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw ConsumerSignalTimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
     @Test("Effect.map accepts default-@MainActor closures and helper functions")
     func effectMapWithMainActorTransform() async throws {
         let box = MainActorActionBox()
@@ -434,6 +455,7 @@ struct MainActorConsumerTests {
         }
 
         let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
         let store = Store<ConsumerState, ConsumerAction>(
             initialState: ConsumerState(deviceID: "dev"),
             reducer: { state, action in
@@ -459,9 +481,10 @@ struct MainActorConsumerTests {
                 }
             }
         )
+        defer { store.cancelEffects() }
 
         store.send(.load)
-        for await _ in started.stream { break }
+        try await awaitConsumerSignal(started.stream)
         store.cancel(id: "mapped")
         #expect(store.count == 42)
         #expect(box.count == 1)
