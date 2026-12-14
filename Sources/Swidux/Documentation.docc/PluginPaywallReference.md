@@ -46,7 +46,7 @@ let resilient = ResilientPaywallService(
 
 Feed the wrapped instance to both `PaywallPlugin(..., service:)` and any app-side entitlement reader. The live provider stays authoritative: successful live snapshots overwrite the cache unless a newer successful read, restore, or live stream update has superseded them. A restore is ordered by when it completes, not when it started, so a read that began during a restore cannot discard the restored entitlement. A base-stream event persisted after the restore began does outrank it: the restore then returns the cached (streamed) entitlement instead of writing its own. Starting or failing an independent read does not discard another caller's successful response. Cached values preserve their original freshness window. See the type's own documentation for the staleness policy and threat model.
 
-The cache holds a single entitlement and is not scoped to an account. If your app signs users in and out, dispatch `.paywall(.reset)` (which cancels active stream observation, resets `PaywallState` to free defaults, and forwards `clearCache()` to the service) so an offline launch never hands the previous user's entitlement to the next one. Clearing increments an internal cache generation synchronously before any live read, retry backoff, or restore in flight can commit back to storage, so results produced before `clearCache()` are discarded cleanly (and active cached trials whose deadline has passed expire instead of extending offline access). Stream events carry no account, and one produced before the sign-out can arrive after it, so the stream keeps updating `PaywallState` until cancelled or replaced.
+The cache holds a single entitlement and is not scoped to an account. If your app signs users in and out, dispatch `.paywall(.reset)` (which cancels active stream observation, in-flight refreshes, pending dismiss-triggered refreshes, and in-flight restores, resets `PaywallState` to free defaults, and forwards `clearCache()` to the service) so an offline launch never hands the previous user's entitlement to the next one. Clearing increments an internal cache generation synchronously before any live read, retry backoff, or restore in flight can commit back to storage, so results produced before `clearCache()` are discarded cleanly (and active cached trials whose deadline has passed expire instead of extending offline access). Stream events carry no account, and one produced before the sign-out can arrive after it, so the stream keeps updating `PaywallState` until cancelled or replaced.
 
 Calling `clearCache()` directly does not touch `PaywallState`, so prefer `.paywall(.reset)`, then re-subscribe and refresh for the new account:
 
@@ -57,11 +57,11 @@ store.send(.paywall(.observeCustomerInfo))
 store.send(.paywall(.refreshCustomerInfo))
 ```
 
-A locked keychain reads as an empty cache. `KeychainKeyValueStore.value(_:)` returns `nil` both when no item exists and when the keychain can't be read. With the default `.afterFirstUnlockThisDeviceOnly` accessibility, or `.afterFirstUnlock`, that is the time between a restart and the first unlock; with `.whenUnlocked`, `.whenUnlockedThisDeviceOnly`, or `.whenPasscodeSetThisDeviceOnly` it is any time the device is locked. While it can't be read, `ResilientPaywallService` behaves as if nothing were cached:
+A locked keychain reads as an empty cache. `ResilientPaywallService` reads via `store.lookup(_:)`, explicitly distinguishing `.found`, `.undecodable`, `.missing`, and `.unreadable`. With the default `.afterFirstUnlockThisDeviceOnly` accessibility, or `.afterFirstUnlock`, `.unreadable` happens between a restart and the first unlock; with `.whenUnlocked`, `.whenUnlockedThisDeviceOnly`, or `.whenPasscodeSetThisDeviceOnly` it happens any time the device is locked. While unreadable, `ResilientPaywallService` behaves non-destructively as if nothing were cached:
 
 - A stream started then, such as `.observeCustomerInfo` during a background launch, yields no `.cacheSeed`. After a launch, `PaywallState` stays at its free default until some snapshot arrives.
 - When every live attempt fails, `customerInfo()` throws instead of returning the cached entitlement. `.refreshCustomerInfo` ends in `.refreshFailed`, and `currentSnapshot()` returns a free snapshot.
-- The stored entitlement survives the miss, because the service writes the cache only when a live snapshot arrives or `clearCache()` runs.
+- The stored entitlement survives the miss, because `readCache()` leaves storage untouched on `.unreadable` (unlike `.undecodable`, which removes corrupt payloads; `.found`, which may write back an advanced `lastSeenAt` high-water timestamp or stage a deferred write if locked; or `.write`/`.clear` reconciliation on subsequent reads).
 
 The service doesn't watch for the keychain becoming readable. Dispatch `.refreshCustomerInfo` when a scene becomes active:
 
@@ -414,7 +414,7 @@ Returns an effect that opens `itms-apps://apps.apple.com/account/subscriptions` 
 
 ### `reset`
 
-Resets `PaywallState` back to its free defaults, cancels any active `customerInfoStream()` observation (`ObserveCustomerInfoID`), and clears cached entitlements on the service (`clearCache()`). Use on sign-out or account switches.
+Resets `PaywallState` back to its free defaults, cancels any active `customerInfoStream()` observation (`ObserveCustomerInfoID`), in-flight refreshes, pending dismiss-triggered refreshes, and in-flight restores, and clears cached entitlements on the service (`clearCache()`). Use on sign-out or account switches.
 
 ## Implementing a `PaywallService`
 

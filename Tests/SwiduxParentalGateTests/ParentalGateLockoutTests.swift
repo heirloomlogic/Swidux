@@ -248,16 +248,34 @@ extension ParentalGatePluginTests {
         )
 
         // Without store: request clears cooldownUntil synchronously and emits no effect.
-        let memoryPlugin = makePlugin(passPolicy: .perSession, now: { fixedNow })
-        var memoryState = TestState(parental: .hydrated(from: kv, now: fixedNow.addingTimeInterval(-120)))
+        let baseUptime: TimeInterval = 1_000
+        let memoryPlugin = makePlugin(passPolicy: .perSession, now: { fixedNow }, uptime: { baseUptime + 120 })
+        var memoryState = TestState(
+            parental: .hydrated(
+                from: kv,
+                now: fixedNow.addingTimeInterval(-120),
+                systemUptime: baseUptime
+            )
+        )
         let memoryEffect = memoryPlugin.reduce(state: &memoryState, action: .parental(.request(reason: "purchase")))
         #expect(memoryEffect == nil)
         #expect(memoryState.parental.cooldownUntil == nil)
         #expect(memoryState.parental.challenge == fixedChallenge)
 
         // With store: request clears cooldownUntil synchronously, persists nil, and dispatches no cooldownExpired.
-        let persistedPlugin = makePlugin(passPolicy: .perSession, now: { fixedNow }, keyValueStore: kv)
-        var persistedState = TestState(parental: .hydrated(from: kv, now: fixedNow.addingTimeInterval(-120)))
+        let persistedPlugin = makePlugin(
+            passPolicy: .perSession,
+            now: { fixedNow },
+            uptime: { baseUptime + 120 },
+            keyValueStore: kv
+        )
+        var persistedState = TestState(
+            parental: .hydrated(
+                from: kv,
+                now: fixedNow.addingTimeInterval(-120),
+                systemUptime: baseUptime
+            )
+        )
         let persistedEffect = persistedPlugin.reduce(
             state: &persistedState,
             action: .parental(.request(reason: "purchase"))
@@ -266,7 +284,9 @@ extension ParentalGatePluginTests {
         var dispatched: [TestAction] = []
         try await persistedEffect? { dispatched.append($0) }
         #expect(dispatched.isEmpty)
-        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow).cooldownUntil == nil)
+        #expect(
+            ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: baseUptime + 120).cooldownUntil == nil
+        )
 
         // Correct answer succeeds right away without waiting for any expiry task.
         let acceptedEffect = persistedPlugin.reduce(state: &persistedState, action: .parental(.submitAnswer(5)))
@@ -432,22 +452,30 @@ extension ParentalGatePluginTests {
         let backing = FailableSecureKeyValueStore()
         backing.setAllowWrites(true)
         let t0 = Date(timeIntervalSince1970: 1_000_000)
-        _ = backing.setValue(
-            ParentalGateLockout(
-                ParentalGateState(cooldownUntil: t0.addingTimeInterval(25)),
-                cooldownStartedAtUptime: 500,
-                cooldownDuration: 25
-            ),
-            for: .parentalGateLockout
-        )
 
-        // Start unreadable so gate opens without cooldown, then unlock before submit/regenerate/answerRejected.
-        let triggerActions: [ParentalGateAction] = [.submitAnswer(5), .regenerateChallenge, .answerRejected]
+        // Trigger lazy re-hydration across open-sheet actions (including already-passed .perSession .request).
+        let triggerActions: [ParentalGateAction] = [
+            .submitAnswer(5),
+            .regenerateChallenge,
+            .answerRejected,
+            .request(reason: "settings"),
+        ]
         for action in triggerActions {
+            backing.setAllowWrites(true)
+            backing.setAllowReads(true)
+            _ = backing.setValue(
+                ParentalGateLockout(
+                    ParentalGateState(cooldownUntil: t0.addingTimeInterval(0.03)),
+                    cooldownStartedAtUptime: 500,
+                    cooldownDuration: 0.03
+                ),
+                for: .parentalGateLockout
+            )
             backing.setAllowReads(false)
             let plugin = makePlugin(
                 attemptLimit: 2,
-                cooldown: .seconds(25),
+                cooldown: .milliseconds(30),
+                passPolicy: .perSession,
                 now: { t0 },
                 uptime: { 500 },
                 keyValueStore: backing
@@ -456,17 +484,78 @@ extension ParentalGatePluginTests {
                 parental: .hydrated(from: backing, now: t0, systemUptime: 500)
             )
             #expect(state.parental.needsHydrationRetry == true)
+            _ = plugin.reduce(state: &state, action: .parental(.request(reason: "settings")))
+            _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(5)))
             _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
 
             backing.setAllowReads(true)
             let effect = try #require(plugin.reduce(state: &state, action: .parental(action)))
-            #expect(state.parental.cooldownUntil == t0.addingTimeInterval(25))
+            #expect(state.parental.cooldownUntil == t0.addingTimeInterval(0.03))
 
-            // Cancel the 25s expiry timer immediately — we only needed to prove it was returned/armed.
-            let task = Task { try await effect { _ in } }
-            task.cancel()
-            _ = try? await task.value
+            var emitted: [TestAction] = []
+            try await effect { emitted.append($0) }
+            #expect(emitted.contains(.parental(.cooldownExpired)))
         }
+    }
+
+    @Test("cooldownDeadline enforces monotonic uptime across forward and backward wall-clock jumps before first pin")
+    func cooldownDeadlineHonorsMonotonicMetadataBeforeFirstPin() async {
+        let kv = InMemoryKeyValueStore()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let clock = Mutex(t0)
+        let currentUptime = Mutex<TimeInterval>(5_000)
+
+        // Launch 1 starts 30s cooldown at u0 = 5000.
+        let plugin1 = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { clock.withLock { $0 } },
+            uptime: { currentUptime.withLock { $0 } },
+            keyValueStore: kv
+        )
+        var s1 = TestState()
+        _ = plugin1.reduce(state: &s1, action: .parental(.request(reason: "buy")))
+        _ = plugin1.reduce(state: &s1, action: .parental(.submitAnswer(999)))
+        _ = plugin1.reduce(state: &s1, action: .parental(.dismiss))
+        await plugin1.flush()
+
+        // Relaunch at T0 + 5, u = 5005, then jump wall clock +1h BEFORE .request (only 10s elapsed monotonically).
+        clock.withLock { $0 = t0.addingTimeInterval(3_610) }
+        currentUptime.withLock { $0 = 5_010 }
+        let plugin2 = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { clock.withLock { $0 } },
+            uptime: { currentUptime.withLock { $0 } },
+            keyValueStore: kv
+        )
+        var s2 = TestState(
+            parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), systemUptime: 5_005)
+        )
+        let effect = plugin2.reduce(state: &s2, action: .parental(.request(reason: "buy")))
+        #expect(effect != nil)
+        #expect(s2.parental.cooldownUntil == t0.addingTimeInterval(3_630))
+        await plugin2.flush()
+        #expect(kv.value(.parentalGateLockout)?.cooldownUntil == t0.addingTimeInterval(3_630))
+
+        // Relaunch with wall clock rewound -1h AFTER monotonic cooldown elapsed (u = 5045 -> 45s > 30s).
+        clock.withLock { $0 = t0.addingTimeInterval(-3_555) }
+        currentUptime.withLock { $0 = 5_045 }
+        let plugin3 = makePlugin(
+            attemptLimit: 1,
+            cooldown: .seconds(30),
+            now: { clock.withLock { $0 } },
+            uptime: { currentUptime.withLock { $0 } },
+            keyValueStore: kv
+        )
+        var s3 = TestState(
+            parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), systemUptime: 5_005)
+        )
+        let clearedEffect = plugin3.reduce(state: &s3, action: .parental(.request(reason: "buy")))
+        #expect(s3.parental.cooldownUntil == nil)
+        await plugin3.flush()
+        _ = clearedEffect
+        #expect(kv.value(.parentalGateLockout)?.cooldownUntil == nil)
     }
 
     @Test(

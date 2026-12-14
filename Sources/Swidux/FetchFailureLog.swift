@@ -150,22 +150,50 @@ package final class FetchFailureLog: Sendable {
             var urlEnd = scheme.upperBound
             var openBrackets = 0
             var closeBrackets = 0
+            var inQueryOrFragment = false
+            var seenPathSlash = false
+            var inUserinfoPassword = false
+            var seenAuthorityColon = false
+            var prevScalar: Unicode.Scalar?
             while urlEnd < scalars.endIndex {
                 let scalar = scalars[urlEnd]
                 if scalar.properties.isWhitespace || Self.hardURLDelimiters.contains(scalar) {
                     break
                 }
                 if urlEnd > scheme.upperBound,
+                    !inQueryOrFragment,
+                    seenPathSlash || (!inUserinfoPassword && (prevScalar == "," || prevScalar == ";")),
                     scalar.value == 0x68 || scalar.value == 0x48,
                     matchesHTTPOrHTTPSScheme(in: scalars, at: urlEnd) != nil
                 {
                     break
+                }
+                if scalar == "?" || scalar == "#" {
+                    inQueryOrFragment = true
+                } else if !inQueryOrFragment {
+                    if scalar == "/" {
+                        seenPathSlash = true
+                        inUserinfoPassword = false
+                        seenAuthorityColon = false
+                    } else if !seenPathSlash {
+                        if scalar == "@" {
+                            inUserinfoPassword = false
+                            seenAuthorityColon = false
+                        } else if scalar == ":", openBrackets == closeBrackets {
+                            seenAuthorityColon = true
+                        } else if seenAuthorityColon,
+                            !(scalar.value >= 0x30 && scalar.value <= 0x39)
+                        {
+                            inUserinfoPassword = true
+                        }
+                    }
                 }
                 if scalar == "[" {
                     openBrackets += 1
                 } else if scalar == "]" {
                     closeBrackets += 1
                 }
+                prevScalar = scalar
                 urlEnd = scalars.index(after: urlEnd)
             }
             var candidateEnd = urlEnd

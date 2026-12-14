@@ -1061,6 +1061,137 @@ struct StoreUndoManagerTests {
             #expect(!undoA.canUndo, "re-entrant redo inverse on undoA must be tracked for clearUndoHistory")
             _ = holder
         }
+
+        // 5. Non-re-entrant out-of-order undo/redo across undoA and undoB keeps remaining steps usable.
+        do {
+            let store = Self.makeStore(a)
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+
+            store.undoManager = undoB
+            undoB.beginUndoGrouping()
+            store.send(.rename(a.id, "v2"))
+            undoB.endUndoGrouping()
+
+            // Out-of-order undo on undoA restores one step cleanly and leaves undoB able to undo the remaining one.
+            undoA.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(undoA.canRedo)
+            #expect(!undoA.canUndo)
+            #expect(undoB.canUndo)
+            #expect(store.canUndo && store.canRedo)
+
+            // Out-of-order redo on undoA vs undoB keeps managers aligned.
+            undoB.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(!undoB.canUndo && !store.canUndo)
+            #expect(undoA.canRedo && undoB.canRedo)
+
+            // Redo undoB (older redo target) first, leaving undoA's redo intact.
+            undoB.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(undoB.canUndo && !undoB.canRedo)
+            #expect(undoA.canRedo)
+
+            undoA.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(undoA.canUndo && undoB.canUndo)
+            #expect(!store.canRedo && !undoA.canRedo && !undoB.canRedo)
+        }
+
+        // 6. Re-entrant out-of-order undoA.undo() during dispatch followed by new edit leaves zero orphaned actions.
+        do {
+            let holder = StoreHolder()
+            var triggered = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    switch action {
+                    case .rename(let id, let name):
+                        if name == "trigger", !triggered {
+                            triggered = true
+                            undoA.undo()
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                        return nil
+                    default:
+                        return nil
+                    }
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                    if case .rename(_, let name) = action { return name != "trigger" }
+                    return false
+                })
+            )
+            holder.store = store
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+
+            store.undoManager = undoB
+            undoB.beginUndoGrouping()
+            store.send(.rename(a.id, "v2"))
+            undoB.endUndoGrouping()
+
+            store.send(.rename(a.id, "trigger"))
+            #expect(undoA.canRedo && undoB.canUndo)
+
+            // A new undoable edit on undoB clears redoStack including undoA's swapped target.
+            undoB.beginUndoGrouping()
+            store.send(.rename(a.id, "v3"))
+            undoB.endUndoGrouping()
+            #expect(!store.canRedo && !undoA.canRedo && !undoB.canRedo)
+            _ = holder
+        }
+
+        // 7. Re-entrant undoManager.undo() during an UNDOABLE groupsByEvent == true dispatch keeps redo intact.
+        do {
+            let holder = StoreHolder()
+            let manager = UndoManager()
+            var triggered = false
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: { state, action in
+                    if case .rename(let id, let name) = action {
+                        if name == "v2", !triggered {
+                            triggered = true
+                            manager.undo()
+                        }
+                        if let i = state.items.firstIndex(where: { $0.id == id }) {
+                            state.items[i].name = name
+                        }
+                    }
+                    return nil
+                },
+                undo: UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+            )
+            holder.store = store
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            event(manager) { store.send(.rename(a.id, "v2")) }
+
+            // Re-entrant manager.undo() popped T2 onto redo and restored "v1" after reducer ran.
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(manager.canRedo == store.canRedo && manager.canRedo == true)
+            #expect(manager.canUndo == store.canUndo && manager.canUndo == true)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            manager.undo()
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            _ = holder
+        }
     }
 }
 

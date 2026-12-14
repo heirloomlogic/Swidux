@@ -1051,51 +1051,104 @@ struct KillswitchPluginTests {
         // overwriting a newer emergency .blocked .forceFetch in memory or on disk.
         let allowedConfig = KillswitchConfig(minimumSupportedVersion: "1.0.0")
         let blockedConfig = KillswitchConfig(minimumSupportedVersion: "9.9.9")
-        for _ in 0..<25 {
-            let fetch1Gate = PendingKillswitchFetch(honorsCancellation: false)
-            let raceDisk = Mutex<KillswitchConfig?>(nil)
-            let savedOrder = Mutex<[String]>([])
-            let raceIndex = Mutex(0)
-            let raceService = KillswitchService(
-                fetch: {
-                    let call = raceIndex.withLock { count -> Int in
-                        count += 1
-                        return count
-                    }
-                    if call == 1 {
-                        return try await fetch1Gate.fetch()
-                    }
-                    return blockedConfig
-                },
-                loadCached: { raceDisk.withLock { $0 } },
-                saveCached: { config in
-                    raceDisk.withLock { $0 = config }
-                    savedOrder.withLock { $0.append(config.minimumSupportedVersion ?? "") }
-                },
-                cacheLifetime: .seconds(3600)
-            )
-            let racePlugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
-                state: \.killswitch,
-                action: KillswitchUndoAction.killswitch,
-                extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
-                service: raceService,
-                appVersion: { "2.0.0" },
-                openURL: { _ in }
-            )
-            let raceStore = Store(
-                initialState: KillswitchSliceRoot(),
-                reducer: { _, _ in nil },
-                plugins: [racePlugin]
-            )
-            raceStore.send(.killswitch(.fetch))
-            for await _ in fetch1Gate.started { break }
-            fetch1Gate.release(returning: allowedConfig)
-            raceStore.send(.killswitch(.forceFetch))
-            try await raceStore.waitForEffects()
-            #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
-            #expect(savedOrder.withLock { $0.last } == "9.9.9")
-            #expect(raceStore.killswitch.verdict != .allowed)
+
+        // Case 1: .fetch enters CacheWriter.saveCached before .forceFetch supersedes; CacheWriter
+        // serializes .forceFetch strictly after .fetch so blockedConfig remains authoritative.
+        let raceDisk = Mutex<KillswitchConfig?>(nil)
+        let savedOrder = Mutex<[String]>([])
+        let callIndex = Mutex(0)
+        let triggerForceFetch = Mutex<(@Sendable () -> Void)?>(nil)
+        let sem = DispatchSemaphore(value: 0)
+        let raceService = KillswitchService(
+            fetch: {
+                let call = callIndex.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                return call == 1 ? allowedConfig : blockedConfig
+            },
+            loadCached: { raceDisk.withLock { $0 } },
+            saveCached: { config in
+                let isFirstSave = savedOrder.withLock { list in
+                    let first = list.isEmpty
+                    list.append(config.minimumSupportedVersion ?? "")
+                    return first
+                }
+                raceDisk.withLock { $0 = config }
+                if isFirstSave {
+                    triggerForceFetch.withLock { $0 }?()
+                    _ = sem.wait(timeout: .now() + .seconds(2))
+                }
+            },
+            cacheLifetime: .seconds(3600)
+        )
+        let racePlugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: raceService,
+            appVersion: { "2.0.0" },
+            openURL: { _ in }
+        )
+        let raceStore = Store(
+            initialState: KillswitchSliceRoot(),
+            reducer: { _, _ in nil },
+            plugins: [racePlugin]
+        )
+        triggerForceFetch.withLock {
+            $0 = {
+                Task { @MainActor in
+                    raceStore.send(.killswitch(.forceFetch))
+                    sem.signal()
+                }
+            }
         }
+        raceStore.send(.killswitch(.fetch))
+        try await raceStore.waitForEffects()
+        #expect(savedOrder.withLock { $0 } == ["1.0.0", "9.9.9"])
+        #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
+        #expect(raceStore.killswitch.verdict != .allowed)
+
+        // Case 2: uncancelled .fetch blocked on fetch1Gate is superseded by .forceFetch before reaching CacheWriter.
+        let fetch1Gate = PendingKillswitchFetch(honorsCancellation: false)
+        defer { fetch1Gate.release() }
+        let disk2 = Mutex<KillswitchConfig?>(nil)
+        let order2 = Mutex<[String]>([])
+        let index2 = Mutex(0)
+        let service2 = KillswitchService(
+            fetch: {
+                let call = index2.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if call == 1 { return try await fetch1Gate.fetch() }
+                return blockedConfig
+            },
+            loadCached: { disk2.withLock { $0 } },
+            saveCached: { config in
+                disk2.withLock { $0 = config }
+                order2.withLock { $0.append(config.minimumSupportedVersion ?? "") }
+            },
+            cacheLifetime: .seconds(3600)
+        )
+        let plugin2 = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+            state: \.killswitch,
+            action: KillswitchUndoAction.killswitch,
+            extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+            service: service2,
+            appVersion: { "2.0.0" },
+            openURL: { _ in }
+        )
+        let store2 = Store(initialState: KillswitchSliceRoot(), reducer: { _, _ in nil }, plugins: [plugin2])
+        store2.send(.killswitch(.fetch))
+        for await _ in fetch1Gate.started { break }
+        store2.send(.killswitch(.forceFetch))
+        try await store2.waitForEffects()
+        fetch1Gate.release(returning: allowedConfig)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(order2.withLock { $0 } == ["9.9.9"])
+        #expect(disk2.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
+        #expect(store2.killswitch.verdict != .allowed)
     }
 
     @Test("openUpdateURL invokes openURL using platform or custom opener rules")

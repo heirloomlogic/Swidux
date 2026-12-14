@@ -96,12 +96,6 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     @ObservationIgnored
     private var isAcceptingCancelReport = false
 
-    /// True between `undoPlugin.recordStep` taking a snapshot and `registerPlatformStep`
-    /// filing it on `undoManager`, so a mid-dispatch `undo()` still defers to
-    /// `UndoManager` rather than popping `UndoPlugin` alone.
-    @ObservationIgnored
-    private var hasPendingPlatformStep = false
-
     /// Count of platform `UndoManager` undo calls queued in `pendingWork`,
     /// ensuring a re-entrant `redo()` queued right after a deferred `undo()` also
     /// routes through `pendingWork` in FIFO order.
@@ -298,11 +292,17 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         let before = self.state
         var next = before
         let undoPlugin = self.undoPlugin
-        let recordResult = undoPlugin?.recordStep(state: before, action: action)
-        if recordResult?.opened != nil {
-            hasPendingPlatformStep = true
+        if let recordResult = undoPlugin?.recordStep(state: before, action: action) {
+            removePlatformActions(for: recordResult.evicted)
+            if let opened = recordResult.opened {
+                registerPlatformStep(
+                    target: opened,
+                    actionName: undoPlugin?.actionName(for: action)
+                ) { store, manager in
+                    store.performPlatformUndo(target: opened, from: manager)
+                }
+            }
         }
-        defer { hasPendingPlatformStep = false }
 
         for plugin in plugins {
             plugin.willReduce(state: before, action: action)
@@ -330,23 +330,6 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         for plugin in plugins {
             plugin.didReduce(before: before, after: next, action: action)
         }
-
-        // One platform step per snapshot. A coalesced action shares the step
-        // its run opened, and registering it anyway left the Edit menu and
-        // shake-to-undo offering steps that undid nothing. Only a snapshot
-        // registers, so the two stacks can't disagree about which step is next.
-        if let recordResult {
-            removePlatformActions(for: recordResult.evicted)
-            if let opened = recordResult.opened {
-                registerPlatformStep(
-                    target: opened,
-                    actionName: undoPlugin?.actionName(for: action)
-                ) { store, manager in
-                    store.performPlatformUndo(target: opened, from: manager)
-                }
-            }
-        }
-        hasPendingPlatformStep = false
 
         guard effect != nil || firstPluginEffect != nil else { return }
 
@@ -636,7 +619,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// match the Edit menu from the manager's `canUndo` instead.
     public func undo() {
         if let undoManager,
-            routesThroughUndoManager(undoManager, canStep: undoManager.canUndo || hasPendingPlatformStep)
+            routesThroughUndoManager(undoManager, canStep: undoManager.canUndo)
         {
             if isDispatching {
                 pendingPlatformUndoSteps += 1
@@ -734,11 +717,11 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             if isDraining {
                 isDispatching = true
                 defer { isDispatching = false }
-                applyPlatformUndoStep(from: originatingManager, inverse: inverse)
+                applyPlatformUndoStep(target: target, from: originatingManager, inverse: inverse)
             } else {
                 enqueueAndDrain(
                     .inline {
-                        self.applyPlatformUndoStep(from: originatingManager, inverse: inverse)
+                        self.applyPlatformUndoStep(target: target, from: originatingManager, inverse: inverse)
                     })
             }
             return
@@ -761,7 +744,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                     } else {
                         .none
                     }
-                self.applyPlatformUndoStep(from: originatingManager, inverse: inverse)
+                self.applyPlatformUndoStep(target: target, from: originatingManager, inverse: inverse)
             })
     }
 
@@ -774,11 +757,11 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             if isDraining {
                 isDispatching = true
                 defer { isDispatching = false }
-                applyPlatformRedoStep(from: originatingManager, inverse: inverse)
+                applyPlatformRedoStep(target: target, from: originatingManager, inverse: inverse)
             } else {
                 enqueueAndDrain(
                     .inline {
-                        self.applyPlatformRedoStep(from: originatingManager, inverse: inverse)
+                        self.applyPlatformRedoStep(target: target, from: originatingManager, inverse: inverse)
                     })
             }
             return
@@ -801,13 +784,20 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                     } else {
                         .none
                     }
-                self.applyPlatformRedoStep(from: originatingManager, inverse: inverse)
+                self.applyPlatformRedoStep(target: target, from: originatingManager, inverse: inverse)
             })
     }
 
-    private func applyPlatformUndoStep(from originatingManager: UndoManager?, inverse: InverseRegistration) {
+    private func applyPlatformUndoStep(
+        target: UndoPlugin<State, Action>.UndoStepTarget,
+        from originatingManager: UndoManager?,
+        inverse: InverseRegistration
+    ) {
         guard let undoPlugin = self.undoPlugin else { return }
-        guard let step = undoPlugin.undoStep(current: self.state) else { return }
+        guard let step = undoPlugin.undoStep(current: self.state, preferredTarget: target) else { return }
+        if let orphaned = step.orphanedTarget {
+            removePlatformActions(for: [orphaned])
+        }
         if let previousOwner = stepManagers[ObjectIdentifier(step.target)]?.manager,
             previousOwner !== originatingManager
         {
@@ -824,9 +814,16 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
     }
 
-    private func applyPlatformRedoStep(from originatingManager: UndoManager?, inverse: InverseRegistration) {
+    private func applyPlatformRedoStep(
+        target: UndoPlugin<State, Action>.UndoStepTarget,
+        from originatingManager: UndoManager?,
+        inverse: InverseRegistration
+    ) {
         guard let undoPlugin = self.undoPlugin else { return }
-        guard let step = undoPlugin.redoStep(current: self.state) else { return }
+        guard let step = undoPlugin.redoStep(current: self.state, preferredTarget: target) else { return }
+        if let orphaned = step.orphanedTarget {
+            removePlatformActions(for: [orphaned])
+        }
         if let evicted = step.evicted {
             removePlatformActions(for: [evicted])
         }

@@ -139,12 +139,19 @@ extension AnalyticsPluginTests {
     @Test("Consent withdrawal bypasses a stalled tracking call")
     func consentBypassesBlockedTracking() async {
         let service = StallingAnalyticsService()
-        let plugin = makePlugin(service: service, onConsentChange: { await service.setOptedOut($0) })
+        let consentDone = AsyncStream<Void>.makeStream()
+        let plugin = makePlugin(
+            service: service,
+            onConsentChange: {
+                await service.setOptedOut($0)
+                consentDone.continuation.yield()
+            }
+        )
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("blocked"))))
         await service.trackStarted()
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
-        await plugin.flush(timeout: .milliseconds(100))
+        for await _ in consentDone.stream { break }
         #expect(await service.log == ["track", "consent(true)"])
         await service.release()
         await plugin.flush()
@@ -216,7 +223,7 @@ extension AnalyticsPluginTests {
     func cancelPreservesConsentOrderAndInFlightReset() async {
         let service = RecordingAnalyticsService()
         let optInEntered = AsyncStream<Void>.makeStream()
-        let optInRelease = AsyncStream<Void>.makeStream()
+        let optInGate = ConsentGrantGate()
         let events = Mutex<[String]>([])
         let plugin = makePlugin(
             service: service,
@@ -224,7 +231,7 @@ extension AnalyticsPluginTests {
                 events.withLock { $0.append("start(\(optedOut))") }
                 if !optedOut {
                     optInEntered.continuation.yield()
-                    for await _ in optInRelease.stream { break }
+                    await optInGate.waitUntilReleased()
                 }
                 await service.setOptedOut(optedOut)
                 events.withLock { $0.append("end(\(optedOut))") }
@@ -239,7 +246,7 @@ extension AnalyticsPluginTests {
         _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
         #expect(events.withLock { $0 } == ["start(false)"])
 
-        optInRelease.continuation.yield()
+        optInGate.release()
         await plugin.flush()
         let consentOrder = events.withLock { $0 }
         #expect(consentOrder == ["start(false)", "end(false)", "start(true)", "end(true)"])
