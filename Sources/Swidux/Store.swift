@@ -80,12 +80,12 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     @ObservationIgnored
     private weak var activeEnvironmentUndoManager: UndoManager?
 
-    /// Originating `UndoManager` recorded per registered `UndoStepTarget`, so
-    /// multi-window undo/redo, eviction, clear, and `deinit` operate on the
-    /// manager that owns each step rather than whichever manager happens to be
-    /// attached later.
+    /// Active platform registrations recorded per `UndoStepTarget`, so
+    /// multi-window undo/redo, eviction, clear, and `deinit` cancel stale
+    /// closures and operate on the manager that owns each registration rather
+    /// than whichever manager happens to be attached later.
     @ObservationIgnored
-    private var stepManagers: [ObjectIdentifier: WeakUndoManagerBox] = [:]
+    private var stepRegistrations: [ObjectIdentifier: [StepRegistration]] = [:]
 
     private final class PendingEagerInverse {
         enum Kind {
@@ -616,23 +616,39 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         // `@MainActor` if a store is released on a background thread.
         let undoPlugin = self.undoPlugin
         let plugins = self.plugins
-        let stepManagers = self.stepManagers
+        let stepRegistrations = self.stepRegistrations
         if Thread.isMainThread {
             let manager = undoManager
             MainActor.assumeIsolated {
                 for plugin in plugins { plugin.cancel() }
+                for registrations in stepRegistrations.values {
+                    for registration in registrations {
+                        registration.isCancelled = true
+                    }
+                }
                 for target in undoPlugin?.activeTargets ?? [] {
-                    let owner = stepManagers[ObjectIdentifier(target)]?.manager ?? manager
-                    Self.removeActions(withTarget: target, from: owner)
+                    Self.removeRegisteredActions(
+                        for: target,
+                        registrations: stepRegistrations[ObjectIdentifier(target)],
+                        fallbackManager: manager
+                    )
                 }
             }
         } else {
             let undoBox = WeakUndoManagerBox(manager: undoManager)
             Task { @MainActor in
                 for plugin in plugins { plugin.cancel() }
+                for registrations in stepRegistrations.values {
+                    for registration in registrations {
+                        registration.isCancelled = true
+                    }
+                }
                 for target in undoPlugin?.activeTargets ?? [] {
-                    let owner = stepManagers[ObjectIdentifier(target)]?.manager ?? undoBox.manager
-                    Self.removeActions(withTarget: target, from: owner)
+                    Self.removeRegisteredActions(
+                        for: target,
+                        registrations: stepRegistrations[ObjectIdentifier(target)],
+                        fallbackManager: undoBox.manager
+                    )
                 }
             }
         }
@@ -743,13 +759,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             self.removePlatformActions(for: targets)
             for entry in self.pendingEagerInverses {
                 entry.isInvalidated = true
-                Self.removeActions(withTarget: entry.target, from: entry.managerBox.manager)
-                let id = ObjectIdentifier(entry.target)
-                if self.stepManagers[id]?.manager === entry.managerBox.manager
-                    || self.stepManagers[id]?.manager == nil
-                {
-                    self.stepManagers.removeValue(forKey: id)
-                }
+                self.cancelAndRemoveActions(for: entry.target, on: entry.managerBox.manager)
             }
             self.pendingEagerInverses.removeAll()
             self.syncUndoState()
@@ -910,33 +920,18 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             )
         else {
             if case .alreadyRegistered = inverse {
-                Self.removeActions(withTarget: target, from: originatingManager)
-                let targetID = ObjectIdentifier(target)
-                if stepManagers[targetID]?.manager === originatingManager
-                    || stepManagers[targetID]?.manager == nil
-                {
-                    stepManagers.removeValue(forKey: targetID)
-                }
+                cancelAndRemoveActions(for: target, on: originatingManager)
             }
             return
         }
         if let orphaned = step.orphanedTarget {
             removePlatformActions(for: [orphaned])
         }
-        if let previousOwner = stepManagers[ObjectIdentifier(step.target)]?.manager,
-            previousOwner !== originatingManager
-        {
-            Self.removeActions(withTarget: step.target, from: previousOwner)
-        }
+        cancelAndRemoveActions(for: step.target, excluding: originatingManager)
         if dropInverseTarget {
-            stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
+            cancelRegistrations(for: step.target, on: originatingManager)
             if step.target !== target {
-                let targetID = ObjectIdentifier(target)
-                if stepManagers[targetID]?.manager === originatingManager
-                    || stepManagers[targetID]?.manager == nil
-                {
-                    stepManagers.removeValue(forKey: targetID)
-                }
+                cancelRegistrations(for: target, on: originatingManager)
             }
         }
         applyRestored(step.state)
@@ -974,13 +969,7 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             )
         else {
             if case .alreadyRegistered = inverse {
-                Self.removeActions(withTarget: target, from: originatingManager)
-                let targetID = ObjectIdentifier(target)
-                if stepManagers[targetID]?.manager === originatingManager
-                    || stepManagers[targetID]?.manager == nil
-                {
-                    stepManagers.removeValue(forKey: targetID)
-                }
+                cancelAndRemoveActions(for: target, on: originatingManager)
             }
             return
         }
@@ -990,20 +979,11 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         if let evicted = step.evicted {
             removePlatformActions(for: [evicted])
         }
-        if let previousOwner = stepManagers[ObjectIdentifier(step.target)]?.manager,
-            previousOwner !== originatingManager
-        {
-            Self.removeActions(withTarget: step.target, from: previousOwner)
-        }
+        cancelAndRemoveActions(for: step.target, excluding: originatingManager)
         if dropInverseTarget {
-            stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
+            cancelRegistrations(for: step.target, on: originatingManager)
             if step.target !== target {
-                let targetID = ObjectIdentifier(target)
-                if stepManagers[targetID]?.manager === originatingManager
-                    || stepManagers[targetID]?.manager == nil
-                {
-                    stepManagers.removeValue(forKey: targetID)
-                }
+                cancelRegistrations(for: target, on: originatingManager)
             }
         }
         applyRestored(step.state)
@@ -1014,6 +994,82 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
     }
 
+    private func pruneRegistrations(for id: ObjectIdentifier) {
+        guard var list = stepRegistrations[id] else { return }
+        list.removeAll { $0.isCancelled || $0.manager == nil }
+        if list.isEmpty {
+            stepRegistrations.removeValue(forKey: id)
+        } else {
+            stepRegistrations[id] = list
+        }
+    }
+
+    private func removeRegistration(
+        _ registration: StepRegistration,
+        for target: UndoPlugin<State, Action>.UndoStepTarget
+    ) {
+        registration.isCancelled = true
+        pruneRegistrations(for: ObjectIdentifier(target))
+    }
+
+    private func cancelRegistrations(
+        for target: UndoPlugin<State, Action>.UndoStepTarget,
+        on manager: UndoManager?
+    ) {
+        let id = ObjectIdentifier(target)
+        guard let list = stepRegistrations[id] else { return }
+        for entry in list where entry.manager == nil || entry.manager === manager {
+            entry.isCancelled = true
+        }
+        pruneRegistrations(for: id)
+    }
+
+    private func cancelAndRemoveActions(
+        for target: UndoPlugin<State, Action>.UndoStepTarget,
+        on manager: UndoManager?
+    ) {
+        cancelRegistrations(for: target, on: manager)
+        Self.removeActions(withTarget: target, from: manager)
+    }
+
+    private func cancelAndRemoveActions(
+        for target: UndoPlugin<State, Action>.UndoStepTarget,
+        excluding excludedManager: UndoManager?
+    ) {
+        let id = ObjectIdentifier(target)
+        guard let list = stepRegistrations[id] else { return }
+        var seenIDs = Set<ObjectIdentifier>()
+        var owners: [UndoManager] = []
+        for entry in list where entry.manager !== excludedManager {
+            entry.isCancelled = true
+            if let owner = entry.manager, seenIDs.insert(ObjectIdentifier(owner)).inserted {
+                owners.append(owner)
+            }
+        }
+        pruneRegistrations(for: id)
+        for owner in owners {
+            Self.removeActions(withTarget: target, from: owner)
+        }
+    }
+
+    private static func removeRegisteredActions(
+        for target: UndoPlugin<State, Action>.UndoStepTarget,
+        registrations: [StepRegistration]?,
+        fallbackManager: UndoManager?
+    ) {
+        if let registrations, !registrations.isEmpty {
+            var seenIDs = Set<ObjectIdentifier>()
+            for registration in registrations {
+                guard let owner = registration.manager,
+                    seenIDs.insert(ObjectIdentifier(owner)).inserted
+                else { continue }
+                removeActions(withTarget: target, from: owner)
+            }
+        } else {
+            removeActions(withTarget: target, from: fallbackManager)
+        }
+    }
+
     private func removePlatformActions(for targets: [UndoPlugin<State, Action>.UndoStepTarget]) {
         for target in targets {
             for entry in pendingEagerInverses where entry.target === target {
@@ -1021,8 +1077,15 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             }
             pendingEagerInverses.removeAll { $0.target === target }
             let id = ObjectIdentifier(target)
-            if let tracked = stepManagers.removeValue(forKey: id) {
-                Self.removeActions(withTarget: target, from: tracked.manager)
+            if let registrations = stepRegistrations.removeValue(forKey: id), !registrations.isEmpty {
+                for registration in registrations {
+                    registration.isCancelled = true
+                }
+                Self.removeRegisteredActions(
+                    for: target,
+                    registrations: registrations,
+                    fallbackManager: nil
+                )
             } else {
                 Self.removeActions(withTarget: target, from: undoManager)
             }
@@ -1108,17 +1171,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 && (entry.managerBox.manager == nil || entry.managerBox.manager === manager)
             {
                 entry.isInvalidated = true
-                let id = ObjectIdentifier(entry.target)
-                if stepManagers[id]?.manager === manager || stepManagers[id]?.manager == nil {
-                    stepManagers.removeValue(forKey: id)
-                }
+                cancelRegistrations(for: entry.target, on: manager)
             }
             pendingEagerInverses.removeAll { $0.isInvalidated }
         }
-        stepManagers[ObjectIdentifier(target)] = WeakUndoManagerBox(manager: manager)
+        let id = ObjectIdentifier(target)
+        pruneRegistrations(for: id)
+        let registration = StepRegistration(manager: manager)
+        stepRegistrations[id, default: []].append(registration)
         manager.registerUndo(withTarget: target) { [weak self, weak manager] _ in
             withExtendedLifetime(target) {
-                if let self { step(self, manager) }
+                guard !registration.isCancelled, let self else { return }
+                self.removeRegistration(registration, for: target)
+                step(self, manager)
             }
         }
         if let actionName {
@@ -1267,6 +1332,18 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
 /// teardown hop to `@MainActor`.
 private struct WeakUndoManagerBox: @unchecked Sendable {
     weak var manager: UndoManager?
+}
+
+/// Per-registration cancellation flag so stale closures still queued inside an
+/// open `NSUndoManager` group become immediate no-ops while target removal is
+/// deferred until the group closes.
+private final class StepRegistration: @unchecked Sendable {
+    weak var manager: UndoManager?
+    var isCancelled = false
+
+    init(manager: UndoManager) {
+        self.manager = manager
+    }
 }
 
 /// Holds a one-shot `NotificationCenter` observer token for deferred target

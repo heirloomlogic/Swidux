@@ -3,6 +3,7 @@
 //  SwiduxFeatureFlags
 //
 
+import Dispatch
 public import Foundation
 public import Swidux
 import Synchronization
@@ -460,11 +461,13 @@ private final class ExposureDispatchToken<RootAction: Sendable> {
     }
 }
 
-/// Serializes config persistence so concurrent `.refreshSucceeded` writes
-/// cannot reorder and overwrite newer config with an older one.
-private actor ConfigWriter {
+/// Serializes config persistence off the Swift cooperative pool so concurrent
+/// `.refreshSucceeded` writes drain in order and newer config is never
+/// overwritten by an older write or stranded when a follow-up effect cancels.
+private final class ConfigWriter: Sendable {
     private let store: any KeyValueStore
     private let cacheScope: String?
+    private let queue = DispatchQueue(label: "swidux.featureflags.config-writer")
     private let state = Mutex<(staged: FeatureFlagsConfig?, lastPersisted: FeatureFlagsConfig?)>(
         (nil, nil)
     )
@@ -474,24 +477,30 @@ private actor ConfigWriter {
         self.cacheScope = cacheScope
     }
 
-    nonisolated func stage(_ config: FeatureFlagsConfig) {
+    func stage(_ config: FeatureFlagsConfig) {
         state.withLock { $0.staged = config }
     }
 
-    nonisolated func isPersisted(_ config: FeatureFlagsConfig) -> Bool {
+    func isPersisted(_ config: FeatureFlagsConfig) -> Bool {
         state.withLock { $0.lastPersisted == config && $0.staged == nil }
     }
 
-    func flush() {
-        guard let config = state.withLock({ $0.staged.take() }) else { return }
-        let envelope = CachedFeatureFlagsConfig(cacheScope: cacheScope, config: config)
-        if store.setValue(envelope, for: .featureFlagsConfigV3) {
-            state.withLock { $0.lastPersisted = config }
-        } else {
-            state.withLock {
-                if $0.staged == nil {
-                    $0.staged = config
+    func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                while let config = state.withLock({ $0.staged.take() }) {
+                    let envelope = CachedFeatureFlagsConfig(cacheScope: cacheScope, config: config)
+                    guard store.setValue(envelope, for: .featureFlagsConfigV3) else {
+                        state.withLock {
+                            if $0.staged == nil {
+                                $0.staged = config
+                            }
+                        }
+                        break
+                    }
+                    state.withLock { $0.lastPersisted = config }
                 }
+                continuation.resume()
             }
         }
     }

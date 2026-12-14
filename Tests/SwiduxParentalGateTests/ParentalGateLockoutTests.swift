@@ -26,28 +26,62 @@ private final class MovableClock: Sendable {
     }
 }
 
-/// A key-value store whose first write is slow — a Keychain `SecItemAdd` →
-/// `errSecDuplicateItem` → `SecItemUpdate` under load — so a later write can
-/// overtake it.
-private final class SlowFirstWriteStore: SecureKeyValueStore {
-    private let backing = InMemoryKeyValueStore()
-    private let writes = Mutex(0)
-    private let landed = Mutex(0)
+/// A key-value store whose armed write pauses deterministically on a semaphore
+/// so concurrent lockout writes can be tested for strict serialization without
+/// sleeping on Swift's cooperative pool.
+private final class GatedFirstWriteStore: SecureKeyValueStore {
+    private struct State: Sendable {
+        var armed = false
+        var landed = 0
+        var log: [String] = []
+        var waitResult: DispatchTimeoutResult?
+    }
 
-    /// Writes that have finished, slow one included.
-    var completedWrites: Int { landed.withLock { $0 } }
+    private let backing = InMemoryKeyValueStore()
+    private let state = Mutex(State())
+    private let gatedWriteEntered = AsyncStream<Void>.makeStream()
+    private let releaseGate = DispatchSemaphore(value: 0)
+
+    var enteredGatedWrite: AsyncStream<Void> { gatedWriteEntered.stream }
+    var completedWrites: Int { state.withLock { $0.landed } }
+    var writeLog: [String] { state.withLock { $0.log } }
+    var waitResult: DispatchTimeoutResult? { state.withLock { $0.waitResult } }
+
+    func armGate() {
+        state.withLock { $0.armed = true }
+    }
+
+    func release() {
+        releaseGate.signal()
+    }
 
     func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> { backing.lookup(key) }
 
     @discardableResult
     func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
-        let index = writes.withLock { count in
-            count += 1
-            return count
+        let label: String =
+            if let lockout = value as? ParentalGateLockout {
+                "\(lockout.attempts):\(lockout.cooldownUntil == nil ? "free" : "locked")"
+            } else {
+                "other"
+            }
+        let shouldGate = state.withLock { state -> Bool in
+            state.log.append("start:\(label)")
+            guard state.armed else { return false }
+            state.armed = false
+            return true
         }
-        if index == 1 { Thread.sleep(forTimeInterval: 0.15) }
-        defer { landed.withLock { $0 += 1 } }
-        return backing.setValue(value, for: key)
+        if shouldGate {
+            gatedWriteEntered.continuation.yield()
+            let result = releaseGate.wait(timeout: .now() + .seconds(5))
+            state.withLock { $0.waitResult = result }
+        }
+        let ok = backing.setValue(value, for: key)
+        state.withLock {
+            $0.landed += 1
+            $0.log.append("end:\(label)")
+        }
+        return ok
     }
 
     @discardableResult
@@ -72,55 +106,149 @@ enum LockoutStoreAction: Sendable {
 struct ParentalGateLockoutStoreTests {
     @Test("the persisted lockout ends up matching state, whatever order the writes run in")
     func persistedLockoutFollowsDispatchOrder() async throws {
-        let kv = SlowFirstWriteStore()
-        let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
-            state: \.parentalGate,
-            action: LockoutStoreAction.gate,
-            extractAction: { if case .gate(let a) = $0 { a } else { nil } },
-            challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
-            attemptLimit: 2,
-            keyValueStore: kv
-        )
-        let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
-        defer { store.cancelEffects() }
+        // 1. Concurrent lockout writes serialize behind the gated attempts=1 write.
+        do {
+            let kv = GatedFirstWriteStore()
+            let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+                state: \.parentalGate,
+                action: LockoutStoreAction.gate,
+                extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+                challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+                attemptLimit: 2,
+                cooldown: .seconds(3600),
+                keyValueStore: kv
+            )
+            let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+            defer {
+                kv.release()
+                store.cancelEffects()
+            }
 
-        store.send(.gate(.request(reason: "purchase")))
-        store.send(.gate(.submitAnswer(99)))  // attempts 1, no cooldown — the slow write
-        store.send(.gate(.submitAnswer(99)))  // the limit: attempts 0, cooldown
-        let live = store.parentalGate.cooldownUntil
-        #expect(live != nil)
+            store.send(.gate(.request(reason: "purchase")))
+            try await store.waitForEffects()
+            await store.flush()
 
-        // Wait for at least one flushed write (rapid consecutive dispatches coalesce
-        // onto `LockoutPersister`'s newest staged value, never overwriting it with an older one).
-        for _ in 0..<400 where kv.completedWrites < 1 {
-            try await Task.sleep(for: .milliseconds(5))
+            kv.armGate()
+            store.send(.gate(.submitAnswer(99)))  // attempts 1, no cooldown — gated write
+            for await _ in kv.enteredGatedWrite { break }
+
+            store.send(.gate(.submitAnswer(99)))  // the limit: attempts 0, cooldown
+            let live = store.parentalGate.cooldownUntil
+            #expect(live != nil)
+
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(kv.writeLog == ["start:0:free", "end:0:free", "start:1:free"])
+
+            kv.release()
+            await store.flush()
+
+            #expect(kv.waitResult == .success)
+            #expect(
+                kv.writeLog == [
+                    "start:0:free", "end:0:free",
+                    "start:1:free", "end:1:free",
+                    "start:0:locked", "end:0:locked",
+                ]
+            )
+            let relaunched = ParentalGateState.hydrated(from: kv)
+            #expect(relaunched.cooldownUntil == live)
+            #expect(relaunched.attempts == 0)
         }
-        await store.flush()
-        #expect(kv.completedWrites >= 1)
-        let relaunched = ParentalGateState.hydrated(from: kv)
-        #expect(relaunched.cooldownUntil == live)
-        #expect(relaunched.attempts == 0)
+
+        // 2. Cancelling follow-up effects mid-write still drains the newly staged cooldown.
+        do {
+            let kv = GatedFirstWriteStore()
+            let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
+                state: \.parentalGate,
+                action: LockoutStoreAction.gate,
+                extractAction: { if case .gate(let a) = $0 { a } else { nil } },
+                challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
+                attemptLimit: 2,
+                cooldown: .seconds(3600),
+                keyValueStore: kv
+            )
+            let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
+            defer {
+                kv.release()
+                store.cancelEffects()
+            }
+
+            store.send(.gate(.request(reason: "purchase")))
+            try await store.waitForEffects()
+            await store.flush()
+
+            kv.armGate()
+            store.send(.gate(.submitAnswer(99)))
+            for await _ in kv.enteredGatedWrite { break }
+
+            store.send(.gate(.submitAnswer(99)))
+            let live = store.parentalGate.cooldownUntil
+            #expect(live != nil)
+
+            store.cancelEffects()
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(kv.writeLog == ["start:0:free", "end:0:free", "start:1:free"])
+
+            kv.release()
+            for _ in 0..<200 where kv.writeLog.count < 6 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+
+            #expect(kv.waitResult == .success)
+            #expect(
+                kv.writeLog == [
+                    "start:0:free", "end:0:free",
+                    "start:1:free", "end:1:free",
+                    "start:0:locked", "end:0:locked",
+                ]
+            )
+            let relaunched = ParentalGateState.hydrated(from: kv)
+            #expect(relaunched.cooldownUntil == live)
+            #expect(relaunched.attempts == 0)
+        }
     }
 
     @Test("store.flush() awaits pending lockout persistence before returning")
-    func storeFlushAwaitsPendingLockoutPersistence() async {
-        let kv = SlowFirstWriteStore()
+    func storeFlushAwaitsPendingLockoutPersistence() async throws {
+        let kv = GatedFirstWriteStore()
         let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
             state: \.parentalGate,
             action: LockoutStoreAction.gate,
             extractAction: { if case .gate(let a) = $0 { a } else { nil } },
             challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
             attemptLimit: 1,
+            cooldown: .seconds(3600),
             keyValueStore: kv
         )
         let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
-        defer { store.cancelEffects() }
+        defer {
+            kv.release()
+            store.cancelEffects()
+        }
 
         store.send(.gate(.request(reason: "purchase")))
-        store.send(.gate(.submitAnswer(99)))
+        try await store.waitForEffects()
         await store.flush()
 
-        #expect(kv.completedWrites >= 1)
+        kv.armGate()
+        store.send(.gate(.submitAnswer(99)))
+        for await _ in kv.enteredGatedWrite { break }
+
+        let flushFinished = Mutex(false)
+        let flushTask = Task {
+            await store.flush()
+            flushFinished.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(!flushFinished.withLock { $0 })
+        #expect(kv.completedWrites == 1)
+
+        kv.release()
+        await flushTask.value
+
+        #expect(flushFinished.withLock { $0 })
+        #expect(kv.waitResult == .success)
+        #expect(kv.completedWrites == 2)
         let relaunched = ParentalGateState.hydrated(from: kv)
         #expect(relaunched.cooldownUntil == store.parentalGate.cooldownUntil)
     }

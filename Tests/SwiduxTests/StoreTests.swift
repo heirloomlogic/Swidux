@@ -1691,6 +1691,95 @@ struct StoreUndoManagerTests {
             #expect(!store.canRedo && !manager.canRedo && manager.redoCount == 0)
             #expect(store.canUndo && manager.canUndo && manager.undoCount == 2)
         }
+
+        // 19. Same-group store edit + external undo callback calling store.undo() skips cancelled closure.
+        do {
+            let manager = UndoManager()
+            let store = Self.makeStore(a)
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            let sentinel = NSObject()
+            event(manager) {
+                store.send(.rename(a.id, "v2"))
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    store.undo()
+                }
+            }
+
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(store.canUndo && store.canRedo)
+            #expect(manager.canUndo && manager.undoCount == 1)
+            #expect(manager.canRedo && manager.redoCount == 1)
+
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(!store.canUndo && !manager.canUndo && manager.undoCount == 0)
+            #expect(manager.canRedo && manager.redoCount == 2)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!manager.canRedo && manager.redoCount == 0)
+            #expect(manager.canUndo && manager.undoCount == 2)
+        }
+
+        // 20. Same-group store redo + external redo callback calling store.redo() skips cancelled closure.
+        do {
+            let manager = UndoManager()
+            let store = Self.makeStore(a)
+            store.undoManager = manager
+
+            let sentinel = NSObject()
+            event(manager) {
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    manager.registerUndo(withTarget: sentinel) { _ in
+                        store.redo()
+                    }
+                }
+                store.send(.rename(a.id, "v1"))
+            }
+            event(manager) { store.send(.rename(a.id, "v2")) }
+
+            manager.undo()
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(!store.canUndo && !manager.canUndo)
+            #expect(store.canRedo && manager.redoCount == 2)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(store.canUndo && store.canRedo)
+            #expect(manager.canUndo && manager.undoCount == 1)
+            #expect(manager.canRedo && manager.redoCount == 1)
+
+            manager.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!manager.canRedo && manager.redoCount == 0)
+            #expect(manager.canUndo && manager.undoCount == 2)
+        }
+
+        // 21. Same-group external undo callback calling clearUndoHistory() + new edit skips cancelled closure.
+        do {
+            let manager = UndoManager()
+            let store = Self.makeStore(a)
+            store.undoManager = manager
+
+            event(manager) { store.send(.rename(a.id, "v1")) }
+            let sentinel = NSObject()
+            event(manager) {
+                store.send(.rename(a.id, "v2"))
+                manager.registerUndo(withTarget: sentinel) { _ in
+                    store.clearUndoHistory()
+                    store.send(.rename(a.id, "v3"))
+                }
+            }
+
+            manager.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v3")
+        }
     }
 }
 

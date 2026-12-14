@@ -402,5 +402,37 @@ struct FetchFailureLogTests {
         let expectedPrefix = "decoding failed: " + String(repeating: "a", count: 512 - "decoding failed: ".count)
         #expect(String(oversizedSummary.dropLast()) == expectedPrefix)
         #expect(!oversizedSummary.contains("s3cret"))
+
+        // Unquoted and single-quoted URLs containing RFC 3986 apostrophes must never leak secrets.
+        let singleQuoteSecretCases = [
+            "request failed for https://config.example.test/flags?note=o'reilly&token=s3cret_tok",
+            "failed at https://user:pa's3cret@config.example.test/flags",
+            "'https://config.example.test/flags?note=o'reilly&token=s3cret_tok'",
+            "'https://user:pa',s3cret@config.example.test/flags'",
+        ]
+        for raw in singleQuoteSecretCases {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            for secret in ["s3cret_tok", "s3cret", "user", "o'reilly"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
+
+        // Adjacent single-quoted URLs still split cleanly and strip secrets from every entry.
+        let singleQuotedLists = [
+            "['https://ok.test/a?q=1','https://user:s3cret@host.test/b?token=tok']",
+            "'https://ok.test/a'https://user:s3cret@host.test/b'",
+            "{'url': 'https://ok.test/a?token=s3cret', 'other': 2}",
+        ]
+        for raw in singleQuotedLists {
+            let summary = FetchFailureLog.summary(
+                of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
+            )
+            #expect(summary.contains("https://ok.test/a"))
+            for secret in ["user", "s3cret", "token", "tok"] {
+                #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
+            }
+        }
     }
 }
