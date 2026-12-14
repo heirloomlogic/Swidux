@@ -250,6 +250,41 @@ struct FeatureFlagsPluginTests {
         #expect(state.featureFlags.lastFetchError == nil)
     }
 
+    @Test("direct task cancellation after fetch completes emits refreshCancelled and clears isFetching")
+    func directTaskCancelAfterFetchCompletesEmitsRefreshCancelled() async throws {
+        let (ready, readyCont) = AsyncStream<Void>.makeStream()
+        let taskBox = Mutex<Task<[TestAction], any Error>?>(nil)
+        let fetchedConfig = FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
+        let plugin = makePlugin(
+            service: MockFeatureFlagsService(outcome: .success(fetchedConfig)),
+            now: {
+                taskBox.withLock { $0 }?.cancel()
+                return Date(timeIntervalSince1970: 1_700_000_000)
+            }
+        )
+        var state = TestState()
+        let effect = try #require(plugin.reduce(state: &state, action: .featureFlags(.refresh)))
+        #expect(state.featureFlags.isFetching == true)
+
+        let refreshTask = Task {
+            for await _ in ready { break }
+            var dispatched: [TestAction] = []
+            try await effect { dispatched.append($0) }
+            return dispatched
+        }
+        taskBox.withLock { $0 = refreshTask }
+        readyCont.yield()
+
+        let dispatched = try await refreshTask.value
+        #expect(dispatched == [.featureFlags(.refreshCancelled)])
+        for action in dispatched {
+            _ = plugin.reduce(state: &state, action: action)
+        }
+        #expect(state.featureFlags.isFetching == false)
+        #expect(state.featureFlags.lastFetchError == nil)
+        #expect(state.featureFlags.config == .empty)
+    }
+
     @Test("manual policy never debounces")
     func manualNeverDebounces() async throws {
         let service = MockFeatureFlagsService(outcome: .success(.empty))

@@ -873,28 +873,32 @@ struct StoreKitPaywallServiceTests {
         )
         await service.startListening()
 
-        // Connect and disconnect a short-lived subscriber.
-        var iterator: AsyncStream<EntitlementSnapshot>.AsyncIterator? =
-            service.customerInfoStream().makeAsyncIterator()
-        _ = await iterator?.next()
-        iterator = nil
+        // Connect and disconnect a short-lived subscriber inside its own Task so ARC
+        // releases the temporary AsyncStream immediately on completion.
+        let subscriber = Task {
+            var iterator = service.customerInfoStream().makeAsyncIterator()
+            return await iterator.next()
+        }
+        _ = await subscriber.value
+        try await waitForCondition { await service.activeContinuationCount == 0 }
 
         // Deliver a transaction while zero stream subscribers are attached;
         // explicit listening keeps the listener alive and finishes it.
         let finished = FinishTracker()
+        let finishGate = SleepGate()
         await backend.emitTransactionUpdate(
             StoreKitTransactionRecord(
                 id: 77,
                 productID: "com.example.life",
                 purchaseDate: Date(),
-                finish: { finished.record(77) }
+                finish: {
+                    finished.record(77)
+                    await finishGate.release()
+                }
             )
         )
 
-        for _ in 0..<50 where finished.finishedIDs.isEmpty {
-            await Task.yield()
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        try await finishGate.wait(timeout: .seconds(5))
         #expect(finished.finishedIDs == [77])
     }
 
@@ -1041,7 +1045,11 @@ struct StoreKitPaywallServiceTests {
         _ = try await service.customerInfo()
         #expect(sleepStarts.withLock { $0 } == 1)
 
+        let expectedExpiry = start.addingTimeInterval(14 * 86_400)
+        clock.withLock { $0 = expectedExpiry.addingTimeInterval(1) }
         await gate.release()
+        let expired = try #require(await iterator.next())
+        #expect(expired.trial == .expired(endedAt: expectedExpiry))
     }
 
     @Test(".storeKitPaywallService environment modifier compiles")
@@ -1736,9 +1744,7 @@ struct StoreKitPaywallServiceTests {
                 postResetReceived.withLock { $0.append(snapshot) }
             }
         }
-        while await resetService.activeContinuationCount == 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await resetService.activeContinuationCount > 0 }
         postResetTask.cancel()
         await postResetTask.value
         #expect(postResetReceived.withLock { $0 }.isEmpty)
@@ -1874,9 +1880,7 @@ struct StoreKitPaywallServiceTests {
         )
 
         var iterator = service.customerInfoStream().makeAsyncIterator()
-        while await service.activeContinuationCount == 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await service.activeContinuationCount > 0 }
 
         await backend.setGracePeriodError(nil)
         await backend.setEntitlements([
@@ -1941,8 +1945,17 @@ struct StoreKitPaywallServiceTests {
         await gate2.waitUntilSleeping()
         #expect(sleepCount.withLock { $0 } == 2)
 
-        // Advance past trial 2 expiry and release task 2's gate.
+        // Superseded expiry callbacks with a stale taskID must neither clear the live
+        // trialExpiryTaskID nor poison the persisted high-water trial clock.
         let expectedExpiry = laterStart.addingTimeInterval(86_400)
+        await service.refreshAfterTrialExpiry(
+            taskID: UUID(),
+            observedWallClock: expectedExpiry.addingTimeInterval(1)
+        )
+        #expect(sleepCount.withLock { $0 } == 2)
+        #expect(kvStore.value(.storeKitTrialLastSeenDate) != expectedExpiry.addingTimeInterval(1))
+
+        // Advance past trial 2 expiry and release task 2's gate.
         clock.withLock { $0 = expectedExpiry.addingTimeInterval(1) }
         await gate2.release()
 
@@ -2539,20 +2552,24 @@ struct StoreKitPaywallServiceTests {
         }
         let first = await subscriber1.value
         #expect(first?.hasPermanentLicense == false)
+        try await waitForCondition { await service.activeContinuationCount == 0 }
 
         // Background purchase lands while zero stream subscribers are attached.
         let finishTracker = FinishTracker()
+        let finishGate = SleepGate()
         let life = StoreKitTransactionRecord(
             id: 900,
             productID: "com.example.life",
             purchaseDate: now,
-            finish: { finishTracker.record(900) }
+            finish: {
+                finishTracker.record(900)
+                await finishGate.release()
+            }
         )
         await backend.setEntitlements([life])
         await backend.emitTransactionUpdate(life)
-        while !finishTracker.finishedIDs.contains(900) {
-            await Task.yield()
-        }
+        try await finishGate.wait(timeout: .seconds(5))
+        #expect(finishTracker.finishedIDs == [900])
 
         // New subscriber immediately sees the updated entitlement cached by the persistent listener.
         var iterator2 = service.customerInfoStream().makeAsyncIterator()
@@ -3006,22 +3023,19 @@ struct StoreKitPaywallServiceTests {
         )
 
         // 1. Online subscriber populates lastBroadcast with billing-grace Pro snapshot, then disconnects.
-        do {
+        let subscriber1 = Task {
             var iter1 = service.customerInfoStream().makeAsyncIterator()
-            let first = try #require(await iter1.next())
-            #expect(first.isInBillingGracePeriod == true)
-            #expect(first.isPro == true)
+            return await iter1.next()
         }
-        while await service.activeContinuationCount > 0 {
-            await Task.yield()
-        }
+        let first = try #require(await subscriber1.value)
+        #expect(first.isInBillingGracePeriod == true)
+        #expect(first.isPro == true)
+        try await waitForCondition { await service.activeContinuationCount == 0 }
 
         // 2. While offline, a new subscriber attaches without receiving an initial value.
         await backend.setGracePeriodError(URLError(.notConnectedToInternet))
         var iter2 = service.customerInfoStream().makeAsyncIterator()
-        while await service.activeContinuationCount == 0 {
-            await Task.yield()
-        }
+        try await waitForCondition { await service.activeContinuationCount > 0 }
 
         // 3. Recovery produces the exact same snapshot (== lastBroadcast); iter2 must still receive it.
         await backend.setGracePeriodError(nil)
@@ -3991,6 +4005,21 @@ private actor FakeStoreKitBackend: StoreKitBackend {
     }
 }
 
+private struct TimeoutError: Error {}
+
+private func waitForCondition(
+    timeout: Duration = .seconds(5),
+    _ predicate: () async -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !(await predicate()) {
+        guard ContinuousClock.now < deadline else {
+            throw TimeoutError()
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
 private actor SleepGate {
     private var sleeper: CheckedContinuation<Void, any Error>?
     private var waiter: CheckedContinuation<Void, Never>?
@@ -4019,6 +4048,20 @@ private actor SleepGate {
         guard sleeper == nil, !released else { return }
         await withCheckedContinuation { continuation in
             waiter = continuation
+        }
+    }
+
+    func wait(timeout: Duration) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await self.wait()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw TimeoutError()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
         }
     }
 
