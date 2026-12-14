@@ -432,6 +432,54 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
+
+    @Test("live trialExpiryTask advances lastWallClock monotonically across sleep to catch rollback")
+    func liveTrialExpiryTaskDetectsRollbackAcrossMonotonicSleep() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(3_600)
+        let clock = Mutex(start)
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let service = SimulatedPaywallService(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    sleepGate.withLock { $0 = continuation }
+                    sleepStarted.withLock {
+                        $0?.resume()
+                        $0 = nil
+                    }
+                }
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        _ = await iterator.next()
+
+        await withCheckedContinuation { started in
+            sleepStarted.withLock { $0 = started }
+            Task { await service.grantTrial(duration: .seconds(3_600)) }
+        }
+        let active = await iterator.next()
+        #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
+
+        // During a 3600s monotonic sleep, user rewinds wall clock by 59m back to start + 60s.
+        // Without advancing lastWallClock by elapsed monotonic time, rollback detection would miss this
+        // and reset remainingBudget infinitely.
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(3_600)) }
+        clock.withLock { $0 = start.addingTimeInterval(60) }
+        sleepGate.withLock {
+            $0?.resume()
+            $0 = nil
+        }
+
+        let expired = await iterator.next()
+        #expect(expired?.trial == .expired(endedAt: expiry))
+        #expect(expired?.isPro == false)
+    }
 }
 
 private struct TestState: Sendable, Equatable {

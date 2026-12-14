@@ -49,9 +49,11 @@ public actor StoreKitPaywallService: PaywallService {
     private let mockConfiguration: StoreKitMockBehavior?
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     private let logger: Logger
 
     private var continuations: [UUID: AsyncStream<EntitlementSnapshot>.Continuation] = [:]
+    private var unseededContinuationIDs: Set<UUID> = []
     private var pendingRegistrations: Set<UUID> = []
     private var updatesTask: Task<Void, Never>?
     private var updatesTaskID: UUID?
@@ -164,6 +166,7 @@ public actor StoreKitPaywallService: PaywallService {
         sleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await ContinuousClock().sleep(for: $0)
         },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         subsystem: String = "swidux",
         category: String = "StoreKitPaywall"
     ) {
@@ -172,6 +175,7 @@ public actor StoreKitPaywallService: PaywallService {
         self.mockConfiguration = mockBehavior
         self.now = now
         self.sleep = sleep
+        self.monotonicNow = monotonicNow
         self.logger = Logger(subsystem: subsystem, category: category)
         #if DEBUG
         if mockBehavior == nil {
@@ -220,7 +224,7 @@ public actor StoreKitPaywallService: PaywallService {
         appliedCacheClearEpoch = epoch
         lastBroadcast = nil
         latestCommittedSnapshot = nil
-        highestObservedClock = nil
+        unseededContinuationIDs.removeAll()
         inFlightPurchasedTransactions.removeAll()
         invalidatedPurchasedTransactionIDs.removeAll()
         trialExpiryTask?.cancel()
@@ -252,6 +256,7 @@ public actor StoreKitPaywallService: PaywallService {
                 if lastBroadcast != nil || !continuations.isEmpty, snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
+                    deliverToUnseededContinuations(snapshot)
                     scheduleTrialExpiryIfNeeded(for: snapshot)
                 }
                 return snapshot
@@ -312,6 +317,7 @@ public actor StoreKitPaywallService: PaywallService {
                 if lastBroadcast == nil || snapshot != lastBroadcast {
                     broadcast(snapshot)
                 } else {
+                    deliverToUnseededContinuations(snapshot)
                     scheduleTrialExpiryIfNeeded(for: snapshot)
                 }
                 return snapshot
@@ -506,7 +512,7 @@ public actor StoreKitPaywallService: PaywallService {
             guard transaction.isVerified else {
                 let reason = transaction.verificationFailureReason ?? "Unverified JWS signature."
                 logger.warning(
-                    "Rejected unverified purchase for \(productID, privacy: .public): \(reason, privacy: .public)"
+                    "Rejected unverified purchase for \(productID, privacy: .public): \(reason)"
                 )
                 throw StoreKitPaywallError.unverifiedTransaction(
                     productID: productID,
@@ -577,6 +583,7 @@ public actor StoreKitPaywallService: PaywallService {
                 )
                 guard !Task.isCancelled, pendingRegistrations.remove(id) != nil else { return }
                 continuations[id] = continuation
+                unseededContinuationIDs.insert(id)
                 return
             }
             let endEpoch = reconcileCacheClearIfNeeded()
@@ -597,6 +604,7 @@ public actor StoreKitPaywallService: PaywallService {
                 broadcast(current)
             } else {
                 continuation.yield(current)
+                deliverToUnseededContinuations(current)
                 scheduleTrialExpiryIfNeeded(for: current)
             }
             return
@@ -606,6 +614,7 @@ public actor StoreKitPaywallService: PaywallService {
     private func removeContinuation(_ id: UUID) {
         pendingRegistrations.remove(id)
         continuations[id] = nil
+        unseededContinuationIDs.remove(id)
         if continuations.isEmpty && pendingRegistrations.isEmpty {
             trialExpiryTask?.cancel()
             trialExpiryTask = nil
@@ -660,7 +669,7 @@ public actor StoreKitPaywallService: PaywallService {
         guard transaction.isVerified else {
             let reason = transaction.verificationFailureReason ?? "Unverified JWS signature."
             logger.warning(
-                "Ignored unverified transaction update for \(transaction.productID, privacy: .public): \(reason, privacy: .public)"
+                "Ignored unverified transaction update for \(transaction.productID, privacy: .public): \(reason)"
             )
             return
         }
@@ -683,6 +692,7 @@ public actor StoreKitPaywallService: PaywallService {
             if snapshot != lastBroadcast {
                 broadcast(snapshot)
             } else {
+                deliverToUnseededContinuations(snapshot)
                 scheduleTrialExpiryIfNeeded(for: snapshot)
             }
         } catch {
@@ -704,6 +714,7 @@ public actor StoreKitPaywallService: PaywallService {
             if snapshot != lastBroadcast {
                 broadcast(snapshot)
             } else {
+                deliverToUnseededContinuations(snapshot)
                 scheduleTrialExpiryIfNeeded(for: snapshot)
             }
         } catch {
@@ -716,10 +727,20 @@ public actor StoreKitPaywallService: PaywallService {
     private func broadcast(_ snapshot: EntitlementSnapshot) {
         latestCommittedSnapshot = snapshot
         lastBroadcast = snapshot
+        unseededContinuationIDs.removeAll()
         for continuation in continuations.values {
             continuation.yield(snapshot)
         }
         scheduleTrialExpiryIfNeeded(for: snapshot)
+    }
+
+    private func deliverToUnseededContinuations(_ snapshot: EntitlementSnapshot) {
+        guard !unseededContinuationIDs.isEmpty else { return }
+        let ids = unseededContinuationIDs
+        unseededContinuationIDs.removeAll()
+        for id in ids {
+            continuations[id]?.yield(snapshot)
+        }
     }
 
     private func scheduleTrialExpiryIfNeeded(for snapshot: EntitlementSnapshot) {
@@ -747,6 +768,7 @@ public actor StoreKitPaywallService: PaywallService {
         trialExpiryTaskID = taskID
         let now = self.now
         let sleep = self.sleep
+        let monotonicNow = self.monotonicNow
         let rollbackTolerance = configuration.trial?.clockSkewToleranceInterval ?? 60
         trialExpiryTask = Task { [weak self] in
             // Sleep in bounded chunks (at most 24 hours per iteration) so
@@ -754,6 +776,7 @@ public actor StoreKitPaywallService: PaywallService {
             // changes are observed cleanly.
             let maxChunkSeconds: TimeInterval = 86_400
             var lastWallClock = now()
+            var lastReportedWallClock = lastWallClock
             var remainingBudget = expiresAt.timeIntervalSince(lastWallClock)
             while !Task.isCancelled {
                 let current = now()
@@ -761,22 +784,54 @@ public actor StoreKitPaywallService: PaywallService {
                     break
                 }
                 lastWallClock = max(lastWallClock, current)
+                if lastWallClock > lastReportedWallClock, let self {
+                    lastReportedWallClock = lastWallClock
+                    await self.recordObservedTrialClock(lastWallClock)
+                }
                 let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
-                let monotonicStart = ContinuousClock.now
+                let monotonicStart = monotonicNow()
                 do {
                     try await sleep(.seconds(sleepSeconds))
                 } catch {
                     return
                 }
-                remainingBudget -= monotonicStart.duration(to: .now).timeInterval
+                let elapsed = max(0, monotonicStart.duration(to: monotonicNow()).timeInterval)
+                remainingBudget -= elapsed
+                if elapsed > 0 {
+                    lastWallClock = lastWallClock.addingTimeInterval(elapsed)
+                }
             }
             guard !Task.isCancelled, let self else { return }
             await self.refreshAfterTrialExpiry(
                 taskID: taskID,
                 observedWallClock: lastWallClock
             )
+        }
+    }
+
+    private func recordObservedTrialClock(_ observed: Date) {
+        _ = reconcileCacheClearIfNeeded()
+        highestObservedClock = highestObservedClock.map { max($0, observed) } ?? observed
+        guard let trialConfig = configuration.trial else { return }
+        let anchorStore: any SecureKeyValueStore =
+            switch trialConfig.anchor.storage {
+            case .appTransaction(let fallbackStore):
+                fallbackStore
+            case .keyValueStore(let store):
+                store
+            }
+        let writeInterval = min(30, max(1, trialConfig.clockSkewToleranceInterval / 2))
+        switch anchorStore.lookup(.storeKitTrialLastSeenDate) {
+        case .found(let persistedLastSeen):
+            if observed.timeIntervalSince(persistedLastSeen) >= writeInterval {
+                _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
+            }
+        case .missing:
+            _ = anchorStore.setValue(observed, for: .storeKitTrialLastSeenDate)
+        case .unreadable, .undecodable:
+            break
         }
     }
 
@@ -805,6 +860,7 @@ public actor StoreKitPaywallService: PaywallService {
             if snapshot != lastBroadcast {
                 broadcast(snapshot)
             } else {
+                deliverToUnseededContinuations(snapshot)
                 scheduleTrialExpiryIfNeeded(for: snapshot)
             }
         } catch {
@@ -1095,6 +1151,15 @@ public actor StoreKitPaywallService: PaywallService {
         if let highWater,
             currentTime < highWater.addingTimeInterval(-trialConfig.clockSkewToleranceInterval)
         {
+            highestObservedClock = highWater
+            switch lastSeenLookup {
+            case .missing:
+                _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
+            case .found(let persistedLastSeen) where highWater > persistedLastSeen:
+                _ = anchorStore.setValue(highWater, for: .storeKitTrialLastSeenDate)
+            case .found, .unreadable, .undecodable:
+                break
+            }
             return .expired(endedAt: expiresAt)
         }
 

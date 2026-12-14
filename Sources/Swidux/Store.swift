@@ -719,20 +719,26 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
     }
 
+    private enum InverseRegistration {
+        case none
+        case registerNow
+        case alreadyRegistered
+    }
+
     private func performPlatformUndo(
         target: UndoPlugin<State, Action>.UndoStepTarget,
         from originatingManager: UndoManager?
     ) {
         if !isDispatching {
-            let registerInverse = originatingManager?.isUndoing == true
+            let inverse: InverseRegistration = originatingManager?.isUndoing == true ? .registerNow : .none
             if isDraining {
                 isDispatching = true
                 defer { isDispatching = false }
-                applyPlatformUndoStep(from: originatingManager, registerInverse: registerInverse)
+                applyPlatformUndoStep(from: originatingManager, inverse: inverse)
             } else {
                 enqueueAndDrain(
                     .inline {
-                        self.applyPlatformUndoStep(from: originatingManager, registerInverse: registerInverse)
+                        self.applyPlatformUndoStep(from: originatingManager, inverse: inverse)
                     })
             }
             return
@@ -747,10 +753,15 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         pendingWork.append(
             .inline { [weak self, weak originatingManager] in
                 guard let self else { return }
-                self.applyPlatformUndoStep(
-                    from: originatingManager,
-                    registerInverse: !registeredInverse && originatingManager?.isUndoing == true
-                )
+                let inverse: InverseRegistration =
+                    if registeredInverse {
+                        .alreadyRegistered
+                    } else if originatingManager?.isUndoing == true {
+                        .registerNow
+                    } else {
+                        .none
+                    }
+                self.applyPlatformUndoStep(from: originatingManager, inverse: inverse)
             })
     }
 
@@ -759,15 +770,15 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         from originatingManager: UndoManager?
     ) {
         if !isDispatching {
-            let registerInverse = originatingManager?.isRedoing == true
+            let inverse: InverseRegistration = originatingManager?.isRedoing == true ? .registerNow : .none
             if isDraining {
                 isDispatching = true
                 defer { isDispatching = false }
-                applyPlatformRedoStep(from: originatingManager, registerInverse: registerInverse)
+                applyPlatformRedoStep(from: originatingManager, inverse: inverse)
             } else {
                 enqueueAndDrain(
                     .inline {
-                        self.applyPlatformRedoStep(from: originatingManager, registerInverse: registerInverse)
+                        self.applyPlatformRedoStep(from: originatingManager, inverse: inverse)
                     })
             }
             return
@@ -782,14 +793,19 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         pendingWork.append(
             .inline { [weak self, weak originatingManager] in
                 guard let self else { return }
-                self.applyPlatformRedoStep(
-                    from: originatingManager,
-                    registerInverse: !registeredInverse && originatingManager?.isRedoing == true
-                )
+                let inverse: InverseRegistration =
+                    if registeredInverse {
+                        .alreadyRegistered
+                    } else if originatingManager?.isRedoing == true {
+                        .registerNow
+                    } else {
+                        .none
+                    }
+                self.applyPlatformRedoStep(from: originatingManager, inverse: inverse)
             })
     }
 
-    private func applyPlatformUndoStep(from originatingManager: UndoManager?, registerInverse: Bool) {
+    private func applyPlatformUndoStep(from originatingManager: UndoManager?, inverse: InverseRegistration) {
         guard let undoPlugin = self.undoPlugin else { return }
         guard let step = undoPlugin.undoStep(current: self.state) else { return }
         if let previousOwner = stepManagers[ObjectIdentifier(step.target)]?.manager,
@@ -797,18 +813,18 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         {
             previousOwner.removeAllActions(withTarget: step.target)
         }
-        if !registerInverse {
+        if inverse == .none {
             stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
         }
         applyRestored(step.state)
-        if registerInverse, let originatingManager {
+        if inverse == .registerNow, let originatingManager {
             registerPlatformStep(target: step.target, on: originatingManager) { store, redoManager in
                 store.performPlatformRedo(target: step.target, from: redoManager)
             }
         }
     }
 
-    private func applyPlatformRedoStep(from originatingManager: UndoManager?, registerInverse: Bool) {
+    private func applyPlatformRedoStep(from originatingManager: UndoManager?, inverse: InverseRegistration) {
         guard let undoPlugin = self.undoPlugin else { return }
         guard let step = undoPlugin.redoStep(current: self.state) else { return }
         if let evicted = step.evicted {
@@ -819,11 +835,11 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         {
             previousOwner.removeAllActions(withTarget: step.target)
         }
-        if !registerInverse {
+        if inverse == .none {
             stepManagers.removeValue(forKey: ObjectIdentifier(step.target))
         }
         applyRestored(step.state)
-        if registerInverse, let originatingManager {
+        if inverse == .registerNow, let originatingManager {
             registerPlatformStep(target: step.target, on: originatingManager) { store, undoManager in
                 store.performPlatformUndo(target: step.target, from: undoManager)
             }

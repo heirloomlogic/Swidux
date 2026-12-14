@@ -3205,5 +3205,127 @@ final class SwiduxMacroTests: XCTestCase {
             macros: macros
         )
     }
+
+    func testPublicAndPackageExtensionNestedNamespaceInheritance() throws {
+        assertMacroExpansion(
+            """
+            public extension Outer {
+                enum Middle {
+                    @Swidux
+                    public nonisolated struct State: Equatable, Sendable {
+                        public var count: Int = 0
+                    }
+                }
+            }
+            """,
+            expandedSource: """
+                public extension Outer {
+                    enum Middle {
+                        public nonisolated struct State: Equatable, Sendable {
+                            public var count: Int = 0
+                        }
+
+                        @Observable
+                        @MainActor
+                        public final class StateObserver: Sendable {
+                            public fileprivate(set) var count: Int
+
+                            fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                                self.count = _swiduxValue0()
+                            }
+                        }
+                    }
+                }
+
+                extension Outer.Middle.State: SwiduxObservable {
+                    public typealias Observer = Outer.Middle.StateObserver
+
+                    @MainActor
+                    public static func makeObserver(from state: Self) -> Outer.Middle.StateObserver {
+                        Outer.Middle.StateObserver(
+                            state.count
+                        )
+                    }
+
+                    @MainActor
+                    public static func apply(_ snapshot: Self, to observer: Outer.Middle.StateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macros: macros
+        )
+
+        assertMacroExpansion(
+            """
+            package extension Outer {
+                enum Middle {
+                    @Swidux
+                    package nonisolated struct State: Equatable, Sendable {
+                        package var count: Int = 0
+                    }
+                }
+            }
+            """,
+            expandedSource: """
+                package extension Outer {
+                    enum Middle {
+                        package nonisolated struct State: Equatable, Sendable {
+                            package var count: Int = 0
+                        }
+
+                        @Observable
+                        @MainActor
+                        package final class StateObserver: Sendable {
+                            package fileprivate(set) var count: Int
+
+                            fileprivate init(_ _swiduxValue0: @autoclosure () -> Int) {
+                                self.count = _swiduxValue0()
+                            }
+                        }
+                    }
+                }
+
+                extension Outer.Middle.State: SwiduxObservable {
+                    package typealias Observer = Outer.Middle.StateObserver
+
+                    @MainActor
+                    package static func makeObserver(from state: Self) -> Outer.Middle.StateObserver {
+                        Outer.Middle.StateObserver(
+                            state.count
+                        )
+                    }
+
+                    @MainActor
+                    package static func apply(_ snapshot: Self, to observer: Outer.Middle.StateObserver) {
+                        observer.count = snapshot.count
+                    }
+
+                    package static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
 }
 #endif

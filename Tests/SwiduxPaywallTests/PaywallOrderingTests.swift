@@ -911,6 +911,185 @@ struct PaywallOrderingTests {
         stream1.finish()
         stream2.finish()
     }
+
+    @Test("dismiss immediately followed by reset cancels dismiss refresh without leaking state")
+    @MainActor
+    func dismissThenResetCancelsDismissRefresh() async throws {
+        let kvStore = InMemoryKeyValueStore()
+        let base = MockPaywallService(isPro: true)
+        let resilient = ResilientPaywallService(base: base, store: kvStore)
+        let plugin = PaywallPlugin<StreamLifecycleRoot, StreamLifecycleAction>(
+            state: \.paywall,
+            action: StreamLifecycleAction.paywall,
+            extractAction: { if case .paywall(let a) = $0 { a } else { nil } },
+            service: resilient,
+            openURL: { _ in }
+        )
+        let testStore = TestStore(
+            initialState: StreamLifecycleRoot(paywall: PaywallState(requestedReason: "pro_feature")),
+            reducer: { _, _ in nil },
+            plugins: [plugin]
+        )
+
+        try testStore.send(.paywall(.dismiss)) {
+            $0.paywall.requestedReason = nil
+        }
+        try testStore.send(.paywall(.reset)) {
+            $0.paywall = PaywallState()
+        }
+        try await testStore.finish()
+        #expect(testStore.state.paywall == PaywallState())
+        #expect(kvStore.value(.lastKnownEntitlement) == nil)
+    }
+
+    @Test("clearCache completes base clearCache before unfencing reads")
+    func clearCacheOrdersBaseClearBeforeLockRelease() async throws {
+        let kvStore = InMemoryKeyValueStore()
+        let base = HookedClearCachePaywallService(initialSnapshot: EntitlementSnapshot(isPro: true))
+        let resilient = ResilientPaywallService(base: base, store: kvStore)
+        _ = try await resilient.customerInfo()
+        #expect(kvStore.value(.lastKnownEntitlement)?.isPro == true)
+
+        let lock = Mutex(false)
+        let semaphore = DispatchSemaphore(value: 0)
+        base.setOnClear {
+            Task.detached {
+                _ = try? await resilient.customerInfo()
+                semaphore.signal()
+            }
+            // Wait on the detached GCD clear thread (not cooperative pool) until the concurrent read finishes.
+            _ = semaphore.wait(timeout: .now() + .seconds(2))
+            lock.withLock { $0 = true }
+        }
+
+        let cleared: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: resilient.clearCache())
+            }
+        }
+        #expect(cleared == true)
+        #expect(lock.withLock { $0 } == true)
+        #expect(kvStore.value(.lastKnownEntitlement) == nil)
+    }
+
+    @Test("readCache preserves in-memory high-water mark and queues pendingSync when write fails transiently")
+    func readCacheFailedAdvanceTracksHighWaterAndPendingWrite() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(t0)
+        let lockable = LockableTestKeyValueStore()
+        lockable.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: t0),
+            for: .lastKnownEntitlement
+        )
+
+        let base = AlwaysFailingOrderingPaywallService()
+        let resilient = ResilientPaywallService(
+            base: base,
+            store: lockable,
+            maxAttempts: 1,
+            maxCacheAge: .seconds(600),
+            now: { clock.withLock { $0 } }
+        )
+
+        // Advance past writeThrottle while store writes fail (lookup still succeeds).
+        clock.withLock { $0 = t0.addingTimeInterval(100) }
+        lockable.failWrites = true
+        let activeAt100 = try await resilient.customerInfo()
+        #expect(activeAt100.isPro == true)
+
+        // An immediate rollback within the same session must still see t0 + 100 as high-water.
+        clock.withLock { $0 = t0 }
+        await #expect(throws: AlwaysFailingOrderingPaywallService.ReadError.self) {
+            _ = try await resilient.customerInfo()
+        }
+
+        // Once writes succeed again at t0 + 120 (within writeThrottle of t0 + 100),
+        // pendingSync flushes the previously queued t0 + 100 entry to disk.
+        clock.withLock { $0 = t0.addingTimeInterval(120) }
+        lockable.failWrites = false
+        _ = try await resilient.customerInfo()
+        #expect(lockable.backing.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(100))
+    }
+}
+
+private struct AlwaysFailingOrderingPaywallService: PaywallService {
+    enum ReadError: Error {
+        case failed
+    }
+
+    func customerInfo() async throws -> EntitlementSnapshot {
+        throw ReadError.failed
+    }
+
+    func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot {
+        throw ReadError.failed
+    }
+}
+
+private final class HookedClearCachePaywallService: PaywallService, @unchecked Sendable {
+    private let currentSnapshot: Mutex<EntitlementSnapshot>
+    private let onClear = Mutex<(@Sendable () -> Void)?>(nil)
+
+    init(initialSnapshot: EntitlementSnapshot) {
+        self.currentSnapshot = Mutex(initialSnapshot)
+    }
+
+    func setOnClear(_ hook: (@Sendable () -> Void)?) {
+        onClear.withLock { $0 = hook }
+    }
+
+    func customerInfo() async throws -> EntitlementSnapshot {
+        currentSnapshot.withLock { $0 }
+    }
+
+    nonisolated func customerInfoStream() -> AsyncStream<EntitlementSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func restorePurchases() async throws -> EntitlementSnapshot {
+        currentSnapshot.withLock { $0 }
+    }
+
+    @discardableResult
+    func clearCache() -> Bool {
+        onClear.withLock { $0 }?()
+        currentSnapshot.withLock { $0 = EntitlementSnapshot() }
+        return true
+    }
+}
+
+private final class LockableTestKeyValueStore: SecureKeyValueStore, @unchecked Sendable {
+    let backing = InMemoryKeyValueStore()
+    private let lock = NSLock()
+    private var failWritesStorage = false
+
+    var failWrites: Bool {
+        get { lock.withLock { failWritesStorage } }
+        set { lock.withLock { failWritesStorage = newValue } }
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        backing.lookup(key)
+    }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        if failWrites { return false }
+        return backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool {
+        backing.removeValue(for: key)
+    }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool {
+        backing.contains(key)
+    }
 }
 
 private actor CancellableSleepingReadPaywallService: PaywallService {

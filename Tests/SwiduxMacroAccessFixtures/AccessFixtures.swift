@@ -181,4 +181,34 @@ public extension ExtendedFixture {
         /// Creates a default inherited state for cross-module fixture assertions.
         public init() {}
     }
+
+    /// Unmarked intermediate namespace inheriting `public` from the enclosing `public extension`.
+    enum Middle {
+        /// A public `@Swidux` struct nested under an unmarked enum inside a `public extension`.
+        @Swidux
+        public nonisolated struct NestedState: Equatable, Sendable {
+            /// Publicly observable counter.
+            public var count: Int = 4
+
+            /// Creates a default nested state.
+            public init() {}
+        }
+    }
+}
+
+/// Fixture verifying `package extension` nested namespace access inheritance.
+package enum PackageExtendedFixture {}
+
+// swift-format-ignore: NoAccessLevelOnExtensionDeclaration
+package extension PackageExtendedFixture {
+    /// Unmarked intermediate namespace inheriting `package` from the enclosing `package extension`.
+    enum Middle {
+        /// A package `@Swidux` struct nested under an unmarked enum inside a `package extension`.
+        @Swidux
+        package nonisolated struct NestedState: Equatable, Sendable {
+            package var count: Int = 8
+
+            package init() {}
+        }
+    }
 }

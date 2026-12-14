@@ -479,6 +479,7 @@ public struct ResilientPaywallService: PaywallService {
     ///   returns `false` when the keychain is unreachable.
     @discardableResult
     public func clearCache() -> Bool {
+        let baseCleared = base.clearCache()
         let removed = ordering.state.withLock { state in
             state.sequence += 1
             state.accepted = state.sequence
@@ -489,7 +490,6 @@ public struct ResilientPaywallService: PaywallService {
             state.pendingSync = removed ? nil : .clear
             return removed
         }
-        let baseCleared = base.clearCache()
         return removed && baseCleared
     }
 
@@ -609,24 +609,27 @@ public struct ResilientPaywallService: PaywallService {
             case nil:
                 switch store.lookup(.lastKnownEntitlement) {
                 case .found(let cached):
-                    let persistedHighWater = max(cached.cachedAt, cached.lastSeenAt ?? cached.cachedAt)
-                    state.highestObservedTime =
-                        [state.highestObservedTime, persistedHighWater]
-                        .compactMap { $0 }
-                        .max()
+                    let entryToReturn: CachedEntitlement
                     if let updated = cached.advancedForReadIfNeeded(
                         maxCacheAgeInterval: maxCacheAgeInterval,
                         currentTime: currentTime
-                    ),
-                        store.setValue(updated, for: .lastKnownEntitlement)
-                    {
-                        state.highestObservedTime = max(
-                            state.highestObservedTime ?? currentTime,
-                            currentTime
-                        )
-                        return (updated, state.highestObservedTime)
+                    ) {
+                        if !store.setValue(updated, for: .lastKnownEntitlement) {
+                            state.pendingSync = .write(updated)
+                        }
+                        entryToReturn = updated
+                    } else {
+                        entryToReturn = cached
                     }
-                    return (cached, state.highestObservedTime)
+                    let observedHighWater = max(
+                        entryToReturn.cachedAt,
+                        entryToReturn.lastSeenAt ?? entryToReturn.cachedAt
+                    )
+                    state.highestObservedTime =
+                        [state.highestObservedTime, observedHighWater]
+                        .compactMap { $0 }
+                        .max()
+                    return (entryToReturn, state.highestObservedTime)
                 case .undecodable:
                     _ = store.removeValue(for: .lastKnownEntitlement)
                     return nil
