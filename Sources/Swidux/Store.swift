@@ -447,6 +447,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         reports: inout [@MainActor @Sendable () -> Void],
         send: @escaping Send<Action>
     ) -> DeclaredScopeNode? {
+        guard enclosing.allSatisfy({ scopes[$0]?.cancellation.isCancelled == false }) else {
+            return nil
+        }
         switch eff.kind {
         case .single(_, let cancellation, let onCancel):
             switch cancellation {
