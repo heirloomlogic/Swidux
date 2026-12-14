@@ -210,6 +210,10 @@ public actor StoreKitPaywallService: PaywallService {
         trialExpiryTask != nil
     }
 
+    var currentTrialExpiryTaskID: UUID? {
+        trialExpiryTaskID
+    }
+
     var hasLastBroadcast: Bool {
         lastBroadcast != nil
     }

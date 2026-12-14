@@ -658,12 +658,17 @@ extension EffectCancellationRaceTests {
         let log = SendableBox<[String]>([])
         let returned = SendableBox(false)
         let (delivered, deliveredIn) = AsyncStream<Void>.makeStream()
-        defer { deliveredIn.finish() }
+        let (allowReturn, allowReturnIn) = AsyncStream<Void>.makeStream()
+        defer {
+            deliveredIn.finish()
+            allowReturnIn.finish()
+        }
         let store = Store<TestState, TestAction>(initialState: .init()) { _, action in
             switch action {
             case .noOp:
                 return Effect.cancellable(id: "upload", onCancel: .effectAction("upload cancelled")) { send in
                     await send(.effectAction("upload succeeded"))
+                    for await _ in allowReturn { break }
                     returned.value = true
                 }
             case .effectAction(let entry):
@@ -682,14 +687,19 @@ extension EffectCancellationRaceTests {
         // can't run: the cancel below lands after the operation returned but
         // while the registry still lists the scope — the window a Cancel tap
         // arriving with the result falls into.
+        #expect(store.hasInFlightEffects, "premise: scope is still registered before returning")
+        allowReturnIn.yield()
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(2)
         while !returned.value, clock.now < deadline {}
+        #expect(returned.value, "premise: operation returned before cancel")
         let settle = clock.now + .milliseconds(50)
         while clock.now < settle {}
+        #expect(store.hasInFlightEffects, "premise: unregister has not run while MainActor is held")
         store.cancel(id: "upload")
 
         #expect(log.value == ["upload succeeded"], "a finished upload reported as cancelled")
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
     }
 
     @Test("cancelling a host with onCancel reports it and the scope nested in it, outermost first")
