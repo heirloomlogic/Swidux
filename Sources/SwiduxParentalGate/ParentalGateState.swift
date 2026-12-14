@@ -92,10 +92,10 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     }
 
     /// Compares public gate state fields, excluding internal plugin
-    /// configuration and lockout/UI tracking fields (`maxRegenerations`,
-    /// `retainedChallenge`, hydration/sync flags, monotonic uptime metadata,
-    /// and rejection counter) so `TestStore` assertions remain independent of
-    /// plugin internals.
+    /// configuration and lockout/UI tracking fields (such as regeneration
+    /// limits, retained unattempted challenge, hydration/sync flags, monotonic
+    /// uptime metadata, and rejection counter) so `TestStore` assertions remain
+    /// independent of plugin internals.
     public static func == (lhs: ParentalGateState, rhs: ParentalGateState) -> Bool {
         lhs.pendingReason == rhs.pendingReason
             && lhs.challenge == rhs.challenge
@@ -125,7 +125,7 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// regeneration counts, and any active unattempted challenge (re-presented on
     /// the next `.request`) outlive the process whenever no persisted cooldown
     /// expired between launches (when one did expire between launches,
-    /// `regenerations` resets to `0` and `retainedChallenge` clears);
+    /// `regenerations` resets to `0` and the unattempted challenge clears);
     /// `pendingReason`, live `challenge`, and `passedReasons` start fresh.
     ///
     /// - Parameters:

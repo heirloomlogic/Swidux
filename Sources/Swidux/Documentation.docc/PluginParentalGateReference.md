@@ -209,7 +209,7 @@ RootContent()
 
 The attempt limit is enforced in the reducer, synchronously, so rapid submissions cannot race it, and reopening the gate cannot reset it. Two things sit outside the reducer, and each needs its own answer: the process, and the clock.
 
-**Relaunching.** State is in memory. Pass a `SecureKeyValueStore` (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests) to the plugin and hydrate the slice from the same store, and `attempts`, `regenerations`, any unattempted `activeChallenge`, and cooldown survive a force-quit (and even app reinstall on iOS/macOS data-protection keychain):
+**Relaunching.** State is in memory. Pass a `SecureKeyValueStore` (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests) to the plugin and hydrate the slice from the same store, and `attempts`, `regenerations`, any unattempted active challenge, and cooldown survive a force-quit (and even app reinstall on iOS/macOS data-protection keychain):
 
 ```swift
 let kv = KeychainKeyValueStore(service: "com.example.app")
