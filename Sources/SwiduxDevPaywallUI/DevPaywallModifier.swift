@@ -130,6 +130,7 @@ public struct DevPaywallView: View {
                         value: state.isInBillingGracePeriod ? "Yes" : "No"
                     )
                     LabeledContent("Trial", value: trialSummary)
+                        .accessibilityValue(trialAccessibilityValue)
                     LabeledContent("Loading", value: state.isLoading ? "Yes" : "No")
                     LabeledContent("Error", value: state.error ?? "—")
                         .accessibilityValue(state.error ?? "None")
@@ -209,10 +210,13 @@ public struct DevPaywallView: View {
                     let delayOptions = Set([0.0, 0.5, 1.0, 2.0, 5.0, delaySeconds].filter { $0 >= 0 }).sorted()
                     Picker("Artificial delay", selection: delaySecondsBinding) {
                         ForEach(delayOptions, id: \.self) { seconds in
-                            Text("\(seconds, specifier: "%.1f")s").tag(seconds)
+                            Text("\(seconds, specifier: "%.1f")s")
+                                .accessibilityLabel("\(seconds, specifier: "%.1f") seconds")
+                                .tag(seconds)
                         }
                     }
                     .accessibilityLabel("Artificial delay")
+                    .accessibilityValue("\(delaySeconds, specifier: "%.1f") seconds")
                     .accessibilityHint("Adjusts simulated network latency")
                     #else
                     Stepper(
@@ -333,12 +337,35 @@ public struct DevPaywallView: View {
     }
 
     private var trialSummary: String {
-        switch state.trial {
+        Self.trialSummary(for: state.trial)
+    }
+
+    private var trialAccessibilityValue: String {
+        Self.trialAccessibilityValue(for: state.trial)
+    }
+
+    static func trialSummary(for trial: TrialStatus, now: Date = Date()) -> String {
+        switch trial {
         case .none:
             "—"
         case .active:
-            if let days = state.trial.daysRemaining(from: Date()) {
+            if let days = trial.daysRemaining(from: now) {
                 "Active (\(days)d left)"
+            } else {
+                "Active"
+            }
+        case .expired:
+            "Expired"
+        }
+    }
+
+    static func trialAccessibilityValue(for trial: TrialStatus, now: Date = Date()) -> String {
+        switch trial {
+        case .none:
+            "None"
+        case .active:
+            if let days = trial.daysRemaining(from: now) {
+                days == 1 ? "Active, 1 day left" : "Active, \(days) days left"
             } else {
                 "Active"
             }
