@@ -65,9 +65,10 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     public let url: URL
     /// Endpoint digest isolating cached configs per endpoint URL.
     public let cacheScope: String?
+    /// Maximum duration allowed for the complete HTTP fetch (headers and body).
+    public let fetchTimeout: Duration
     private let session: URLSession
     private let decoder: JSONDecoder
-    private let fetchTimeout: Duration
 
     /// Creates a service that fetches the feature-flags JSON from `url`.
     ///
@@ -78,19 +79,19 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     ///
     /// - Parameters:
     ///   - url: The JSON config endpoint; must be HTTPS.
-    ///   - session: The URL session to fetch with.
-    ///   - decoder: The decoder for the wire-format config.
     ///   - fetchTimeout: How long the whole fetch may take — headers and body
     ///     together, not just the gap between packets, so a response trickled
     ///     in a byte at a time still fails on schedule. Flags are a small
     ///     control channel; a stalled request shouldn't hold `isFetching` and
     ///     keep every later refresh from running. A non-positive duration sets
     ///     no deadline.
+    ///   - session: The URL session to fetch with.
+    ///   - decoder: The decoder for the wire-format config.
     public init(
         url: URL,
+        fetchTimeout: Duration = .seconds(10),
         session: URLSession? = nil,
-        decoder: JSONDecoder = .init(),
-        fetchTimeout: Duration = .seconds(10)
+        decoder: JSONDecoder = .init()
     ) {
         precondition(
             Self.isAllowedEndpoint(url),
@@ -99,9 +100,9 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
         BoundedResponse.warnIfLoopbackInRelease(url, channel: "Feature flags")
         self.url = url
         self.cacheScope = FeatureFlagsState.endpointDigest(for: url)
+        self.fetchTimeout = fetchTimeout
         self.session = session ?? BoundedResponse.ephemeralSession
         self.decoder = decoder
-        self.fetchTimeout = fetchTimeout
     }
 
     /// Returns `true` when `url` uses `https` or a loopback `http` host.

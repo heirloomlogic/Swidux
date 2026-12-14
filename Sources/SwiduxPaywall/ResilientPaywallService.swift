@@ -342,8 +342,10 @@ public struct ResilientPaywallService: PaywallService {
     /// with exponential backoff. On success persists and returns; if every
     /// attempt fails, returns the cached last-known-good when present and
     /// usable, otherwise rethrows (so the plugin's honest `.refreshFailed`
-    /// path is preserved for a genuinely-unknown user). Cancellation stops
-    /// retrying immediately and falls through to the cache.
+    /// path is preserved for a genuinely-unknown user), or throws
+    /// ``EntitlementReadError/superseded`` if a newer read or stream event
+    /// outranked this call with nothing cached. Cancellation stops retrying
+    /// immediately and falls through to the cache.
     public func customerInfo() async throws -> EntitlementSnapshot {
         let generation = beginRequest()
         var lastError: (any Error)?
@@ -449,7 +451,8 @@ public struct ResilientPaywallService: PaywallService {
     /// began (the provider's feed is at least as new), and ``clearCache()``
     /// (the restore began for an account the app has since signed out of).
     /// Either way it returns what the cache now holds, as a superseded read
-    /// does, or throws if nothing usable is cached.
+    /// does, or throws ``EntitlementReadError/superseded`` if nothing usable
+    /// is cached.
     public func restorePurchases() async throws -> EntitlementSnapshot {
         try Task.checkCancellation()
         let (epoch, started) = ordering.state.withLock { state in
@@ -724,8 +727,12 @@ private final class EntitlementCacheOrdering: Sendable {
     let state = Mutex(State())
 }
 
-package enum EntitlementReadError: LocalizedError, Equatable {
+/// Errors thrown when an entitlement read or restore is superseded by a newer
+/// live result or cache clear.
+public enum EntitlementReadError: LocalizedError, Sendable, Equatable, Hashable {
+    /// A newer live snapshot, stream update, or cache clear superseded this operation.
     case superseded
 
-    package var errorDescription: String? { "A newer entitlement result superseded this read." }
+    /// Human-readable description of the error.
+    public var errorDescription: String? { "A newer entitlement result superseded this read." }
 }

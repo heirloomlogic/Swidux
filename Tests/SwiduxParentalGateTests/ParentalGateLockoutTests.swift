@@ -312,7 +312,7 @@ struct ParentalGateLockoutStoreTests {
 
         // Reboot: uptime drops from 5_000 to 50 with 3_540s remaining.
         let t1 = t0.addingTimeInterval(60)
-        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, systemUptime: 50)
+        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, uptime: 50)
         #expect(hydrated2.cooldownStartedAtUptime == 50)
         #expect(hydrated2.cooldownDuration == 3540)
         #expect(hydrated2.needsLockoutSync == true)
@@ -351,7 +351,7 @@ struct ParentalGateLockoutStoreTests {
         let jumped = ParentalGateState.hydrated(
             from: kv,
             now: t0.addingTimeInterval(7260),
-            systemUptime: 70
+            uptime: 70
         )
         #expect(jumped.cooldownUntil == t0.addingTimeInterval(7260 + 3520))
     }
@@ -392,7 +392,7 @@ struct ParentalGateLockoutStoreTests {
         #expect(kv.value(.parentalGateLockout)?.cooldownStartedAtUptime == 5_000)
 
         let t1 = t0.addingTimeInterval(60)
-        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, systemUptime: 50)
+        let hydrated2 = ParentalGateState.hydrated(from: kv, now: t1, uptime: 50)
         let plugin2 = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
             state: \.parentalGate,
             action: LockoutStoreAction.gate,
@@ -418,7 +418,7 @@ struct ParentalGateLockoutStoreTests {
         let jumped = ParentalGateState.hydrated(
             from: kv,
             now: t0.addingTimeInterval(7260),
-            systemUptime: 70
+            uptime: 70
         )
         #expect(jumped.cooldownUntil == t0.addingTimeInterval(7260 + 3520))
     }
@@ -443,25 +443,25 @@ extension ParentalGatePluginTests {
 
         let wrong = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         try await wrong { _ in }
-        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).attempts == 1)
+        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, uptime: fixedUptime).attempts == 1)
 
         // The limit's effect sleeps out the cooldown; the write comes first.
         let limit = try #require(plugin.reduce(state: &state, action: .parental(.submitAnswer(99))))
         let running = Task { try await limit { _ in } }
         defer { running.cancel() }
         let cooldownDeadline = ContinuousClock.now + .seconds(10)
-        while ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil == nil,
+        while ParentalGateState.hydrated(from: kv, now: fixedNow, uptime: fixedUptime).cooldownUntil == nil,
             ContinuousClock.now < cooldownDeadline
         {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime).cooldownUntil != nil)
+        #expect(ParentalGateState.hydrated(from: kv, now: fixedNow, uptime: fixedUptime).cooldownUntil != nil)
         running.cancel()
         _ = await running.result
 
         // Swiping the app away used to hand back a fresh set of guesses.
         var relaunched = TestState(
-            parental: .hydrated(from: kv, now: fixedNow, systemUptime: fixedUptime)
+            parental: .hydrated(from: kv, now: fixedNow, uptime: fixedUptime)
         )
         #expect(relaunched.parental.cooldownUntil == fixedNow.addingTimeInterval(30))
         let fresh = makePlugin(
@@ -563,7 +563,7 @@ extension ParentalGatePluginTests {
             parental: .hydrated(
                 from: kv,
                 now: fixedNow.addingTimeInterval(-120),
-                systemUptime: baseUptime
+                uptime: baseUptime
             )
         )
         let memoryEffect = memoryPlugin.reduce(state: &memoryState, action: .parental(.request(reason: "purchase")))
@@ -582,7 +582,7 @@ extension ParentalGatePluginTests {
             parental: .hydrated(
                 from: kv,
                 now: fixedNow.addingTimeInterval(-120),
-                systemUptime: baseUptime
+                uptime: baseUptime
             )
         )
         let persistedEffect = persistedPlugin.reduce(
@@ -594,7 +594,7 @@ extension ParentalGatePluginTests {
         try await persistedEffect? { dispatched.append($0) }
         #expect(dispatched.isEmpty)
         #expect(
-            ParentalGateState.hydrated(from: kv, now: fixedNow, systemUptime: baseUptime + 120).cooldownUntil == nil
+            ParentalGateState.hydrated(from: kv, now: fixedNow, uptime: baseUptime + 120).cooldownUntil == nil
         )
 
         // Correct answer succeeds right away without waiting for any expiry task.
@@ -630,15 +630,15 @@ extension ParentalGatePluginTests {
         ])
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         // Corrupt entry is purged on hydration instead of lingering.
-        #expect(ParentalGateState.hydrated(from: kv, now: t0, systemUptime: 100) == ParentalGateState())
+        #expect(ParentalGateState.hydrated(from: kv, now: t0, uptime: 100) == ParentalGateState())
         #expect(!kv.contains(.parentalGateLockout))
 
         // Unreadable entry is NOT deleted on hydration.
         kv.setValue(ParentalGateLockout(ParentalGateState(attempts: 2)), for: .parentalGateLockout)
         kv.setUnreadable(true, for: .parentalGateLockout)
-        #expect(ParentalGateState.hydrated(from: kv, now: t0, systemUptime: 100) == ParentalGateState())
+        #expect(ParentalGateState.hydrated(from: kv, now: t0, uptime: 100) == ParentalGateState())
         kv.setUnreadable(false, for: .parentalGateLockout)
-        #expect(ParentalGateState.hydrated(from: kv, now: t0, systemUptime: 100).attempts == 2)
+        #expect(ParentalGateState.hydrated(from: kv, now: t0, uptime: 100).attempts == 2)
 
         // Start a 30s cooldown at monotonic uptime = 500s.
         let kv2 = InMemoryKeyValueStore()
@@ -662,7 +662,7 @@ extension ParentalGatePluginTests {
         let jumpedForward = ParentalGateState.hydrated(
             from: kv2,
             now: t0.addingTimeInterval(3_600),
-            systemUptime: 510.0
+            uptime: 510.0
         )
         #expect(jumpedForward.cooldownUntil == t0.addingTimeInterval(3_620))
 
@@ -671,7 +671,7 @@ extension ParentalGatePluginTests {
         let jumpedBackwardExpired = ParentalGateState.hydrated(
             from: kv2,
             now: t0.addingTimeInterval(-3_600),
-            systemUptime: 535.0
+            uptime: 535.0
         )
         #expect(jumpedBackwardExpired.cooldownUntil == nil)
 
@@ -739,7 +739,7 @@ extension ParentalGatePluginTests {
             parental: .hydrated(
                 from: kv,
                 now: t0.addingTimeInterval(5),
-                systemUptime: 5_005
+                uptime: 5_005
             )
         )
         _ = plugin2.reduce(state: &state2, action: .parental(.request(reason: "buy")))
@@ -749,7 +749,7 @@ extension ParentalGatePluginTests {
         let state3 = ParentalGateState.hydrated(
             from: kv,
             now: t0.addingTimeInterval(3_606),
-            systemUptime: 5_006
+            uptime: 5_006
         )
         #expect(state3.cooldownUntil == t0.addingTimeInterval(3_630))
     }
@@ -790,7 +790,7 @@ extension ParentalGatePluginTests {
                 keyValueStore: backing
             )
             var state = TestState(
-                parental: .hydrated(from: backing, now: t0, systemUptime: 500)
+                parental: .hydrated(from: backing, now: t0, uptime: 500)
             )
             #expect(state.parental.needsHydrationRetry == true)
             _ = plugin.reduce(state: &state, action: .parental(.request(reason: "settings")))
@@ -839,7 +839,7 @@ extension ParentalGatePluginTests {
             keyValueStore: kv
         )
         var s2 = TestState(
-            parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), systemUptime: 5_005)
+            parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), uptime: 5_005)
         )
         let effect = plugin2.reduce(state: &s2, action: .parental(.request(reason: "buy")))
         #expect(effect != nil)
@@ -858,7 +858,7 @@ extension ParentalGatePluginTests {
             keyValueStore: kv
         )
         var s3 = TestState(
-            parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), systemUptime: 5_005)
+            parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), uptime: 5_005)
         )
         let clearedEffect = plugin3.reduce(state: &s3, action: .parental(.request(reason: "buy")))
         #expect(s3.parental.cooldownUntil == nil)
@@ -888,7 +888,7 @@ extension ParentalGatePluginTests {
             parental: .hydrated(
                 from: store,
                 now: nowLock.withLock { $0 },
-                systemUptime: 500
+                uptime: 500
             )
         )
         _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
@@ -956,11 +956,11 @@ extension ParentalGatePluginTests {
         let relaunchedZero = ParentalGateState.hydrated(
             from: kv,
             now: t0.addingTimeInterval(120),
-            systemUptime: 0
+            uptime: 0
         )
         #expect(relaunchedZero.cooldownUntil == nil)
 
-        // 2. Non-finite/negative systemUptime falls back cleanly without fabricating 0 or breaking active lockouts.
+        // 2. Non-finite/negative uptime falls back cleanly without fabricating 0 or breaking active lockouts.
         let kvActive = InMemoryKeyValueStore()
         _ = kvActive.setValue(
             ParentalGateLockout(
@@ -969,7 +969,7 @@ extension ParentalGatePluginTests {
             ),
             for: .parentalGateLockout
         )
-        let hydratedNeg = ParentalGateState.hydrated(from: kvActive, now: t0, systemUptime: -1)
+        let hydratedNeg = ParentalGateState.hydrated(from: kvActive, now: t0, uptime: -1)
         #expect(hydratedNeg.cooldownUntil == t0.addingTimeInterval(30))
         #expect(hydratedNeg.cooldownStartedAtUptime == nil)
 
@@ -1029,7 +1029,7 @@ extension ParentalGatePluginTests {
                 keyValueStore: store
             )
             var state = TestState(
-                parental: .hydrated(from: store, now: t0.addingTimeInterval(5), systemUptime: 5_005)
+                parental: .hydrated(from: store, now: t0.addingTimeInterval(5), uptime: 5_005)
             )
             _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
             _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
@@ -1066,7 +1066,7 @@ extension ParentalGatePluginTests {
                 keyValueStore: store
             )
             var state = TestState(
-                parental: .hydrated(from: store, now: t0, systemUptime: 5_000)
+                parental: .hydrated(from: store, now: t0, uptime: 5_000)
             )
             _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
             _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
@@ -1102,7 +1102,7 @@ extension ParentalGatePluginTests {
                 keyValueStore: store
             )
             var state = TestState(
-                parental: .hydrated(from: store, now: t0.addingTimeInterval(1), systemUptime: 5_001)
+                parental: .hydrated(from: store, now: t0.addingTimeInterval(1), uptime: 5_001)
             )
             _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
             store.setAllowReads(true)
@@ -1128,7 +1128,7 @@ extension ParentalGatePluginTests {
                 keyValueStore: storeZero
             )
             var zeroState = TestState(
-                parental: .hydrated(from: storeZero, now: t0.addingTimeInterval(1), systemUptime: 5_001)
+                parental: .hydrated(from: storeZero, now: t0.addingTimeInterval(1), uptime: 5_001)
             )
             storeZero.setAllowReads(true)
             _ = zeroPlugin.reduce(state: &zeroState, action: .parental(.dismiss))
@@ -1165,7 +1165,7 @@ extension ParentalGatePluginTests {
             keyValueStore: kv
         )
         var state = TestState(
-            parental: .hydrated(from: kv, now: t0, systemUptime: 5_000)
+            parental: .hydrated(from: kv, now: t0, uptime: 5_000)
         )
         #expect(state.parental.needsHydrationRetry == true)
 
@@ -1216,7 +1216,7 @@ extension ParentalGatePluginTests {
             keyValueStore: kv
         )
         var postState = TestState(
-            parental: .hydrated(from: kv, now: postExpiryNow, systemUptime: postExpiryUptime)
+            parental: .hydrated(from: kv, now: postExpiryNow, uptime: postExpiryUptime)
         )
         #expect(postState.parental.cooldownUntil == nil)
         #expect(postState.parental.attempts == 0)
@@ -1256,7 +1256,7 @@ extension ParentalGatePluginTests {
             keyValueStore: kv
         )
         var state = TestState(
-            parental: .hydrated(from: kv, now: t0.addingTimeInterval(10), systemUptime: 5_010)
+            parental: .hydrated(from: kv, now: t0.addingTimeInterval(10), uptime: 5_010)
         )
         #expect(state.parental.needsHydrationRetry == true)
 
@@ -1299,7 +1299,7 @@ extension ParentalGatePluginTests {
             keyValueStore: kv
         )
         var postState = TestState(
-            parental: .hydrated(from: kv, now: postExpiryNow, systemUptime: postExpiryUptime)
+            parental: .hydrated(from: kv, now: postExpiryNow, uptime: postExpiryUptime)
         )
         #expect(postState.parental.cooldownUntil == nil)
         #expect(postState.parental.attempts == 0)

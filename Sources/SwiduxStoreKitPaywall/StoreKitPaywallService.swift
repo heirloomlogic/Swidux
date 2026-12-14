@@ -444,8 +444,9 @@ public actor StoreKitPaywallService: PaywallService {
     ///
     /// - Parameter productID: A product identifier listed in ``configuration``.
     /// - Returns: The purchase outcome (`.purchased`, `.pending`, or `.userCancelled`).
-    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
-    ///   the purchase cannot be completed or verified.
+    /// - Throws: ``StoreKitPaywallError``, ``/SwiduxPaywall/EntitlementReadError/superseded``
+    ///   if repeated concurrent cache clears or invalidations supersede evaluation,
+    ///   or an underlying StoreKit error if the purchase cannot be completed or verified.
     @available(visionOS, unavailable, message: "Use purchase(_:confirmIn:) on visionOS.")
     public func purchase(_ productID: String) async throws -> StoreKitPurchaseResult {
         #if os(visionOS)
@@ -474,8 +475,9 @@ public actor StoreKitPaywallService: PaywallService {
     ///
     /// - Parameter product: The product to purchase.
     /// - Returns: The purchase outcome.
-    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
-    ///   the purchase cannot be completed or verified.
+    /// - Throws: ``StoreKitPaywallError``, ``/SwiduxPaywall/EntitlementReadError/superseded``
+    ///   if repeated concurrent cache clears or invalidations supersede evaluation,
+    ///   or an underlying StoreKit error if the purchase cannot be completed or verified.
     @available(visionOS, unavailable, message: "Use purchase(_:confirmIn:) on visionOS.")
     public func purchase(_ product: StoreKitProduct) async throws -> StoreKitPurchaseResult {
         try await purchase(product.id)
@@ -491,8 +493,9 @@ public actor StoreKitPaywallService: PaywallService {
     ///   - productID: A product identifier listed in ``configuration``.
     ///   - scene: Scene confirming the purchase sheet.
     /// - Returns: The purchase outcome (`.purchased`, `.pending`, or `.userCancelled`).
-    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
-    ///   the purchase cannot be completed or verified.
+    /// - Throws: ``StoreKitPaywallError``, ``/SwiduxPaywall/EntitlementReadError/superseded``
+    ///   if repeated concurrent cache clears or invalidations supersede evaluation,
+    ///   or an underlying StoreKit error if the purchase cannot be completed or verified.
     public func purchase(
         _ productID: String,
         confirmIn scene: UIScene
@@ -521,8 +524,9 @@ public actor StoreKitPaywallService: PaywallService {
     ///   - product: The product to purchase.
     ///   - scene: Scene confirming the purchase sheet.
     /// - Returns: The purchase outcome.
-    /// - Throws: ``StoreKitPaywallError`` or an underlying StoreKit error if
-    ///   the purchase cannot be completed or verified.
+    /// - Throws: ``StoreKitPaywallError``, ``/SwiduxPaywall/EntitlementReadError/superseded``
+    ///   if repeated concurrent cache clears or invalidations supersede evaluation,
+    ///   or an underlying StoreKit error if the purchase cannot be completed or verified.
     public func purchase(
         _ product: StoreKitProduct,
         confirmIn scene: UIScene

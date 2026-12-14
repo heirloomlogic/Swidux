@@ -36,7 +36,7 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
     /// Stable per-install identity used for bucketing when no `userIDKeyPath`
     /// resolves to a non-nil value.
     ///
-    /// Seeded at launch by ``hydrated(from:deviceID:userID:service:defaultConfig:)``
+    /// Seeded at launch by ``hydrated(from:deviceID:service:userID:defaultConfig:)``
     /// and kept in sync from the plugin's `deviceIDKeyPath`. Source it from a
     /// `KeychainKeyValueStore` (via `KeyValueStore.deviceIdentity()`) so it
     /// survives reinstall — otherwise the user re-buckets on every fresh
@@ -55,7 +55,7 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
     var exposureEpoch: UInt64 = 0
 
     /// Creates a state slice with explicit values for every property.
-    /// Use ``hydrated(from:deviceID:userID:service:defaultConfig:)`` for the
+    /// Use ``hydrated(from:deviceID:service:userID:defaultConfig:)`` for the
     /// typical app-launch path.
     public init(
         config: FeatureFlagsConfig = .empty,
@@ -96,15 +96,15 @@ public nonisolated struct FeatureFlagsState: Equatable, Sendable {
     /// - Parameters:
     ///   - store: Key-value store holding previously fetched configuration.
     ///   - deviceID: Stable per-install fallback bucketing identity.
-    ///   - userID: Signed-in user identity, or `nil`.
     ///   - service: Backend service instance defining the cache isolation scope.
+    ///   - userID: Signed-in user identity, or `nil`.
     ///   - defaultConfig: Bundled fallback when no matching cache exists.
     /// - Returns: Hydrated ``FeatureFlagsState``.
     public static func hydrated(
         from store: any KeyValueStore,
         deviceID: String,
-        userID: String? = nil,
         service: any FeatureFlagsService,
+        userID: String? = nil,
         defaultConfig: FeatureFlagsConfig? = nil
     ) -> FeatureFlagsState {
         let v3Lookup = store.lookup(.featureFlagsConfigV3)

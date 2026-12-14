@@ -49,10 +49,10 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// so cycling the sheet cannot farm an easier question without counting toward
     /// ``regenerations``.
     var retainedChallenge: MathChallenge? = nil
-    /// Marks that `.hydrated(from:now:systemUptime:)` hit `.unreadable` (e.g. a
+    /// Marks that `.hydrated(from:now:uptime:)` hit `.unreadable` (e.g. a
     /// locked keychain before first unlock) and should retry before staging writes.
     var needsHydrationRetry: Bool = false
-    /// Marks that `.hydrated(from:now:systemUptime:)` modified the persisted
+    /// Marks that `.hydrated(from:now:uptime:)` modified the persisted
     /// lockout (for example re-anchoring monotonic uptime after a reboot or
     /// clearing a cooldown that expired between launches) and should sync back
     /// to the `SecureKeyValueStore`.
@@ -115,7 +115,7 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
 
     /// Builds an initial state carrying persisted attempt counts and cooldown,
     /// discarding any cooldown that has already elapsed by `now` (and
-    /// reconciling against `systemUptime` when monotonic metadata from the same
+    /// reconciling against `uptime` when monotonic metadata from the same
     /// boot session is present).
     ///
     /// Pass the same `SecureKeyValueStore` to the plugin's `keyValueStore:`.
@@ -129,12 +129,14 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// - Parameters:
     ///   - store: Secure key-value store holding persisted lockout state.
     ///   - now: Reference wall-clock timestamp used to prune expired cooldowns.
-    ///   - systemUptime: Monotonic clock seconds (`CLOCK_MONOTONIC_RAW`).
+    ///   - uptime: Monotonic clock seconds (`CLOCK_MONOTONIC_RAW`). Do not pass
+    ///     `ProcessInfo.processInfo.systemUptime`, which reads
+    ///     `CLOCK_UPTIME_RAW` and pauses while the device sleeps.
     /// - Returns: Hydrated ``ParentalGateState``.
     public static func hydrated(
         from store: any SecureKeyValueStore,
         now: Date = Date(),
-        systemUptime: TimeInterval = parentalGateMonotonicSeconds()
+        uptime: TimeInterval = parentalGateMonotonicSeconds()
     ) -> ParentalGateState {
         switch store.lookup(.parentalGateLockout) {
         case .missing:
@@ -150,7 +152,7 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             let reconciled = reconciledCooldownInfo(
                 for: lockout,
                 now: now,
-                systemUptime: systemUptime
+                uptime: uptime
             )
             let cooldownExpiredBetweenLaunches = lockout.cooldownUntil != nil && reconciled == nil
             var state = ParentalGateState(
@@ -181,15 +183,15 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     static func reconciledCooldown(
         for lockout: ParentalGateLockout,
         now: Date,
-        systemUptime: TimeInterval
+        uptime: TimeInterval
     ) -> Date? {
-        reconciledCooldownInfo(for: lockout, now: now, systemUptime: systemUptime)?.until
+        reconciledCooldownInfo(for: lockout, now: now, uptime: uptime)?.until
     }
 
     static func reconciledCooldownInfo(
         for lockout: ParentalGateLockout,
         now: Date,
-        systemUptime: TimeInterval
+        uptime: TimeInterval
     ) -> ReconciledCooldown? {
         guard let rawUntil = lockout.cooldownUntil else { return nil }
         if let startedUptime = lockout.cooldownStartedAtUptime,
@@ -198,10 +200,10 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             duration > 0,
             startedUptime.isFinite,
             startedUptime > 0,
-            systemUptime.isFinite,
-            systemUptime >= startedUptime
+            uptime.isFinite,
+            uptime >= startedUptime
         {
-            let monotonicRemaining = duration - (systemUptime - startedUptime)
+            let monotonicRemaining = duration - (uptime - startedUptime)
             guard monotonicRemaining > 0 else { return nil }
             let wallRemaining = rawUntil.timeIntervalSince(now)
             let resolvedUntil =
@@ -224,7 +226,7 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
         let remaining = resolvedUntil.timeIntervalSince(now)
         guard remaining > 0 else { return nil }
         let safeUptime: TimeInterval? =
-            (systemUptime.isFinite && systemUptime > 0) ? systemUptime : nil
+            (uptime.isFinite && uptime > 0) ? uptime : nil
         return ReconciledCooldown(
             until: resolvedUntil,
             startedAtUptime: safeUptime,

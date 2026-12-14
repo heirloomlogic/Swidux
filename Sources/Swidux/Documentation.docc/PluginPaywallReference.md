@@ -164,7 +164,7 @@ public enum PaywallAction: Sendable, Equatable, Hashable {
 }
 ```
 
-The plugin emits `refreshCancelled(requestID:)` when a refresh or restore task is cancelled, and when a restore succeeds after a live stream update has already outranked it. It clears that request's loading state without changing entitlements or reporting an error, even if the provider remains suspended. The reducer checks the request ID so delayed cancellation cannot finish a newer request. App code starts refreshes and restores; it does not construct cancellation-completion actions.
+The plugin emits `refreshCancelled(requestID:)` when a refresh or restore task is cancelled (including when the service throws `CancellationError`, `URLError(.cancelled)`, or `EntitlementReadError.superseded`), and when a restore succeeds after a live stream update has already outranked it. It clears that request's loading state without changing entitlements or reporting an error, even if the provider remains suspended. The reducer checks the request ID so delayed cancellation cannot finish a newer request. App code starts refreshes and restores; it does not construct cancellation-completion actions.
 
 ### `EntitlementSnapshot`
 
@@ -209,6 +209,10 @@ public protocol PaywallService: Sendable {
     /// Clears cached entitlement state synchronously (called during `.reset`;
     /// mark `nonisolated` on `actor` conformers).
     @discardableResult func clearCache() -> Bool
+}
+
+public enum EntitlementReadError: LocalizedError, Sendable, Equatable, Hashable {
+    case superseded
 }
 ```
 

@@ -292,14 +292,15 @@ public actor SimulatedPaywallService: PaywallService {
     }
 
     /// Sets the trial status while preserving `isPro` and `hasPermanentLicense`,
-    /// and broadcasts the result if changed.
+    /// clearing `isInBillingGracePeriod` if `trial` is active, and broadcasts
+    /// the result if changed.
     public func setTrial(_ trial: TrialStatus) {
         let base = resolvedSnapshot()
         update(
             EntitlementSnapshot(
                 isPro: base.isPro,
                 hasPermanentLicense: base.hasPermanentLicense,
-                isInBillingGracePeriod: base.isInBillingGracePeriod,
+                isInBillingGracePeriod: trial.isActive ? false : base.isInBillingGracePeriod,
                 trial: trial
             ),
             label: "set trial"

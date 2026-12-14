@@ -99,7 +99,7 @@ public struct ParentalGateState: Sendable, Equatable {
     public static func hydrated(
         from store: any SecureKeyValueStore,
         now: Date = Date(),
-        systemUptime: TimeInterval = /* CLOCK_MONOTONIC_RAW seconds */
+        uptime: TimeInterval = /* CLOCK_MONOTONIC_RAW seconds */
     ) -> ParentalGateState
 }
 ```
@@ -110,7 +110,7 @@ public struct ParentalGateState: Sendable, Equatable {
 - `passedReasons` — reasons already cleared when configured with `passPolicy: .perSession`.
 - `cooldownUntil` — while non-`nil` (`isInCooldown`), every answer is refused. Survives `.dismiss` and `.request`. Hide the challenge, disable submission/regeneration, and show a countdown to it.
 - `regenerations` — challenge regenerations used since the last acceptance or cooldown (`canRegenerate` is `!isInCooldown && regenerations < maxRegenerations`, excluded from `Equatable` internal plugin limits).
-- `hydrated(from:now:systemUptime:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, purging `.undecodable` payloads (while preserving locked `.unreadable` items) and reconciling cooldown deadlines against `now` and `systemUptime`.
+- `hydrated(from:now:uptime:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, purging `.undecodable` payloads (while preserving locked `.unreadable` items) and reconciling cooldown deadlines against `now` and `uptime` (do not pass `ProcessInfo.processInfo.systemUptime`, which pauses while the device sleeps).
 
 ### ParentalGateAction
 

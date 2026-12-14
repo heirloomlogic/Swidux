@@ -32,7 +32,7 @@ public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
 /// The limit is per process unless you pass a `keyValueStore`: without one,
 /// force-quitting the app starts the next launch with no attempts counted and
 /// no cooldown. With one, hydrate the slice from the same store with
-/// ``ParentalGateState/hydrated(from:now:systemUptime:)``.
+/// ``ParentalGateState/hydrated(from:now:uptime:)``.
 @MainActor
 public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPlugin {
     /// Root state type of the host app.
@@ -196,7 +196,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
                     ParentalGateState.reconciledCooldownInfo(
                         for: lockout,
                         now: nowDate,
-                        systemUptime: currentUptime ?? .nan
+                        uptime: currentUptime ?? .nan
                     )
                 } else {
                     nil

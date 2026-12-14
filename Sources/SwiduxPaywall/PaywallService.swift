@@ -8,6 +8,12 @@
 /// Conform to this protocol with a RevenueCat, StoreKit, or custom implementation.
 /// The plugin manages state transitions; the service handles actual purchases.
 ///
+/// Conformers may throw ``EntitlementReadError/superseded`` (or
+/// `CancellationError` / `URLError(.cancelled)`) from `customerInfo()` or
+/// `restorePurchases()` when a request is superseded or cancelled; ``PaywallPlugin``
+/// translates those errors into `.refreshCancelled(requestID:)` instead of
+/// surfacing a user-facing `error`.
+///
 /// ```swift
 /// // RevenueCat implementation (in app code, not in Swidux):
 /// struct RevenueCatPaywallService: PaywallService { ... }

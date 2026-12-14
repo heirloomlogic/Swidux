@@ -67,7 +67,7 @@ A boolean flag is on when `bucket < rollout * 100`. Variant weights scale the sa
 
 Bucketing is only stable if the fallback identity is. The plugin takes a non-optional `deviceIDKeyPath: KeyPath<State, String>` into your `AppState`, so the *app* owns the identity and the *same* value can drive analytics (`AnalyticsIdentity(userID: \.deviceID, …)`) — one identity, so A/B exposure correlates with the user analytics reports against.
 
-Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)`:
+Mint it once at launch with the shared core helper, backed by the Keychain so it survives reinstall, and seed it into the slice via `FeatureFlagsState.hydrated(from:deviceID:service:userID:defaultConfig:)`:
 
 ```swift
 public init(
@@ -117,7 +117,7 @@ For each read, in priority:
 
 ## Persistence
 
-- **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:userID:service:defaultConfig:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
+- **Device ID** is app-owned and minted once via `KeyValueStore.deviceIdentity()` (Keychain-backed). Seeded into the slice at `FeatureFlagsState.hydrated(from:deviceID:service:userID:defaultConfig:)` and kept in sync from `deviceIDKeyPath`. The plugin no longer mints its own bucketing identity.
 - **Last-known config** persisted after every successful refresh in a v3 envelope (`swidux.featureFlags.config.v3`) keyed to `service.cacheScope` (for `HTTPFeatureFlagsService`, a precomputed SHA-256 digest of the endpoint URL; `nil` for unscoped services such as `StaticFeatureFlagsService`), with optional `defaultConfig:` support before first network success. Corrupt (`.undecodable`) cache entries are purged automatically at hydration.
 - **Local overrides** *not* persisted by default. Restart = clean state. Use typed convenience factories `.setLocalOverride(.newOnboarding, to: true)` and `.clearLocalOverride(.newOnboarding)` when dispatching overrides.
 - **Exposure deduplication** is session-scoped inside `FeatureFlagsPlugin` and *not* persisted. New session = fresh exposure events.

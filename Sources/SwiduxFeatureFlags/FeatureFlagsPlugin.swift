@@ -49,7 +49,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// Creates the plugin and wires it into the host's root state and action types.
     ///
     /// Bundled fallback configs and the bucketing device ID are consumed by
-    /// ``FeatureFlagsState/hydrated(from:deviceID:userID:service:defaultConfig:)``
+    /// ``FeatureFlagsState/hydrated(from:deviceID:service:userID:defaultConfig:)``
     /// at host wiring time, not by the plugin.
     ///
     /// `deviceIDKeyPath` points at the app-owned, stable per-install identity

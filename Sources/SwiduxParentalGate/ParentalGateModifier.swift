@@ -252,9 +252,12 @@ private struct ParentalGateSheetContent: View {
                         now: context.date
                     )
                     if seconds > 0 {
+                        let unit = seconds == 1 ? "second" : "seconds"
+                        let accessibleMessage = "Too many incorrect attempts. Try again in \(seconds) \(unit)."
                         Text("Too many incorrect attempts. Try again in \(seconds)s.")
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel(accessibleMessage)
                             .accessibilityAddTraits(.updatesFrequently)
                     } else {
                         Text("Too many incorrect attempts. Try again in a moment.")

@@ -146,18 +146,6 @@ func suffixedTypeName(_ typeName: String, suffix: String) -> String {
     return "\(qualifier)\(unquotedIdentifier(trailing))\(suffix)"
 }
 
-/// Returns the root (leftmost) unquoted identifier of a potentially qualified
-/// type name (`"Feature"` for `"Feature.ChildState"`).
-func rootIdentifier(of typeName: String) -> String {
-    guard let dotIndex = typeName.firstIndex(of: ".") else {
-        return unquotedIdentifier(typeName)
-    }
-    let prefix = typeName[..<dotIndex]
-    let trimmedStart = prefix.drop(while: \.isWhitespace)
-    let trimmed = String(trimmedStart.reversed().drop(while: \.isWhitespace).reversed())
-    return unquotedIdentifier(trimmed)
-}
-
 /// Returns the trailing marker name of `attribute`, supporting both unqualified
 /// (`@Slice`) and module-qualified (`@Swidux.Slice`) spellings.
 func attributeMarkerName(_ attribute: AttributeSyntax) -> String? {

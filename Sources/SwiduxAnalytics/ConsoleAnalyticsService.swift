@@ -108,7 +108,6 @@ public struct ConsoleAnalyticsService: AnalyticsService {
 
 private let maxConsoleStringLength = 512
 private let maxConsoleUTF8Bytes = 16_384
-private let maxNonFiniteScanNodes = 1_024
 private let maxNonFiniteBagScanNodes = 4_096
 
 /// Escapes newlines/control characters and caps rendered length so console log
@@ -208,11 +207,6 @@ private struct ConsoleRenderBudget {
 }
 
 extension AnalyticsValue {
-    fileprivate var containsNonFiniteDouble: Bool {
-        var budget = maxNonFiniteScanNodes
-        return containsNonFiniteDouble(nodeBudget: &budget)
-    }
-
     fileprivate func containsNonFiniteDouble(nodeBudget remainingNodes: inout Int) -> Bool {
         var stack = [self]
         while let current = stack.popLast() {

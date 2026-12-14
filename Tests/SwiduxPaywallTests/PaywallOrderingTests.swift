@@ -36,7 +36,7 @@ struct PaywallOrderingTests {
         #expect(store.value(.lastKnownEntitlement)?.isPro == !newerSucceeds)
     }
 
-    @Test("provider cancellation completes a current refresh instead of stranding loading")
+    @Test("provider cancellation completes a current refresh cleanly without stranding loading or setting error")
     @MainActor
     func providerCancellationCompletesRefresh() async throws {
         let base = ConcurrentPaywallService()
@@ -48,11 +48,17 @@ struct PaywallOrderingTests {
         defer { read.cancel() }
         try await base.waitForReads(1)
         await base.finishRead(1, cancelled: true, snapshot: .init())
-        for action in try await read.value {
+        let actions = try await read.value
+        #expect(actions.count == 1)
+        guard case .refreshCancelled = actions.first else {
+            Issue.record("Expected refreshCancelled, got \(actions)")
+            return
+        }
+        for action in actions {
             _ = plugin.reduce(state: &state, action: .paywall(action))
         }
         #expect(!state.paywall.isLoading)
-        #expect(state.paywall.error != nil)
+        #expect(state.paywall.error == nil)
     }
 
     @Test("obsolete cancellation cannot finish a newer refresh")

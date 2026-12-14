@@ -206,7 +206,7 @@ public struct AnalyticsIdentity<State>: Sendable {
     )
 
     @MainActor
-    public static func observing<Projection: Equatable & Sendable>(
+    public static func observing<Projection: Equatable>(
         _ projection: @escaping @MainActor (State) -> Projection,
         userID: @escaping @MainActor (Projection) -> String?,
         userProperties: @escaping @MainActor (Projection) -> [String: AnalyticsValue] = { _ in [:] }

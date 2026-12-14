@@ -642,6 +642,96 @@ struct MainActorConsumerTests {
         #expect(box.count == 12)
     }
 
+    @Test("Pre-3.0 API cleanups work cleanly under @MainActor default isolation")
+    func preReleaseAPICleanupsUnderMainActor() async {
+        nonisolated final class NonSendableTag: Equatable {
+            let value: String
+            init(_ value: String) { self.value = value }
+            static func == (lhs: NonSendableTag, rhs: NonSendableTag) -> Bool {
+                lhs.value == rhs.value
+            }
+        }
+        struct LocalProjection: Equatable {
+            var id: String
+            var tag: NonSendableTag
+        }
+
+        let box = MainActorActionBox()
+        let kv = InMemoryKeyValueStore()
+
+        let hydratedGate = ParentalGateState.hydrated(
+            from: kv,
+            now: box.referenceDate,
+            uptime: 42
+        )
+        #expect(hydratedGate == ParentalGateState())
+        let parentalWithUptime = ParentalGatePlugin<ConsumerState, ConsumerAction>(
+            state: \.parentalGate,
+            action: ConsumerAction.parentalGate,
+            extractAction: {
+                if case .parentalGate(let a) = $0 { return a }
+                return nil
+            },
+            uptime: {
+                box.count += 1
+                return 42
+            },
+            keyValueStore: kv
+        )
+
+        let url = URL(string: "https://example.test/flags.json")!
+        let httpFlags = HTTPFeatureFlagsService(
+            url: url,
+            fetchTimeout: .seconds(5),
+            session: nil,
+            decoder: JSONDecoder()
+        )
+        #expect(httpFlags.fetchTimeout == .seconds(5))
+
+        let hydratedFlags = FeatureFlagsState.hydrated(
+            from: kv,
+            deviceID: "dev-1",
+            service: httpFlags,
+            userID: "user-1",
+            defaultConfig: nil
+        )
+        #expect(hydratedFlags.resolvedUserID == "user-1")
+
+        let readErrors: Set<EntitlementReadError> = [.superseded]
+        #expect(readErrors.contains(.superseded))
+
+        let localTag = NonSendableTag("v1")
+        let observingIdentity = AnalyticsIdentity<ConsumerState>.observing(
+            { state in
+                box.count += 1
+                return LocalProjection(id: state.deviceID, tag: localTag)
+            },
+            userID: { projection in
+                "\(projection.id)-\(projection.tag.value)"
+            },
+            userProperties: { projection in
+                ["tag": .string(projection.tag.value)]
+            }
+        )
+        let analyticsWithConsent = AnalyticsPlugin<ConsumerState, ConsumerAction>(
+            state: \.analytics,
+            extractAction: {
+                if case .analytics(let a) = $0 { return a }
+                return nil
+            },
+            service: NoOpAnalyticsService.noOp,
+            identity: observingIdentity,
+            onConsentChange: { _ in }
+        )
+
+        var state = ConsumerState(deviceID: "dev-1")
+        #expect(observingIdentity.userID(state) == "dev-1-v1")
+        #expect(observingIdentity.userProperties(state) == ["tag": .string("v1")])
+        _ = parentalWithUptime.reduce(state: &state, action: .parentalGate(.request(reason: "buy")))
+        _ = analyticsWithConsent.reduce(state: &state, action: .analytics(.reset))
+        #expect(box.count == 2)
+    }
+
     @Test("Nested protocol, external sibling path, and backticked underscore sibling compile and run")
     func macroEdgeCaseShapesCompileAndRun() {
         let protocolStore = Store<EdgeNestedProtocolState, EdgeProtocolAction>(
