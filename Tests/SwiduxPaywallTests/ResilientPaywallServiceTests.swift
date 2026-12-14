@@ -731,6 +731,144 @@ struct ResilientPaywallServiceTests {
         #expect(snapshot.hasPermanentLicense == true)
         #expect(snapshot.trial == .expired(endedAt: end))
     }
+
+    @Test("fresh live write resets future high-water clock instead of poisoning later offline cache")
+    func freshLiveWriteResetsPositiveClockSpikeHighWater() async throws {
+        let realT0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(realT0.addingTimeInterval(10 * 86_400))  // +10 day positive spike
+        let store = InMemoryKeyValueStore()
+        let base = ScriptedPaywallService(results: [
+            .success(EntitlementSnapshot(isPro: true)),
+            .success(EntitlementSnapshot(isPro: true)),
+            .failure(TestError.boom),
+        ])
+        let service = ResilientPaywallService(
+            base: base,
+            store: store,
+            maxAttempts: 1,
+            now: { clock.withLock { $0 } }
+        )
+
+        // First live write captures spiked timestamp.
+        #expect(try await service.customerInfo().isPro == true)
+
+        // Clock corrects back to real time and a second live read succeeds.
+        clock.withLock { $0 = realT0 }
+        #expect(try await service.customerInfo().isPro == true)
+        let saved = try #require(store.value(.lastKnownEntitlement))
+        #expect(saved.cachedAt == realT0)
+        #expect(saved.lastSeenAt == realT0)
+
+        // Subsequent offline launch at realT0 + 10s must still honor cached pro access.
+        clock.withLock { $0 = realT0.addingTimeInterval(10) }
+        #expect(try await service.customerInfo().isPro == true)
+    }
+
+    @Test("pending write reconciliation and PaywallState.hydrated advance lastSeenAt throttled")
+    func pendingWriteAndHydratedAdvanceLastSeenAt() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(t0)
+        let lockable = LockableKeyValueStore()
+
+        // 1. Offline pending .write reconciliation advances lastSeenAt once writeThrottle elapses.
+        let base = ScriptedPaywallService(results: [
+            .success(EntitlementSnapshot(isPro: true)),
+            .failure(TestError.boom),
+        ])
+        let service = ResilientPaywallService(
+            base: base,
+            store: lockable,
+            maxAttempts: 1,
+            now: { clock.withLock { $0 } }
+        )
+        lockable.isLocked = true
+        _ = try await service.customerInfo()  // queued in pendingSync as .write
+
+        clock.withLock { $0 = t0.addingTimeInterval(100) }
+        lockable.isLocked = false
+        let recovered = try await service.customerInfo()
+        #expect(recovered.isPro == true)
+        let storedPending = lockable.lookup(.lastKnownEntitlement)
+        if case .found(let cached) = storedPending {
+            #expect(cached.lastSeenAt == t0.addingTimeInterval(100))
+        } else {
+            Issue.record("Expected cached entitlement to be persisted with updated lastSeenAt")
+        }
+
+        // 2. PaywallState.hydrated advances lastSeenAt in storage when read throttle elapses.
+        let hydratedStore = WriteCountingSecureKeyValueStore()
+        hydratedStore.setValue(
+            CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: t0),
+            for: .lastKnownEntitlement
+        )
+        hydratedStore.resetWriteCount()
+
+        let hydrated = PaywallState.hydrated(
+            from: hydratedStore,
+            now: { t0.addingTimeInterval(100) }
+        )
+        #expect(hydrated.isPro == true)
+        #expect(hydratedStore.writeCount(for: KVKey<CachedEntitlement>.lastKnownEntitlement.name) == 1)
+        #expect(hydratedStore.value(.lastKnownEntitlement)?.lastSeenAt == t0.addingTimeInterval(100))
+    }
+
+    @Test("customerInfo superseded during retry backoff throws EntitlementReadError.superseded")
+    func customerInfoSupersededDuringBackoffThrowsSuperseded() async throws {
+        actor BackoffGate {
+            private var waiter: CheckedContinuation<Void, any Error>?
+            private var sleeping = false
+            private var sleepWaiter: CheckedContinuation<Void, Never>?
+
+            func wait() async throws {
+                try await withCheckedThrowingContinuation { continuation in
+                    waiter = continuation
+                    sleeping = true
+                    sleepWaiter?.resume()
+                    sleepWaiter = nil
+                }
+            }
+
+            func waitUntilSleeping() async {
+                guard !sleeping else { return }
+                await withCheckedContinuation { sleepWaiter = $0 }
+            }
+
+            func release() {
+                sleeping = false
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+
+        final class FailingService: PaywallService {
+            func customerInfo() async throws -> EntitlementSnapshot { throw TestError.boom }
+            func customerInfoStream() -> AsyncStream<EntitlementSnapshot> { AsyncStream { $0.finish() } }
+            func restorePurchases() async throws -> EntitlementSnapshot { EntitlementSnapshot() }
+        }
+
+        let store = InMemoryKeyValueStore()
+        let base = FailingService()
+        let gate = BackoffGate()
+        let service = ResilientPaywallService(
+            base: base,
+            store: store,
+            maxAttempts: 2,
+            retryBaseDelay: .milliseconds(80),
+            sleep: { _ in try await gate.wait() }
+        )
+
+        let olderRead = Task { try await service.customerInfo() }
+        await gate.waitUntilSleeping()
+        _ = service.clearCache()
+        await gate.release()
+
+        do {
+            _ = try await olderRead.value
+            Issue.record("Expected EntitlementReadError.superseded")
+        } catch let error as EntitlementReadError {
+            #expect(error == .superseded)
+        }
+    }
 }
 
 // MARK: - Test fixtures

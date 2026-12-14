@@ -390,6 +390,48 @@ struct SimulatedPaywallServiceIntegrationTests {
         #expect(expired?.trial == .expired(endedAt: expiry))
         #expect(expired?.isPro == false)
     }
+
+    @Test("live trialExpiryTask reacts to >60s backward clock rollback and evaluates expired")
+    func liveTrialExpiryTaskReactsToClockRollback() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiry = start.addingTimeInterval(600)
+        let clock = Mutex(start)
+        let sleepStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let sleepGate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let service = SimulatedPaywallService(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    sleepGate.withLock { $0 = continuation }
+                    sleepStarted.withLock {
+                        $0?.resume()
+                        $0 = nil
+                    }
+                }
+            }
+        )
+
+        var iterator = service.customerInfoStream().makeAsyncIterator()
+        _ = await iterator.next()
+
+        await withCheckedContinuation { started in
+            sleepStarted.withLock { $0 = started }
+            Task { await service.grantTrial(duration: .seconds(600)) }
+        }
+        let active = await iterator.next()
+        #expect(active?.trial == .active(startedAt: start, expiresAt: expiry))
+
+        // Simulate user rolling the system clock back by 2 hours while trial timer sleeps.
+        clock.withLock { $0 = start.addingTimeInterval(-7_200) }
+        sleepGate.withLock {
+            $0?.resume()
+            $0 = nil
+        }
+
+        let expired = await iterator.next()
+        #expect(expired?.trial == .expired(endedAt: expiry))
+        #expect(expired?.isPro == false)
+    }
 }
 
 private struct TestState: Sendable, Equatable {

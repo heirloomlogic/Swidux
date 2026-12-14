@@ -51,14 +51,28 @@ extension View {
         onAction: @escaping @MainActor (PaywallAction) -> Void,
         @ViewBuilder content: @escaping @MainActor () -> Content
     ) -> some View {
-        let isPresented = Binding(
+        sheet(
+            isPresented: PaywallSheetBinding.make(for: paywall) { onAction(.dismiss) },
+            content: content
+        )
+    }
+}
+
+/// Shared guarded sheet binding preventing redundant `.dismiss` dispatches
+/// once `PaywallStateObserver.isPresented` is already `false`.
+package enum PaywallSheetBinding {
+    @MainActor
+    package static func make(
+        for paywall: PaywallStateObserver,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> Binding<Bool> {
+        Binding(
             get: { paywall.isPresented },
             set: { presented in
-                if !presented {
-                    onAction(.dismiss)
+                if !presented, paywall.isPresented {
+                    onDismiss()
                 }
             }
         )
-        return sheet(isPresented: isPresented, content: content)
     }
 }

@@ -359,7 +359,9 @@ public actor SimulatedPaywallService: PaywallService {
         for snapshot: EntitlementSnapshot,
         at currentTime: Date
     ) -> EntitlementSnapshot {
-        guard case .active(_, let expiresAt) = snapshot.trial, currentTime >= expiresAt else {
+        guard case .active(let startedAt, let expiresAt) = snapshot.trial,
+            currentTime >= expiresAt || currentTime < startedAt.addingTimeInterval(-60)
+        else {
             return snapshot
         }
         return EntitlementSnapshot(
@@ -440,29 +442,57 @@ public actor SimulatedPaywallService: PaywallService {
         let sleep = self.sleep
         trialExpiryTask = Task { [weak self] in
             let maxChunkSeconds: TimeInterval = 86_400
+            var lastWallClock = now()
+            var remainingBudget = expiresAt.timeIntervalSince(lastWallClock)
+            var clockRollbackDetected = false
             while !Task.isCancelled {
-                let remaining = expiresAt.timeIntervalSince(now())
+                let current = now()
+                if current < lastWallClock.addingTimeInterval(-60) {
+                    clockRollbackDetected = true
+                    break
+                }
+                lastWallClock = max(lastWallClock, current)
+                let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
+                let monotonicStart = ContinuousClock.now
                 do {
                     try await sleep(.seconds(sleepSeconds))
                 } catch {
                     return
                 }
+                remainingBudget -= monotonicStart.duration(to: .now).timeInterval
             }
             guard !Task.isCancelled, let self else { return }
-            await self.refreshAfterTrialExpiry(taskID: taskID)
+            await self.refreshAfterTrialExpiry(
+                taskID: taskID,
+                forceExpire: clockRollbackDetected
+            )
         }
     }
 
-    private func refreshAfterTrialExpiry(taskID: UUID) {
+    private func refreshAfterTrialExpiry(taskID: UUID, forceExpire: Bool = false) {
         guard trialExpiryTaskID == taskID else { return }
         trialExpiryTask = nil
         trialExpiryTaskID = nil
         scheduledTrialExpiryDate = nil
         guard !continuations.isEmpty else { return }
-        let resolved = resolvedSnapshot()
-        guard resolved != current else { return }
+        let resolved: EntitlementSnapshot =
+            if forceExpire, case .active(_, let expiresAt) = current.trial {
+                EntitlementSnapshot(
+                    isPro: false,
+                    hasPermanentLicense: current.hasPermanentLicense,
+                    isInBillingGracePeriod: false,
+                    trial: .expired(endedAt: expiresAt),
+                    source: current.source
+                )
+            } else {
+                resolvedSnapshot()
+            }
+        guard resolved != current else {
+            scheduleTrialExpiryIfNeeded(for: resolved)
+            return
+        }
         current = resolved
         for continuation in continuations.values {
             continuation.yield(resolved)
