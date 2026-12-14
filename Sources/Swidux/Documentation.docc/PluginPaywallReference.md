@@ -115,7 +115,7 @@ public struct PaywallState: Sendable, Equatable {
     public static func hydrated(
         from store: any SecureKeyValueStore,
         maxCacheAge: Duration = .seconds(72 * 3600),
-        now: @Sendable () -> Date = { Date() }
+        now: Date = Date()
     ) -> PaywallState
 }
 ```

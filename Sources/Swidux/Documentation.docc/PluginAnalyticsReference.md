@@ -312,7 +312,7 @@ Sets `currentScreen` to the given name **regardless of opt-out** (the screen sta
 
 ### `identify(userID:, properties:)`
 
-Empty or whitespace-only `userID` values are ignored cleanly without mutating state or calling `service.identify` (and auto-identify normalizes blank user IDs to `nil`). For non-empty IDs, sets `lastIdentifiedUserID = userID` and queues `service.identify`. Skipped when opted out. Use this when the app needs to force identity before the auto-identify keypath would observe the change — see *Explicit identify and auto-identify* below for how the two interact.
+Empty or whitespace-only `userID` values are ignored cleanly without mutating state or calling `service.identify` (and auto-identify normalizes blank user IDs to `nil`). For non-empty IDs, sets `lastIdentifiedUserID = userID` and `lastIdentifiedProperties = properties`, and queues `service.identify`. Skipped when opted out. Use this when the app needs to force identity before the auto-identify keypath would observe the change — see *Explicit identify and auto-identify* below for how the two interact.
 
 ### `alias(newID:, previousID:)`
 
@@ -320,11 +320,11 @@ Empty or whitespace-only `newID` values are ignored cleanly without queueing `se
 
 ### `reset`
 
-Sets `lastIdentifiedUserID = nil` and queues `service.reset()`. Runs even when opted out — `reset` is by definition a clean-slate operation.
+Sets `lastIdentifiedUserID = nil` and `lastIdentifiedProperties = [:]`, and queues `service.reset()`. Runs even when opted out — `reset` is by definition a clean-slate operation.
 
 ### `setOptedOut(Bool)`
 
-- `setOptedOut(true)` — Sets `isOptedOut = true`, clears `lastIdentifiedUserID`, discards every `track`, `screen_view`, `identify` and `alias` call still in the queue, runs `onConsentChange(true)` when a hook is configured, and queues `service.reset()` behind it to clear server-side identity.
+- `setOptedOut(true)` — Sets `isOptedOut = true`, clears `lastIdentifiedUserID` and `lastIdentifiedProperties`, discards every `track`, `screen_view`, `identify` and `alias` call still in the queue, runs `onConsentChange(true)` when a hook is configured, and queues `service.reset()` behind it to clear server-side identity.
 - `setOptedOut(false)` — Clears the flag, queues `onConsentChange(false)` when a hook is configured, and runs auto-identify immediately (behind the opt-in hook in queue order) if an `AnalyticsIdentity` derives a non-empty user ID.
 
 ## Queueing

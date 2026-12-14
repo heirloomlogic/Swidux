@@ -83,6 +83,7 @@ extension BoolFlag {
 private final class MainActorActionBox {
     var count = 0
     var productID = "com.example.consumer.life"
+    var referenceDate = Date(timeIntervalSince1970: 1_700_000_000)
 }
 
 private struct ConsumerRootView: View {
@@ -419,6 +420,13 @@ struct MainActorConsumerTests {
         )
         let remaining: Duration? = trial.timeRemaining(from: Date(timeIntervalSince1970: 4))
         #expect(remaining == .seconds(6))
+
+        let hydratedPaywall = PaywallState.hydrated(
+            from: InMemoryKeyValueStore(),
+            maxCacheAge: .seconds(60),
+            now: box.referenceDate
+        )
+        #expect(hydratedPaywall == PaywallState())
     }
 
     nonisolated private func readObserveEffectID() -> AnyHashable {

@@ -95,9 +95,9 @@ func generateObserverClass(
         }
     }.joined(separator: "\n")
 
-    let initializer: String? =
+    let initializer: String =
         properties.isEmpty
-        ? nil
+        ? "    fileprivate init() {}"
         : """
             fileprivate init(\(memberwiseParams)) {
         \(initAssignments)
@@ -105,7 +105,7 @@ func generateObserverClass(
         """
 
     let availabilityBlock = availability.isEmpty ? "" : availability.joined(separator: "\n") + "\n"
-    let body = [memberLines, initializer].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    let body = [memberLines, initializer].filter { !$0.isEmpty }.joined(separator: "\n\n")
     let source = """
         \(availabilityBlock)@Observable
         @MainActor

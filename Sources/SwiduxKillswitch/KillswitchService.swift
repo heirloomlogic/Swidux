@@ -35,7 +35,7 @@ public struct KillswitchService: Sendable {
     /// (`URLError.timedOut`), falling back to the cache. A non-positive
     /// duration means no bound.
     public let fetchTimeout: Duration
-    /// Where ``fetch`` goes, for the plugin's failure log. Set by ``live(endpoint:fetchTimeout:cacheLifetime:session:)``;
+    /// Where ``fetch`` goes, for the plugin's failure log. Set by ``live(endpoint:cacheLifetime:fetchTimeout:session:)``;
     /// `nil` for a service built from closures, whose destination the plugin can't know.
     var endpoint: URL?
 
@@ -107,8 +107,8 @@ public struct KillswitchService: Sendable {
     /// sandboxed — see <doc:/Swidux/SecurityPosture>.
     public static func live(
         endpoint: URL,
-        fetchTimeout: Duration = .seconds(10),
         cacheLifetime: Duration = .seconds(3600),
+        fetchTimeout: Duration = .seconds(10),
         session: URLSession? = nil
     ) -> KillswitchService {
         precondition(

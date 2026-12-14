@@ -70,13 +70,13 @@ public nonisolated struct PaywallState: Sendable, Equatable {
     /// - Parameters:
     ///   - store: Secure storage holding `.lastKnownEntitlement`.
     ///   - maxCacheAge: Maximum cache age honoring `isPro` (defaults to 72 hours).
-    ///   - now: Clock source for staleness checks.
+    ///   - now: Reference timestamp for staleness and trial-expiry checks (defaults to `Date()`).
     /// - Returns: A hydrated ``PaywallState`` when a usable cache entry is present,
     ///   otherwise a default free ``PaywallState``.
     public static func hydrated(
         from store: any SecureKeyValueStore,
         maxCacheAge: Duration = .seconds(72 * 3600),
-        now: @Sendable () -> Date = { Date() }
+        now: Date = Date()
     ) -> PaywallState {
         let cached: CachedEntitlement? =
             switch store.lookup(.lastKnownEntitlement) {
@@ -90,21 +90,20 @@ public nonisolated struct PaywallState: Sendable, Equatable {
             case .missing, .unreadable:
                 nil
             }
-        let currentTime = now()
         let maxCacheAgeInterval = max(0, maxCacheAge.timeInterval)
         guard let cached else {
             return PaywallState()
         }
         if let updated = cached.advancedForReadIfNeeded(
             maxCacheAgeInterval: maxCacheAgeInterval,
-            currentTime: currentTime
+            currentTime: now
         ) {
             _ = store.setValue(updated, for: .lastKnownEntitlement)
         }
         guard
             let snapshot = cached.usableSnapshot(
                 maxCacheAgeInterval: maxCacheAgeInterval,
-                currentTime: currentTime,
+                currentTime: now,
                 highestObservedTime: nil,
                 source: .cache
             )

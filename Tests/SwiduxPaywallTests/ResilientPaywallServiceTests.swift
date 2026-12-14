@@ -813,7 +813,7 @@ struct ResilientPaywallServiceTests {
 
         let hydrated = PaywallState.hydrated(
             from: hydratedStore,
-            now: { t0.addingTimeInterval(100) }
+            now: t0.addingTimeInterval(100)
         )
         #expect(hydrated.isPro == true)
         #expect(hydratedStore.writeCount(for: KVKey<CachedEntitlement>.lastKnownEntitlement.name) == 1)

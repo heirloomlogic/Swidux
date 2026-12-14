@@ -1148,7 +1148,7 @@ struct PaywallOrderingTests {
         let hydratedAfterRollback = PaywallState.hydrated(
             from: kv,
             maxCacheAge: .seconds(600),
-            now: { clock.withLock { $0 } }
+            now: clock.withLock { $0 }
         )
         #expect(hydratedAfterRollback.isPro == false)
 
@@ -1190,7 +1190,7 @@ struct PaywallOrderingTests {
         let hydratedTrial = PaywallState.hydrated(
             from: trialKV,
             maxCacheAge: .seconds(600),
-            now: { trialClock.withLock { $0 } }
+            now: trialClock.withLock { $0 }
         )
         #expect(hydratedTrial.isPro == false)
         #expect(hydratedTrial.trial == .expired(endedAt: trialExpiresAt))

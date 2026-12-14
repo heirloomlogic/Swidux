@@ -259,6 +259,18 @@ struct KillswitchServiceLiveTests {
         #expect(service.loadCached() == nil)
     }
 
+    @Test("live exposes cacheLifetime before fetchTimeout matching init and mock")
+    func liveParameterOrderMatchesInitAndMock() {
+        let endpoint = URL(static: "https://example.test/killswitch-params.json")
+        let service = KillswitchService.live(
+            endpoint: endpoint,
+            cacheLifetime: .seconds(120),
+            fetchTimeout: .seconds(5)
+        )
+        #expect(service.cacheLifetime == .seconds(120))
+        #expect(service.fetchTimeout == .seconds(5))
+    }
+
     /// Removes the whole scoped cache directory so a round-trip test leaves no
     /// residue for other tests or runs.
     private static func removeCacheFile() {

@@ -72,7 +72,7 @@ public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
 
 ### ParentalGateState
 
-The state slice the plugin owns (`isPresented` and `isInCooldown` are available on both `ParentalGateState` and `ParentalGateStateObserver`). All stored fields are `public internal(set) var` so only `ParentalGatePlugin` mutates gate state.
+The state slice the plugin owns (`isPresented`, `isInCooldown`, and `canRegenerate` are available on both `ParentalGateState` and `ParentalGateStateObserver`). All stored fields are `public internal(set) var` so only `ParentalGatePlugin` mutates gate state.
 
 ```swift
 public struct ParentalGateState: Sendable, Equatable {
