@@ -114,12 +114,12 @@ extension AppState: SwiduxObservable {
         _SwiduxRestore.apply(snapshot.ui, to: observer.ui)
     }
 
-    static func applyRestore(from snapshot: Self, to current: inout Self) {
+    nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
         guard self.restoresOnUndo else { return }
         current = self.init(swiduxRestoring: current, from: snapshot)
     }
 
-    private init(swiduxRestoring current: Self, from snapshot: Self) {
+    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
         self.counters = _SwiduxRestore.restored(current.counters, from: snapshot.counters)
         self.ui = _SwiduxRestore.restored(current.ui, from: snapshot.ui)
     }

@@ -105,10 +105,12 @@ public import os
 /// ## When the keychain isn't reachable
 ///
 /// Writes report their outcome instead of trapping. `errSecMissingEntitlement`,
-/// `errSecInteractionNotAllowed`, and `errSecNotAvailable` are properties of the
-/// environment — an unsigned build, a locked device, a keychain that isn't there
-/// — so they are logged, and ``setValue(_:for:)`` returns `false`. Statuses that
-/// indicate a malformed query still trip `assertionFailure` in DEBUG.
+/// `errSecInteractionNotAllowed`, `errSecNotAvailable`, and `errSecAuthFailed`
+/// are properties of the environment — an unsigned build, a locked device,
+/// a keychain that isn't there, or `.whenPasscodeSetThisDeviceOnly` without a
+/// passcode — so they are logged, and ``setValue(_:for:)`` returns `false`.
+/// Statuses that indicate a malformed query still trip `assertionFailure` in
+/// DEBUG.
 ///
 /// This matters most under `CODE_SIGNING_ALLOWED=NO`, where the binary carries
 /// no entitlements at all: the advice above cannot apply, because there is

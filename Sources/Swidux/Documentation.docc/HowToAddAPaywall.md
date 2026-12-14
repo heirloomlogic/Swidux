@@ -48,7 +48,7 @@ nonisolated struct AppState: Equatable, Sendable {
 // AppAction.swift
 import SwiduxPaywall
 
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case paywall(PaywallAction)
     // … other cases
 }
@@ -181,7 +181,7 @@ let store = Store(
 >
 > The cache is not scoped to an account: if your app signs users in and out, dispatch `.paywall(.reset)` on sign-out and account switch (which resets `PaywallState`, cancels active stream observation, in-flight refreshes, pending dismiss-triggered refreshes, and in-flight restores, and clears the resilient cache) before restarting `.observeCustomerInfo` / `.refreshCustomerInfo`. See the `SwiduxPaywall` reference (<doc:PluginPaywallReference>) for the staleness policy, threat model, and sign-out sequence.
 
-If your app can launch in the background before the first unlock after a restart, the keychain can't be read yet (`KeychainKeyValueStore.lookup(_:)` returns `.unreadable`), and `ResilientPaywallService` treats the cache as empty. The entitlement stream yields no cached seed, so `store.paywall` stays free until some snapshot arrives, and a refresh whose live reads all fail sets `store.paywall.error` instead of returning the cached entitlement. The miss leaves the stored item intact, because `readCache()` leaves storage untouched on `.unreadable` (unlike `.undecodable`, which removes corrupt payloads; `.found`, which may write back an advanced `lastSeenAt` high-water timestamp or stage a deferred write if locked; or pending `.write`/`.clear` reconciliation on subsequent reads). The service also doesn't watch for the keychain becoming readable, so dispatch `.refreshCustomerInfo` when a scene becomes active. Step 5 below builds the root view; add the scene-phase property and modifier to it:
+If your app can launch in the background before the first unlock after a restart, the keychain can't be read yet (`KeychainKeyValueStore.lookup(_:)` returns `.unreadable`), and `ResilientPaywallService` treats the cache as empty. The entitlement stream yields no cached seed, so `store.paywall` stays free until some snapshot arrives, and a refresh whose live reads all fail sets `store.paywall.error` instead of returning the cached entitlement. The miss leaves the stored item intact, because cache reads leave storage untouched on `.unreadable` (unlike `.undecodable`, which removes corrupt payloads, or `.found`, which may advance the stored high-water timestamp or flush a deferred write or clear once unlocked). The service also doesn't watch for the keychain becoming readable, so dispatch `.refreshCustomerInfo` when a scene becomes active. Step 5 below builds the root view; add the scene-phase property and modifier to it:
 
 ```swift
 // A property on the root view:

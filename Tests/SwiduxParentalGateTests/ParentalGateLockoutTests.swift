@@ -287,9 +287,9 @@ struct ParentalGateLockoutStoreTests {
             challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
             attemptLimit: 1,
             cooldown: .seconds(3600),
+            keyValueStore: kv,
             now: { t0 },
-            uptime: { 5_000 },
-            keyValueStore: kv
+            uptime: { 5_000 }
         )
         let store1 = Store(
             initialState: LockoutStoreRoot(),
@@ -324,9 +324,9 @@ struct ParentalGateLockoutStoreTests {
             challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
             attemptLimit: 1,
             cooldown: .seconds(3600),
+            keyValueStore: kv,
             now: { t1 },
-            uptime: { 50 },
-            keyValueStore: kv
+            uptime: { 50 }
         )
         let store2 = Store(
             initialState: LockoutStoreRoot(parentalGate: hydrated2),
@@ -368,9 +368,9 @@ struct ParentalGateLockoutStoreTests {
             challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
             attemptLimit: 1,
             cooldown: .seconds(3600),
+            keyValueStore: kv,
             now: { t0 },
-            uptime: { 5_000 },
-            keyValueStore: kv
+            uptime: { 5_000 }
         )
         let store1 = Store(
             initialState: LockoutStoreRoot(),
@@ -400,9 +400,9 @@ struct ParentalGateLockoutStoreTests {
             challengeSource: .fixed(MathChallenge(left: 2, right: 3, op: .plus)),
             attemptLimit: 1,
             cooldown: .seconds(3600),
+            keyValueStore: kv,
             now: { t1 },
-            uptime: { 50 },
-            keyValueStore: kv
+            uptime: { 50 }
         )
         let store2 = Store(
             initialState: LockoutStoreRoot(parentalGate: hydrated2),
@@ -434,9 +434,9 @@ extension ParentalGatePluginTests {
         let fixedUptime: TimeInterval = 1_000
         let plugin = makePlugin(
             attemptLimit: 2,
+            keyValueStore: kv,
             now: { fixedNow },
-            uptime: { fixedUptime },
-            keyValueStore: kv
+            uptime: { fixedUptime }
         )
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .parental(.request(reason: "purchase")))
@@ -467,9 +467,9 @@ extension ParentalGatePluginTests {
         let fresh = makePlugin(
             attemptLimit: 2,
             passPolicy: .perSession,
+            keyValueStore: kv,
             now: { fixedNow },
-            uptime: { fixedUptime },
-            keyValueStore: kv
+            uptime: { fixedUptime }
         )
         _ = fresh.reduce(state: &relaunched, action: .parental(.request(reason: "purchase")))
         let submitEffect = fresh.reduce(state: &relaunched, action: .parental(.submitAnswer(5)))
@@ -574,9 +574,9 @@ extension ParentalGatePluginTests {
         // With store: request clears cooldownUntil synchronously, persists nil, and dispatches no cooldownExpired.
         let persistedPlugin = makePlugin(
             passPolicy: .perSession,
+            keyValueStore: kv,
             now: { fixedNow },
-            uptime: { baseUptime + 120 },
-            keyValueStore: kv
+            uptime: { baseUptime + 120 }
         )
         var persistedState = TestState(
             parental: .hydrated(
@@ -648,9 +648,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 1,
             cooldown: .seconds(30),
             maxRegenerations: 2,
+            keyValueStore: kv2,
             now: { clockBox.now },
-            uptime: { uptimeBox.withLock { $0 } },
-            keyValueStore: kv2
+            uptime: { uptimeBox.withLock { $0 } }
         )
         var state = TestState()
         _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
@@ -680,9 +680,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 1,
             cooldown: .seconds(30),
             maxRegenerations: 2,
+            keyValueStore: kv2,
             now: { t0.addingTimeInterval(35) },
-            uptime: { 535.0 },
-            keyValueStore: kv2
+            uptime: { 535.0 }
         )
         var expiredState = TestState(
             parental: ParentalGateState(attempts: 0, cooldownUntil: t0.addingTimeInterval(30))
@@ -717,9 +717,9 @@ extension ParentalGatePluginTests {
         let plugin1 = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kv,
             now: { t0 },
-            uptime: { 5_000 },
-            keyValueStore: kv
+            uptime: { 5_000 }
         )
         var state1 = TestState()
         _ = plugin1.reduce(state: &state1, action: .parental(.request(reason: "buy")))
@@ -731,9 +731,9 @@ extension ParentalGatePluginTests {
         let plugin2 = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kv,
             now: { t0.addingTimeInterval(5) },
-            uptime: { 5_005 },
-            keyValueStore: kv
+            uptime: { 5_005 }
         )
         var state2 = TestState(
             parental: .hydrated(
@@ -785,9 +785,9 @@ extension ParentalGatePluginTests {
                 attemptLimit: 2,
                 cooldown: .milliseconds(30),
                 passPolicy: .perSession,
+                keyValueStore: backing,
                 now: { t0 },
-                uptime: { 500 },
-                keyValueStore: backing
+                uptime: { 500 }
             )
             var state = TestState(
                 parental: .hydrated(from: backing, now: t0, uptime: 500)
@@ -818,9 +818,9 @@ extension ParentalGatePluginTests {
         let plugin1 = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kv,
             now: { clock.withLock { $0 } },
-            uptime: { currentUptime.withLock { $0 } },
-            keyValueStore: kv
+            uptime: { currentUptime.withLock { $0 } }
         )
         var s1 = TestState()
         _ = plugin1.reduce(state: &s1, action: .parental(.request(reason: "buy")))
@@ -834,9 +834,9 @@ extension ParentalGatePluginTests {
         let plugin2 = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kv,
             now: { clock.withLock { $0 } },
-            uptime: { currentUptime.withLock { $0 } },
-            keyValueStore: kv
+            uptime: { currentUptime.withLock { $0 } }
         )
         var s2 = TestState(
             parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), uptime: 5_005)
@@ -853,9 +853,9 @@ extension ParentalGatePluginTests {
         let plugin3 = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kv,
             now: { clock.withLock { $0 } },
-            uptime: { currentUptime.withLock { $0 } },
-            keyValueStore: kv
+            uptime: { currentUptime.withLock { $0 } }
         )
         var s3 = TestState(
             parental: .hydrated(from: kv, now: t0.addingTimeInterval(5), uptime: 5_005)
@@ -879,9 +879,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 3,
             cooldown: .seconds(30),
             maxRegenerations: 2,
+            keyValueStore: store,
             now: { nowLock.withLock { $0 } },
-            uptime: { 500 },
-            keyValueStore: store
+            uptime: { 500 }
         )
 
         var state = TestState(
@@ -943,9 +943,9 @@ extension ParentalGatePluginTests {
         let pluginZero = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kv,
             now: { t0 },
-            uptime: { 0 },
-            keyValueStore: kv
+            uptime: { 0 }
         )
         var sZero = TestState()
         _ = pluginZero.reduce(state: &sZero, action: .parental(.request(reason: "buy")))
@@ -976,9 +976,9 @@ extension ParentalGatePluginTests {
         let pluginReal = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kvActive,
             now: { t0 },
-            uptime: { 5_000 },
-            keyValueStore: kvActive
+            uptime: { 5_000 }
         )
         var stateAfterNeg = TestState(parental: hydratedNeg)
         _ = pluginReal.reduce(state: &stateAfterNeg, action: .parental(.request(reason: "buy")))
@@ -989,9 +989,9 @@ extension ParentalGatePluginTests {
         let pluginNaN = makePlugin(
             attemptLimit: 1,
             cooldown: .seconds(30),
+            keyValueStore: kvNaN,
             now: { t0 },
-            uptime: { .nan },
-            keyValueStore: kvNaN
+            uptime: { .nan }
         )
         var sNaN = TestState()
         _ = pluginNaN.reduce(state: &sNaN, action: .parental(.request(reason: "buy")))
@@ -1024,9 +1024,9 @@ extension ParentalGatePluginTests {
             let plugin = makePlugin(
                 attemptLimit: 1,
                 cooldown: .seconds(30),
+                keyValueStore: store,
                 now: { nowBox.withLock { $0 } },
-                uptime: { uptimeBox.withLock { $0 } },
-                keyValueStore: store
+                uptime: { uptimeBox.withLock { $0 } }
             )
             var state = TestState(
                 parental: .hydrated(from: store, now: t0.addingTimeInterval(5), uptime: 5_005)
@@ -1061,9 +1061,9 @@ extension ParentalGatePluginTests {
             let plugin = makePlugin(
                 attemptLimit: 1,
                 cooldown: .seconds(30),
+                keyValueStore: store,
                 now: { nowBox.withLock { $0 } },
-                uptime: { uptimeBox.withLock { $0 } },
-                keyValueStore: store
+                uptime: { uptimeBox.withLock { $0 } }
             )
             var state = TestState(
                 parental: .hydrated(from: store, now: t0, uptime: 5_000)
@@ -1097,9 +1097,9 @@ extension ParentalGatePluginTests {
             let plugin = makePlugin(
                 attemptLimit: 1,
                 cooldown: .seconds(30),
+                keyValueStore: store,
                 now: { t0.addingTimeInterval(1) },
-                uptime: { 5_001 },
-                keyValueStore: store
+                uptime: { 5_001 }
             )
             var state = TestState(
                 parental: .hydrated(from: store, now: t0.addingTimeInterval(1), uptime: 5_001)
@@ -1123,9 +1123,9 @@ extension ParentalGatePluginTests {
             let zeroPlugin = makePlugin(
                 attemptLimit: 1,
                 cooldown: .zero,
+                keyValueStore: storeZero,
                 now: { t0.addingTimeInterval(1) },
-                uptime: { 5_001 },
-                keyValueStore: storeZero
+                uptime: { 5_001 }
             )
             var zeroState = TestState(
                 parental: .hydrated(from: storeZero, now: t0.addingTimeInterval(1), uptime: 5_001)
@@ -1160,9 +1160,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 3,
             cooldown: .seconds(3600),
             maxRegenerations: 1,
+            keyValueStore: kv,
             now: { t0 },
-            uptime: { 5_000 },
-            keyValueStore: kv
+            uptime: { 5_000 }
         )
         var state = TestState(
             parental: .hydrated(from: kv, now: t0, uptime: 5_000)
@@ -1211,9 +1211,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 3,
             cooldown: .seconds(3600),
             maxRegenerations: 1,
+            keyValueStore: kv,
             now: { postExpiryNow },
-            uptime: { postExpiryUptime },
-            keyValueStore: kv
+            uptime: { postExpiryUptime }
         )
         var postState = TestState(
             parental: .hydrated(from: kv, now: postExpiryNow, uptime: postExpiryUptime)
@@ -1251,9 +1251,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 3,
             cooldown: .seconds(3600),
             maxRegenerations: 1,
+            keyValueStore: kv,
             now: { t0.addingTimeInterval(10) },
-            uptime: { 5_010 },
-            keyValueStore: kv
+            uptime: { 5_010 }
         )
         var state = TestState(
             parental: .hydrated(from: kv, now: t0.addingTimeInterval(10), uptime: 5_010)
@@ -1294,9 +1294,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 3,
             cooldown: .seconds(3600),
             maxRegenerations: 1,
+            keyValueStore: kv,
             now: { postExpiryNow },
-            uptime: { postExpiryUptime },
-            keyValueStore: kv
+            uptime: { postExpiryUptime }
         )
         var postState = TestState(
             parental: .hydrated(from: kv, now: postExpiryNow, uptime: postExpiryUptime)
@@ -1316,9 +1316,9 @@ extension ParentalGatePluginTests {
             attemptLimit: 3,
             cooldown: .seconds(3600),
             maxRegenerations: 1,
+            keyValueStore: InMemoryKeyValueStore(),
             now: { inProcessClock.withLock { $0 } },
-            uptime: { inProcessUptime.withLock { $0 } },
-            keyValueStore: InMemoryKeyValueStore()
+            uptime: { inProcessUptime.withLock { $0 } }
         )
         var inProcessState = state
         inProcessClock.withLock { $0 = postExpiryNow }

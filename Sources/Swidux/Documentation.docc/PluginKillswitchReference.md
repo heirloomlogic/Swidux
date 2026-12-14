@@ -235,7 +235,7 @@ Both initializers fail and return `nil` if the lower bound is not strictly less 
 | `.verdictReceived(verdict, fromNetwork:)` | sets `verdict`, clears `lastFetchError`; sets `lastFetchedAt = now()`, records the monotonic (`ContinuousClock`) fetch instant, and clears `isFetching` **only when `fromNetwork` is true** — a cache-served verdict must not slide the freshness window | none |
 | `.fetchFailed(message)` | sets `lastFetchError = message`, clears `isFetching` (does not clear `verdict` or `lastFetchedAt`) | none |
 | `.fetchCancelled` | clears `isFetching` without changing `verdict`, `lastFetchedAt`, or `lastFetchError` | none |
-| `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` permitted by the configured opener (`openableUpdateURL` for custom `openURL`, or the current platform's `defaultPlatformOpenableUpdateURL` allowlist), calls the plugin's `openURL` closure; otherwise no effect |
+| `.openUpdateURL` | none | if `verdict` is `.blocked` with a non-nil `updateURL` permitted by the configured opener (`openableUpdateURL` for custom `openURL`, or the current platform's default platform scheme allowlist), calls the plugin's `openURL` closure; otherwise no effect |
 
 The plugin only handles its own actions. Any action that `extractAction` returns `nil` for is ignored — the plugin's `reduce(...)` returns `nil` immediately.
 

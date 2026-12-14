@@ -616,13 +616,13 @@ struct MainActorConsumerTests {
                 return nil
             },
             challengeSource: challengeSource,
-            now: {
-                box.count += 1
-                return Date()
-            },
             onAccepted: { _ in
                 box.count += 1
                 return nil
+            },
+            now: {
+                box.count += 1
+                return Date()
             }
         )
 
@@ -672,11 +672,11 @@ struct MainActorConsumerTests {
                 if case .parentalGate(let a) = $0 { return a }
                 return nil
             },
+            keyValueStore: kv,
             uptime: {
                 box.count += 1
                 return 42
-            },
-            keyValueStore: kv
+            }
         )
 
         let url = URL(string: "https://example.test/flags.json")!
@@ -774,6 +774,51 @@ struct MainActorConsumerTests {
         backtickStore.send(.bump)
         #expect(backtickStore.`default` == 1)
         #expect(backtickStore._default == 3)
+    }
+
+    @Test("Inlined SwiduxObservable conformance compiles and restores under @MainActor default isolation")
+    func inlinedSwiduxObservableConformanceCompiles() {
+        var current = ManualInlinedState(count: 5)
+        let snapshot = ManualInlinedState(count: 2)
+        ManualInlinedState.applyRestore(from: snapshot, to: &current)
+        #expect(current.count == 2)
+    }
+}
+
+private nonisolated struct ManualInlinedState: Equatable, Sendable {
+    var count: Int = 0
+}
+
+@Observable
+@MainActor
+private final class ManualInlinedStateObserver: Sendable {
+    fileprivate(set) var count: Int
+
+    fileprivate init(_ count: @autoclosure () -> Int) {
+        self.count = count()
+    }
+}
+
+extension ManualInlinedState: SwiduxObservable {
+    fileprivate typealias Observer = ManualInlinedStateObserver
+
+    @MainActor
+    fileprivate static func makeObserver(from state: Self) -> ManualInlinedStateObserver {
+        self.Observer(state.count)
+    }
+
+    @MainActor
+    fileprivate static func apply(_ snapshot: Self, to observer: ManualInlinedStateObserver) {
+        observer.count = snapshot.count
+    }
+
+    fileprivate nonisolated static func applyRestore(from snapshot: Self, to current: inout Self) {
+        guard self.restoresOnUndo else { return }
+        current = self.init(swiduxRestoring: current, from: snapshot)
+    }
+
+    private nonisolated init(swiduxRestoring current: Self, from snapshot: Self) {
+        self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
     }
 }
 

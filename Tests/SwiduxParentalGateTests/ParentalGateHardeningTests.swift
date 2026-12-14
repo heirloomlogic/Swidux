@@ -260,8 +260,8 @@ struct ParentalGateHardeningTests {
             extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
             attemptLimit: 1,
             cooldown: .seconds(60),
-            now: { fixedNow },
-            keyValueStore: kv
+            keyValueStore: kv,
+            now: { fixedNow }
         )
         let store = makeStore(plugin: plugin)
         defer { store.cancelEffects() }
@@ -297,8 +297,8 @@ struct ParentalGateHardeningTests {
             action: GateHostAction.parentalGate,
             extractAction: { if case .parentalGate(let action) = $0 { action } else { nil } },
             cooldown: .seconds(30),
-            now: { fixedNow },
-            keyValueStore: kv2
+            keyValueStore: kv2,
+            now: { fixedNow }
         )
         let store2 = makeStore(
             initialState: GateHostState(parentalGate: .hydrated(from: kv2, now: fixedNow)),
@@ -579,8 +579,8 @@ struct ParentalGateHardeningTests {
             attemptLimit: 3,
             cooldown: .seconds(30),
             maxRegenerations: 1,
-            now: { fixedNow },
-            keyValueStore: kv
+            keyValueStore: kv,
+            now: { fixedNow }
         )
         let store1 = makeStore(plugin: plugin1)
         defer { store1.cancelEffects() }
@@ -603,8 +603,8 @@ struct ParentalGateHardeningTests {
             attemptLimit: 3,
             cooldown: .seconds(30),
             maxRegenerations: 1,
-            now: { fixedNow },
-            keyValueStore: kv
+            keyValueStore: kv,
+            now: { fixedNow }
         )
         let store2 = makeStore(
             initialState: GateHostState(parentalGate: hydrated),
@@ -648,8 +648,8 @@ struct ParentalGateHardeningTests {
             attemptLimit: 3,
             cooldown: .seconds(30),
             maxRegenerations: 1,
-            now: { fixedNow },
-            keyValueStore: lockableKV
+            keyValueStore: lockableKV,
+            now: { fixedNow }
         )
         var lazyState = GateHostState(parentalGate: deferred)
         _ = lazyPlugin.reduce(state: &lazyState, action: .parentalGate(.request(reason: "buy")))

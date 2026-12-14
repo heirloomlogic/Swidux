@@ -117,9 +117,8 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     package var undoCount: Int { undoStack.count - undoHead }
     package var redoCount: Int { redoStack.count }
 
-    /// Snapshots pushed so far. The store compares it across a dispatch to
-    /// learn whether that dispatch opened a new undo step — `canUndo` can't
-    /// tell, and neither can the stack's depth once it's capped at `maxDepth`.
+    /// Snapshots pushed so far (test hook tracking ring-buffered pushes even
+    /// when `undoCount` is capped at `maxDepth`).
     private(set) var snapshotCount = 0
 
     func actionName(for action: Action) -> String? {

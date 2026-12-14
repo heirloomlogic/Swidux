@@ -323,7 +323,7 @@ public final class TestStore<State: SwiduxObservable, Action: Sendable> {
     ///
     /// - Parameter timeout: Optional timeout budget; `nil` waits unconditionally.
     /// - Returns: `true` if all plugins finished flushing, or `false` if `timeout`
-    ///   elapsed or the task was cancelled.
+    ///   elapsed, `timeout` was non-positive, or the task was cancelled.
     @discardableResult
     public func flush(timeout: Duration? = nil) async -> Bool {
         await store.flush(timeout: timeout)

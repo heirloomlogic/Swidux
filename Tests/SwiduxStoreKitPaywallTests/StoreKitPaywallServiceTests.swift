@@ -3681,6 +3681,69 @@ struct StoreKitPaywallServiceTests {
         #expect(expired.trial == .expired(endedAt: expiresAt))
     }
 
+    @Test(
+        "live trialExpiryTask expires immediately when lastWallClock reaches expiry after forward jump and rewind"
+    )
+    func liveTrialExpiryTaskExpiresOnForwardJumpThenSubToleranceRewind() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let expiresAt = start.addingTimeInterval(7 * 86_400)
+        let clock = Mutex(start)
+        let monotonicBase = ContinuousClock.now
+        let monotonicClock = Mutex(monotonicBase)
+        let kvStore = InMemoryKeyValueStore()
+        _ = kvStore.setValue(start, for: .storeKitTrialStartDate)
+        let sleepCount = Mutex(0)
+        let gate1 = SleepGate()
+        let gate2 = SleepGate()
+        defer {
+            Task {
+                await gate1.release()
+                await gate2.release()
+            }
+        }
+        let service = StoreKitPaywallService(
+            configuration: .lifetime(
+                productID: "com.example.life",
+                trial: .days(7, anchor: .keyValueStore(kvStore))
+            ),
+            backend: FakeStoreKitBackend(),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in
+                let index = sleepCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if index == 1 {
+                    try await gate1.wait()
+                } else {
+                    try await gate2.wait()
+                }
+            },
+            monotonicNow: { monotonicClock.withLock { $0 } }
+        )
+
+        var iter = service.customerInfoStream().makeAsyncIterator()
+        _ = try #require(await iter.next())
+        try await gate1.waitUntilSleeping()
+
+        // Jump wall clock forward 6 days before waking chunk 1, so chunk 2 sleeps 1 day to reach expiry.
+        clock.withLock { $0 = start.addingTimeInterval(6 * 86_400) }
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(86_400)) }
+        await gate1.release()
+        try await gate2.waitUntilSleeping()
+
+        // Rewind wall clock 30s (< 60s tolerance) as chunk 2 finishes 1 day later:
+        // remainingBudget is 5 days and no rollback tripped, yet lastWallClock == expiresAt -> must expire without a 3rd sleep.
+        monotonicClock.withLock { $0 = monotonicBase.advanced(by: .seconds(2 * 86_400)) }
+        clock.withLock { $0 = expiresAt.addingTimeInterval(-30) }
+        await gate2.release()
+
+        let expired = try #require(await iter.next())
+        #expect(expired.trial == .expired(endedAt: expiresAt))
+        #expect(expired.isPro == false)
+        #expect(sleepCount.withLock { $0 } == 2)
+    }
+
     @Test("superseded completePurchase returns committed snapshot and honors syncEpoch and invalidation fences")
     func completePurchaseAndEvaluateSnapshotRespectCommittedAndInvalidationFences() async throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)

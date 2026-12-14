@@ -94,17 +94,6 @@ package struct CachedEntitlement: Codable, Sendable, Equatable {
         self.lastSeenAt = try container.decodeIfPresent(Date.self, forKey: .lastSeenAt)
     }
 
-    /// The equivalent ``EntitlementSnapshot``, identified as a cached read.
-    package var snapshot: EntitlementSnapshot {
-        EntitlementSnapshot(
-            isPro: isPro,
-            hasPermanentLicense: hasPermanentLicense,
-            isInBillingGracePeriod: isInBillingGracePeriod,
-            trial: trial,
-            source: .cache
-        )
-    }
-
     /// Compares entitlement fields only, ignoring `cachedAt` and `lastSeenAt` bookkeeping.
     package func hasSameEntitlement(as other: CachedEntitlement) -> Bool {
         isPro == other.isPro

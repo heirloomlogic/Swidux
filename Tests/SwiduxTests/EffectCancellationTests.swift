@@ -317,4 +317,137 @@ struct EffectCancellationTests {
         #expect(try await finished.next() == "first-step")
         #expect(try await finished.next() == "second-step")
     }
+
+    @Test("multi-scope cancellations dispatch onCancel reports in deterministic registration order")
+    @MainActor
+    func multiScopeOnCancelDispatchOrderIsDeterministic() async throws {
+        nonisolated enum OrderAction: Sendable, Equatable {
+            case startIndependent
+            case startSharedID
+            case startMergedOuter
+            case outerCancelled
+            case cancelled(String)
+        }
+
+        // Repeat across fresh stores to guard against per-process / per-collection hash ordering.
+        for _ in 0..<20 {
+            // 1. cancelEffects() across multiple independent effects dispatches in launch order.
+            let independentReady = TestSignalChannel<String>()
+            let independentTestStore = TestStore<TestState, OrderAction>(
+                initialState: TestState(),
+                reducer: { _, action in
+                    switch action {
+                    case .startIndependent:
+                        return Effect.merge(
+                            .cancellable(id: "e1", onCancel: .cancelled("first")) { _ in
+                                independentReady.yield("first")
+                                try await Task.sleep(for: .seconds(60))
+                            },
+                            .cancellable(id: "e2", onCancel: .cancelled("second")) { _ in
+                                independentReady.yield("second")
+                                try await Task.sleep(for: .seconds(60))
+                            },
+                            .cancellable(id: "e3", onCancel: .cancelled("third")) { _ in
+                                independentReady.yield("third")
+                                try await Task.sleep(for: .seconds(60))
+                            }
+                        )
+                    default:
+                        return nil
+                    }
+                }
+            )
+            try independentTestStore.send(.startIndependent)
+            _ = Set([
+                try await independentReady.next(),
+                try await independentReady.next(),
+                try await independentReady.next(),
+            ])
+            independentReady.finish()
+            independentTestStore.cancelEffects()
+            try await independentTestStore.receive(.cancelled("first"))
+            try await independentTestStore.receive(.cancelled("second"))
+            try await independentTestStore.receive(.cancelled("third"))
+            try await independentTestStore.finish()
+
+            // 2. Shared cancel(id:) across multiple effects dispatches in launch order.
+            let sharedReady = TestSignalChannel<String>()
+            let sharedTestStore = TestStore<TestState, OrderAction>(
+                initialState: TestState(),
+                reducer: { _, action in
+                    switch action {
+                    case .startSharedID:
+                        return Effect.merge(
+                            .cancellable(id: "shared", onCancel: .cancelled("first")) { _ in
+                                sharedReady.yield("first")
+                                try await Task.sleep(for: .seconds(60))
+                            },
+                            .cancellable(id: "shared", onCancel: .cancelled("second")) { _ in
+                                sharedReady.yield("second")
+                                try await Task.sleep(for: .seconds(60))
+                            },
+                            .cancellable(id: "shared", onCancel: .cancelled("third")) { _ in
+                                sharedReady.yield("third")
+                                try await Task.sleep(for: .seconds(60))
+                            }
+                        )
+                    default:
+                        return nil
+                    }
+                }
+            )
+            try sharedTestStore.send(.startSharedID)
+            _ = Set([
+                try await sharedReady.next(),
+                try await sharedReady.next(),
+                try await sharedReady.next(),
+            ])
+            sharedReady.finish()
+            sharedTestStore.cancel(id: "shared")
+            try await sharedTestStore.receive(.cancelled("first"))
+            try await sharedTestStore.receive(.cancelled("second"))
+            try await sharedTestStore.receive(.cancelled("third"))
+            try await sharedTestStore.finish()
+
+            // 3. Cancelling an enclosing scope around merged siblings dispatches outer first, then siblings in order.
+            let mergedReady = TestSignalChannel<String>()
+            let mergedTestStore = TestStore<TestState, OrderAction>(
+                initialState: TestState(),
+                reducer: { _, action in
+                    switch action {
+                    case .startMergedOuter:
+                        return Effect.merge(
+                            .cancellable(id: "child-1", onCancel: .cancelled("first")) { _ in
+                                mergedReady.yield("first")
+                                try await Task.sleep(for: .seconds(60))
+                            },
+                            .cancellable(id: "child-2", onCancel: .cancelled("second")) { _ in
+                                mergedReady.yield("second")
+                                try await Task.sleep(for: .seconds(60))
+                            },
+                            .cancellable(id: "child-3", onCancel: .cancelled("third")) { _ in
+                                mergedReady.yield("third")
+                                try await Task.sleep(for: .seconds(60))
+                            }
+                        )?.cancellable(id: "outer", onCancel: .outerCancelled)
+                    default:
+                        return nil
+                    }
+                }
+            )
+            try mergedTestStore.send(.startMergedOuter)
+            _ = Set([
+                try await mergedReady.next(),
+                try await mergedReady.next(),
+                try await mergedReady.next(),
+            ])
+            mergedReady.finish()
+            mergedTestStore.cancel(id: "outer")
+            try await mergedTestStore.receive(.outerCancelled)
+            try await mergedTestStore.receive(.cancelled("first"))
+            try await mergedTestStore.receive(.cancelled("second"))
+            try await mergedTestStore.receive(.cancelled("third"))
+            try await mergedTestStore.finish()
+        }
+    }
 }

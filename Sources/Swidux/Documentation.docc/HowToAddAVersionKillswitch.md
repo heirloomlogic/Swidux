@@ -45,7 +45,7 @@ nonisolated struct AppState: Equatable, Sendable {
 // App/AppAction.swift
 import SwiduxKillswitch
 
-enum AppAction: Sendable {
+nonisolated enum AppAction: Sendable, Equatable {
     case killswitch(KillswitchAction)
     // ... your other cases
 }

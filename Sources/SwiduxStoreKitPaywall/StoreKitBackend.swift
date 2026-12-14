@@ -91,10 +91,6 @@ struct StoreKitAppTransactionInfo: Sendable, Equatable {
     /// must not continue granting a grandfathered permanent license.
     let revocationDate: Date?
 
-    /// `true` when the app receipt comes from Apple's Sandbox or Xcode
-    /// StoreKit testing environment rather than App Store Production.
-    var isSandbox: Bool { environment != .production }
-
     init(
         originalPurchaseDate: Date,
         originalAppVersion: String,

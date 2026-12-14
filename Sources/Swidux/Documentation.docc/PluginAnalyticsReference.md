@@ -65,7 +65,8 @@ The plugin is a `final class` (not a struct) because it queues service calls off
 `Sendable`, `Equatable` struct. The slice the plugin owns.
 
 ```swift
-public struct AnalyticsState: Sendable, Equatable {
+@Swidux
+public nonisolated struct AnalyticsState: Sendable, Equatable {
     public internal(set) var isOptedOut: Bool
     public internal(set) var currentScreen: String?
     public internal(set) var lastIdentifiedUserID: String?
@@ -387,7 +388,7 @@ An explicit `.identify` naming the same user the identity derives is recorded li
 
 ## Flushing
 
-`AnalyticsPlugin.flush()` uses a sequence barrier so it waits only until every service call and consent hook queued *when `flush()` was called* has finished (newer events arriving later cannot starve it), then calls `service.flush()`. Both `flush()` and `flush(timeout:)` tolerate cancellation and extreme timeouts cleanly (`flush(timeout:)` clamps to 1 year, returns `@discardableResult Bool` indicating whether draining and `service.flush()` finished before `timeout` without cancellation). `AnalyticsPlugin.cancel()` aborts running worker, opt-in consent-grant, and trailing `service.flush()` tasks, drops queued droppable/identity calls, marks any unconfirmed `identify` dirty so the next dispatch resynchronizes, and unblocks callers waiting in `flush`, while preserving opt-out `onConsentChange(true)` withdrawal hooks and queued `reset` calls so an opt-out never drops mid-teardown. On shutdown paths use `flush(timeout:)`, which gives up once the deadline passes (already-queued service calls keep draining in the background, while the flush wait task — and any in-flight `service.flush()` task once reached — is cancelled). `Store` has no typed accessor for a registered plugin, so keep a reference to the one you registered — see <doc:HowToAddAnalytics> Step 6:
+`AnalyticsPlugin.flush()` uses a sequence barrier so it waits only until every service call and consent hook queued *when `flush()` was called* has finished (newer events arriving later cannot starve it), then calls `service.flush()`. Both `flush()` and `flush(timeout:)` tolerate cancellation and extreme timeouts cleanly (`flush(timeout:)` clamps to 1 year, returns `@discardableResult Bool` indicating whether draining and `service.flush()` finished before `timeout` without cancellation). `AnalyticsPlugin.cancel()` aborts running worker, opt-in consent-grant, and trailing `service.flush()` tasks, drops queued droppable, identity, and opt-in consent-grant calls, marks any unconfirmed `identify` dirty so the next dispatch resynchronizes, and unblocks callers waiting in `flush`, while preserving opt-out `onConsentChange(true)` withdrawal hooks and queued `reset` calls so an opt-out never drops mid-teardown. On shutdown paths use `flush(timeout:)`, which gives up once the deadline passes (already-queued service calls keep draining in the background, while the flush wait task — and any in-flight `service.flush()` task once reached — is cancelled). `Store` has no typed accessor for a registered plugin, so keep a reference to the one you registered — see <doc:HowToAddAnalytics> Step 6:
 
 ```swift
 .onChange(of: scenePhase) { _, phase in

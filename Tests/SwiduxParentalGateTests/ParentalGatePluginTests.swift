@@ -30,10 +30,10 @@ struct ParentalGatePluginTests {
         cooldown: Duration = .seconds(30),
         maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
-        now: @escaping @MainActor () -> Date = { Date() },
-        uptime: @escaping @MainActor () -> TimeInterval = { parentalGateMonotonicSeconds() },
         keyValueStore: (any SecureKeyValueStore)? = nil,
-        onAccepted: (@MainActor (String) -> TestAction?)? = nil
+        onAccepted: (@MainActor (String) -> TestAction?)? = nil,
+        now: @escaping @MainActor () -> Date = { Date() },
+        uptime: @escaping @MainActor () -> TimeInterval = { parentalGateMonotonicSeconds() }
     ) -> ParentalGatePlugin<TestState, TestAction> {
         ParentalGatePlugin(
             state: \.parental,
@@ -47,10 +47,10 @@ struct ParentalGatePluginTests {
             cooldown: cooldown,
             maxRegenerations: maxRegenerations,
             passPolicy: passPolicy,
-            now: now,
-            uptime: uptime,
             keyValueStore: keyValueStore,
-            onAccepted: onAccepted
+            onAccepted: onAccepted,
+            now: now,
+            uptime: uptime
         )
     }
 

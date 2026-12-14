@@ -24,9 +24,11 @@ public nonisolated struct AnalyticsState: Sendable, Equatable {
     /// ``init(isOptedOut:currentScreen:lastIdentifiedUserID:lastIdentifiedProperties:)`` at launch.
     public internal(set) var isOptedOut: Bool = false
 
-    /// The most recent screen recorded via ``AnalyticsAction/screenView(_:properties:)``,
-    /// auto-attached as the `screen` property on subsequent tracked events
-    /// (unless the event already carries its own `screen` value).
+    /// The active screen recorded via ``AnalyticsAction/screenView(_:properties:)``
+    /// or ``AnalyticsAction/screenEntered(id:_:properties:)`` /
+    /// ``AnalyticsAction/screenExited(id:)``, auto-attached as the `screen`
+    /// property on subsequent tracked events (unless the event already carries
+    /// its own `screen` value).
     public internal(set) var currentScreen: String? = nil
 
     /// The userID most recently passed to the analytics service via

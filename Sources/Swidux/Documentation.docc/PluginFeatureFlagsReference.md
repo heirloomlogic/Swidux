@@ -144,7 +144,7 @@ nonisolated enum FlagManifest {
 }
 ```
 
-When a flag passes its expiry, duplicates a key, leaves its `owner` or `purpose` empty/whitespace, or disagrees with `knownConfig` (missing flag type, unparsable variant arm, incompatible scalar type, or unmanifested remote key), the governance test fails naming each issue, flag, and owner — so stale, malformed, or mismatched flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also validates `knownConfig`'s schema version and flag invariants (`validationErrors()`). This has no effect on runtime evaluation (except `FlagEvaluator`, which enforces `version == 1` even on directly constructed `FeatureFlagsState`).
+When a flag passes its expiry, duplicates a key, leaves its `owner` or `purpose` empty/whitespace, or disagrees with `knownConfig` (missing flag type, unparsable variant arm, incompatible scalar type, or unmanifested remote key), the governance test fails naming each issue, flag, and owner — so stale, malformed, or mismatched flags can't survive quietly. (`FlagGovernance.date(year:month:day:)` returns `.distantPast` for invalid Gregorian calendar dates so invalid deadlines trigger expiry alerts immediately.) Passing `knownConfig:` to `audit` also validates `knownConfig`'s schema version and flag invariants. This has no effect on runtime evaluation, though `FeatureFlagsState`'s read methods enforce `version == 1` even on directly constructed states.
 
 > The manifest is the single declaration site, so a typed flag key never added to it escapes governance. Closing that gap fully would need a macro; until then, convention plus code review covers it.
 
@@ -228,7 +228,7 @@ public protocol FeatureFlagsService: Sendable {
 
 `cacheScope` defaults to `nil` in a protocol extension; caching, hydration, and evaluation all live in the plugin.
 
-The plugin bounds every fetch with its `fetchTimeout:` init parameter (default `.seconds(30)`). A fetch still running at the deadline is cancelled and reported as `.refreshFailed`, and its result is dropped if it arrives later. That keeps a custom service that never returns from holding `isFetching`, which would otherwise block every later `.refresh` for the session. Keep the value above your service's own timeout (`HTTPFeatureFlagsService` defaults to `.seconds(10)`) so the service's error is the one reported.
+The plugin bounds every fetch with its `fetchTimeout:` init parameter (default `.seconds(30)`; a non-positive duration disables the plugin-level timeout). A fetch still running at the deadline is cancelled and reported as `.refreshFailed`, and its result is dropped if it arrives later. That keeps a custom service that never returns from holding `isFetching`, which would otherwise block every later `.refresh` for the session. Keep the value above your service's own timeout (`HTTPFeatureFlagsService` defaults to `.seconds(10)`) so the service's error is the one reported.
 
 ### Built-in services: `HTTPFeatureFlagsService` and `StaticFeatureFlagsService`
 

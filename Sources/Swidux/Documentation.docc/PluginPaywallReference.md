@@ -61,7 +61,7 @@ A locked keychain reads as an empty cache. `ResilientPaywallService` reads via `
 
 - A stream started then, such as `.observeCustomerInfo` during a background launch, yields no `.cacheSeed`. After a launch, `PaywallState` stays at its free default until some snapshot arrives.
 - When every live attempt fails, `customerInfo()` throws instead of returning the cached entitlement. `.refreshCustomerInfo` ends in `.refreshFailed`, and `currentSnapshot()` returns a free snapshot.
-- The stored entitlement survives the miss, because `readCache()` leaves storage untouched on `.unreadable` (unlike `.undecodable`, which removes corrupt payloads; `.found`, which may write back an advanced `lastSeenAt` high-water timestamp or stage a deferred write if locked; or `.write`/`.clear` reconciliation on subsequent reads).
+- The stored entitlement survives the miss, because cache reads leave storage untouched on `.unreadable` (unlike `.undecodable`, which removes corrupt payloads, or `.found`, which may advance the stored high-water timestamp or flush a deferred write or clear once unlocked).
 
 The service doesn't watch for the keychain becoming readable. Dispatch `.refreshCustomerInfo` when a scene becomes active:
 
@@ -98,7 +98,8 @@ When `openURL` is `nil` (default), it uses `UIApplication` (via dynamic lookup, 
 `Sendable`, `Equatable` struct. The slice the plugin owns.
 
 ```swift
-public struct PaywallState: Sendable, Equatable {
+@Swidux
+public nonisolated struct PaywallState: Sendable, Equatable {
     public internal(set) var isPro: Bool
     public internal(set) var hasPermanentLicense: Bool
     public internal(set) var isInBillingGracePeriod: Bool

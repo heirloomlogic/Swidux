@@ -867,7 +867,7 @@ public actor StoreKitPaywallService: PaywallService {
                     lastReportedWallClock = lastWallClock
                     await self.recordObservedTrialClock(lastWallClock)
                 }
-                let remaining = min(expiresAt.timeIntervalSince(current), remainingBudget)
+                let remaining = min(expiresAt.timeIntervalSince(lastWallClock), remainingBudget)
                 guard remaining > 0 else { break }
                 let sleepSeconds = min(remaining, maxChunkSeconds)
                 let monotonicStart = monotonicNow()

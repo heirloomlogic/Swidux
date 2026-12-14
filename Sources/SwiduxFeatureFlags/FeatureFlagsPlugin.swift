@@ -26,7 +26,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// Host app's root action type.
     public typealias Action = RootAction
 
-    let stateKeyPath: WritableKeyPath<RootState, FeatureFlagsState>
+    private let stateKeyPath: WritableKeyPath<RootState, FeatureFlagsState>
     private let toRootAction: @MainActor (FeatureFlagsAction) -> RootAction
     private let extractAction: @MainActor (RootAction) -> FeatureFlagsAction?
     private let service: any FeatureFlagsService
@@ -62,7 +62,8 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     /// `.refreshFailed`, so a service that never returns can't hold
     /// `isFetching` for the session. Keep it above the service's own timeout
     /// (``HTTPFeatureFlagsService`` defaults to 10 seconds) so the service's
-    /// error is the one reported.
+    /// error is the one reported. A non-positive duration disables the
+    /// plugin-level timeout.
     ///
     /// Pass `onExposure` to map each newly recorded exposure (given the current
     /// root state, flag key, and rendered value) into an optional `RootAction`

@@ -37,10 +37,10 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         cooldown: Duration = .seconds(30),
         maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
-        now: @escaping @MainActor () -> Date = { Date() },
-        uptime: @escaping @MainActor () -> TimeInterval = /* CLOCK_MONOTONIC_RAW seconds */,
         keyValueStore: (any SecureKeyValueStore)? = nil,
-        onAccepted: (@MainActor (String) -> RootAction?)? = nil
+        onAccepted: (@MainActor (String) -> RootAction?)? = nil,
+        now: @escaping @MainActor () -> Date = { Date() },
+        uptime: @escaping @MainActor () -> TimeInterval = /* CLOCK_MONOTONIC_RAW seconds */
     )
 
     public func prepare(state: inout RootState)
@@ -56,10 +56,10 @@ The three wiring closures follow the standard domain-plugin shape described in <
 - `cooldown` — how long every answer is refused once the limit is reached. Clamped to at least zero.
 - `maxRegenerations` — maximum challenge regenerations allowed before passing or waiting out a cooldown. Defaults to `2` (clamped to `>= 0`).
 - `passPolicy` — `.everyRequest` (default; satisfies Kids Category requirements by prompting on every `.request`) or `.perSession` (caches passed reasons in `passedReasons`).
-- `now` — the wall-clock read that stamps `cooldownUntil`. Inject a fixed or movable clock in tests.
-- `uptime` — monotonic `TimeInterval` reader (defaults to `CLOCK_MONOTONIC_RAW` seconds) recorded alongside persisted cooldowns so wall-clock jumps across same-boot relaunches cannot bypass or extend a cooldown.
 - `keyValueStore` — an optional `SecureKeyValueStore` (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests) where the attempt count and cooldown deadline are persisted. Without one, the limit is **per process**: force-quitting the app and relaunching it starts over with no attempts counted and no cooldown. See <doc:PluginParentalGateReference#Rate-limit>.
 - `onAccepted` — optional mapping from an accepted `reason` string to a follow-up `RootAction` dispatched right after `.answerAccepted(reason:)`.
+- `now` — the wall-clock read that stamps `cooldownUntil`. Inject a fixed or movable clock in tests.
+- `uptime` — monotonic `TimeInterval` reader (defaults to `CLOCK_MONOTONIC_RAW` seconds) recorded alongside persisted cooldowns so wall-clock jumps across same-boot relaunches cannot bypass or extend a cooldown.
 
 ### ParentalGatePassPolicy
 
@@ -75,7 +75,8 @@ public enum ParentalGatePassPolicy: Sendable, Equatable, Hashable {
 The state slice the plugin owns (`isPresented`, `isInCooldown`, and `canRegenerate` are available on both `ParentalGateState` and `ParentalGateStateObserver`). All stored fields are `public internal(set) var` so only `ParentalGatePlugin` mutates gate state.
 
 ```swift
-public struct ParentalGateState: Sendable, Equatable {
+@Swidux
+public nonisolated struct ParentalGateState: Sendable, Equatable {
     public internal(set) var pendingReason: String?
     public internal(set) var challenge: MathChallenge?
     public internal(set) var attempts: Int
@@ -85,7 +86,7 @@ public struct ParentalGateState: Sendable, Equatable {
 
     public var isPresented: Bool { pendingReason != nil }
     public var isInCooldown: Bool { cooldownUntil != nil }
-    public var canRegenerate: Bool { !isInCooldown && regenerations < maxRegenerations }
+    public var canRegenerate: Bool { get }  // !isInCooldown && regenerations < plugin maxRegenerations
 
     public init(
         pendingReason: String? = nil,
@@ -109,7 +110,7 @@ public struct ParentalGateState: Sendable, Equatable {
 - `attempts` — count of incorrect submissions since the last success or cooldown; preserved when reopening the gate.
 - `passedReasons` — reasons already cleared when configured with `passPolicy: .perSession`.
 - `cooldownUntil` — while non-`nil` (`isInCooldown`), every answer is refused. Survives `.dismiss` and `.request`. Hide the challenge, disable submission/regeneration, and show a countdown to it.
-- `regenerations` — challenge regenerations used since the last acceptance or cooldown (`canRegenerate` is `!isInCooldown && regenerations < maxRegenerations`, excluded from `Equatable` internal plugin limits).
+- `regenerations` — challenge regenerations used since the last acceptance or cooldown (`canRegenerate` compares `regenerations` against the `maxRegenerations` limit configured on `ParentalGatePlugin`, which is excluded from `ParentalGateState`'s `Equatable` conformance).
 - `hydrated(from:now:uptime:)` — the initial state for a plugin constructed with `keyValueStore:`: carries the persisted `attempts` and `cooldownUntil`, purging `.undecodable` payloads (while preserving locked `.unreadable` items) and reconciling cooldown deadlines against `now` and `uptime` (do not pass `ProcessInfo.processInfo.systemUptime`, which pauses while the device sleeps).
 
 ### ParentalGateAction
@@ -224,7 +225,7 @@ initialState.parentalGate = .hydrated(from: kv)
 
 The write happens in an effect whenever lockout state changes (with failed writes re-staged until the next write succeeds, and idle zeroed state removed cleanly). If `hydrated(from:)` encountered `.unreadable` (for example a locked keychain on background launch), `ParentalGatePlugin` lazily re-hydrates when the store becomes readable without clobbering any stored lockout. Without a store the limit is per process.
 
-**The device clock.** `cooldownUntil` is a wall-clock `Date`, because it has to survive a relaunch and drive a countdown. The plugin records both monotonic `CLOCK_MONOTONIC_RAW` uptime and wall-clock timestamps in the `SecureKeyValueStore` and pins every deadline to `CooldownClock` in process. Moving the device clock neither skips nor extends an active cooldown within a process or across same-boot relaunches, and a persisted deadline is clamped to at most one `cooldown` duration from `now`. Across a reboot only the clamped wall-clock deadline remains.
+**The device clock.** `cooldownUntil` is a wall-clock `Date`, because it has to survive a relaunch and drive a countdown. The plugin records both monotonic `CLOCK_MONOTONIC_RAW` uptime and wall-clock timestamps in the `SecureKeyValueStore` and pins every deadline to the monotonic clock in process. Moving the device clock neither skips nor extends an active cooldown within a process or across same-boot relaunches, and a persisted deadline is clamped to at most one `cooldown` duration from `now`. Across a reboot only the clamped wall-clock deadline remains.
 
 ### Pass policies (`everyRequest` vs `perSession`)
 

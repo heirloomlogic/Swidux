@@ -55,6 +55,9 @@ struct ActiveScope: Sendable {
     /// Tokens of the scopes this one is nested in. Cancelling any of them
     /// cancels this one too, so it reports as well.
     var enclosingScopes: Set<UUID> = []
+    /// Monotonic registration sequence so multi-scope cancellations dispatch
+    /// `onCancel` actions in deterministic registration order.
+    var registrationOrder: UInt64 = 0
 }
 
 /// Cancels the unit of work a scope runs in, and remembers that it did.

@@ -92,8 +92,10 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     }
 
     /// Compares public gate state fields, excluding internal plugin
-    /// configuration (`maxRegenerations`) so `TestStore` assertions remain
-    /// independent of plugin configuration.
+    /// configuration and lockout/UI tracking fields (`maxRegenerations`,
+    /// `retainedChallenge`, hydration/sync flags, monotonic uptime metadata,
+    /// and rejection counter) so `TestStore` assertions remain independent of
+    /// plugin internals.
     public static func == (lhs: ParentalGateState, rhs: ParentalGateState) -> Bool {
         lhs.pendingReason == rhs.pendingReason
             && lhs.challenge == rhs.challenge
@@ -178,14 +180,6 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
         let until: Date
         let startedAtUptime: TimeInterval?
         let duration: TimeInterval
-    }
-
-    static func reconciledCooldown(
-        for lockout: ParentalGateLockout,
-        now: Date,
-        uptime: TimeInterval
-    ) -> Date? {
-        reconciledCooldownInfo(for: lockout, now: now, uptime: uptime)?.until
     }
 
     static func reconciledCooldownInfo(
