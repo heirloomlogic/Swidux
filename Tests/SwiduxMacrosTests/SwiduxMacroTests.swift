@@ -71,7 +71,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SimpleStateObserver {
-                        SimpleStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -134,7 +134,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MultiStateObserver {
-                        MultiStateObserver(
+                        self.Observer(
                             state.name,
                             state.age,
                             state.isActive
@@ -196,7 +196,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> StoreStateObserver {
-                        StoreStateObserver(
+                        self.Observer(
                             state.items
                         )
                     }
@@ -255,7 +255,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MultiCollectionStateObserver {
-                        MultiCollectionStateObserver(
+                        self.Observer(
                             state.decks,
                             state.cards
                         )
@@ -318,7 +318,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ParentStateObserver {
-                        ParentStateObserver(
+                        self.Observer(
                             state.count,
                             Swift.type(of: state.child).makeObserver(from: state.child)
                         )
@@ -382,7 +382,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> AppStateObserver {
-                        AppStateObserver(
+                        self.Observer(
                             state.counters,
                             Swift.type(of: state.ui).makeObserver(from: state.ui)
                         )
@@ -463,7 +463,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SkippedStateObserver {
-                        SkippedStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -527,7 +527,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CombinedStateObserver {
-                        CombinedStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -583,7 +583,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MixedCombinedStateObserver {
-                        MixedCombinedStateObserver(
+                        self.Observer(
 
                         )
                     }
@@ -657,7 +657,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> QuietStateObserver {
-                        QuietStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -730,7 +730,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ObservedStateObserver {
-                        ObservedStateObserver(
+                        self.Observer(
                             state.clamped,
                             state.watched
                         )
@@ -795,7 +795,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ObservedInferStateObserver {
-                        ObservedInferStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -866,7 +866,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.StateObserver {
-                        Feature.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -922,7 +922,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> NoDefaultStateObserver {
-                        NoDefaultStateObserver(
+                        self.Observer(
                             state.name
                         )
                     }
@@ -999,7 +999,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> MixedAccessObserver {
-                        MixedAccessObserver(
+                        self.Observer(
                             state.shown,
                             state.readOnly,
                             state.shared,
@@ -1065,7 +1065,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicStateObserver {
-                        PublicStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1132,7 +1132,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PersistenceStateObserver {
-                        PersistenceStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1192,7 +1192,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PersistenceStateObserver {
-                        PersistenceStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1252,7 +1252,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> OptionalPhaseStateObserver {
-                        OptionalPhaseStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1317,7 +1317,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> GenericPhaseStateObserver {
-                        GenericPhaseStateObserver(
+                        self.Observer(
                             state.boxed,
                             state.phases
                         )
@@ -1385,7 +1385,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CollectionStateObserver {
-                        CollectionStateObserver(
+                        self.Observer(
                             state.phases,
                             state.map
                         )
@@ -1466,7 +1466,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MixedNestedStateObserver {
-                        MixedNestedStateObserver(
+                        self.Observer(
                             state.config,
                             state.handle,
                             state.count
@@ -1536,7 +1536,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> MemberBaseStateObserver {
-                        MemberBaseStateObserver(
+                        self.Observer(
                             state.value
                         )
                     }
@@ -1606,7 +1606,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowStateObserver {
-                        ShadowStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1668,7 +1668,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceParentStateObserver {
-                        SliceParentStateObserver(
+                        self.Observer(
                             Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
@@ -1733,7 +1733,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ComputedOnlyStateObserver {
-                        ComputedOnlyStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1798,7 +1798,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CustomSliceParentObserver {
-                        CustomSliceParentObserver(
+                        self.Observer(
                             Swift.type(of: state.customized).makeObserver(from: state.customized),
                             Swift.type(of: state.inferredInit).makeObserver(from: state.inferredInit),
                             Swift.type(of: state.required).makeObserver(from: state.required)
@@ -1858,7 +1858,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> PublicRequiredSliceParentObserver {
-                        PublicRequiredSliceParentObserver(
+                        self.Observer(
                             Swift.type(of: state.required).makeObserver(from: state.required)
                         )
                     }
@@ -1912,7 +1912,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> QualifiedSliceParentObserver {
-                        QualifiedSliceParentObserver(
+                        self.Observer(
                             Swift.type(of: state.child).makeObserver(from: state.child)
                         )
                     }
@@ -1991,7 +1991,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> `enum`.TypeObserver {
-                        `enum`.TypeObserver(
+                        self.Observer(
                             state.`default`,
                             Swift.type(of: state.`switch`).makeObserver(from: state.`switch`)
                         )
@@ -2052,7 +2052,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Outer.StateObserver {
-                        Outer.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2110,7 +2110,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Outer.StateObserver {
-                        Outer.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2168,7 +2168,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> Feature.StateObserver {
-                        Feature.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2226,7 +2226,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     package static func makeObserver(from state: Self) -> Feature.StateObserver {
-                        Feature.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2284,7 +2284,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Feature.StateObserver {
-                        Feature.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2343,7 +2343,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> HandlerStateObserver {
-                        HandlerStateObserver(
+                        self.Observer(
                             state.onStep,
                             state.onSendable
                         )
@@ -2405,7 +2405,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ParenHandlerStateObserver {
-                        ParenHandlerStateObserver(
+                        self.Observer(
                             state.fn,
                             state.opt
                         )
@@ -2460,7 +2460,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ParenSendableStateObserver {
-                        ParenSendableStateObserver(
+                        self.Observer(
                             state.cb
                         )
                     }
@@ -2514,7 +2514,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FileDefaultStateObserver {
-                        FileDefaultStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2579,7 +2579,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.GatedStateObserver {
-                        Feature.GatedStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2633,7 +2633,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> RestoreShadowStateObserver {
-                        RestoreShadowStateObserver(
+                        self.Observer(
                             state.SwiduxRestore
                         )
                     }
@@ -2686,7 +2686,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> InternalRestoreShadowStateObserver {
-                        InternalRestoreShadowStateObserver(
+                        self.Observer(
                             state._SwiduxRestore
                         )
                     }
@@ -2762,7 +2762,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> SetterStateObserver {
-                        SetterStateObserver(
+                        self.Observer(
                             state.secret,
                             state.fileLocal,
                             state.pkg,
@@ -2825,7 +2825,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ObserverObserver {
-                        ObserverObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -2904,7 +2904,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.State.InnerObserver {
-                        Feature.State.InnerObserver(
+                        self.Observer(
                             state.value
                         )
                     }
@@ -2931,7 +2931,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Feature.StateObserver {
-                        Feature.StateObserver(
+                        self.Observer(
                             Swift.type(of: state.sibling).makeObserver(from: state.sibling),
                             Swift.type(of: state.inner).makeObserver(from: state.inner)
                         )
@@ -3007,7 +3007,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> AliasClosureStateObserver {
-                        AliasClosureStateObserver(
+                        self.Observer(
                             state.onDone,
                             state.onSelfDone,
                             state.onWrapped,
@@ -3088,7 +3088,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> OuterNS.NestedAliasStateObserver {
-                        OuterNS.NestedAliasStateObserver(
+                        self.Observer(
                             state.onInt,
                             state.onIntAlias,
                             state.onQualified
@@ -3174,7 +3174,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> BackingCollisionAndIUOStateObserver {
-                        BackingCollisionAndIUOStateObserver(
+                        self.Observer(
                             state.`default`,
                             state._swiduxBacking0,
                             state.title
@@ -3243,7 +3243,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     public static func makeObserver(from state: Self) -> Outer.Middle.StateObserver {
-                        Outer.Middle.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -3303,7 +3303,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     package static func makeObserver(from state: Self) -> Outer.Middle.StateObserver {
-                        Outer.Middle.StateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -3357,7 +3357,7 @@ final class SwiduxMacroTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> AppStateObserver {
-                        AppStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }

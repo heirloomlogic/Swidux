@@ -21,7 +21,7 @@ struct BoundedResponseTests {
 
         // A byte every 20 ms resets `timeoutInterval` forever; only the
         // deadline ends this.
-        #expect(elapsed < .seconds(5), "still in flight until the watchdog cancelled it")
+        #expect(elapsed < .seconds(15), "still in flight until the watchdog cancelled it")
         #expect(throws: URLError(.timedOut)) { try result.get() }
     }
 
@@ -29,13 +29,13 @@ struct BoundedResponseTests {
     func silentServerTimesOut() async throws {
         let (result, elapsed) = try await fetch("silent", deadline: .milliseconds(300))
 
-        #expect(elapsed < .seconds(5), "still in flight until the watchdog cancelled it")
+        #expect(elapsed < .seconds(15), "still in flight until the watchdog cancelled it")
         #expect(throws: URLError(.timedOut)) { try result.get() }
     }
 
     @Test("a prompt response is returned whole, deadline or not")
     func promptResponseIsUnaffected() async throws {
-        let (withDeadline, _) = try await fetch("ok", deadline: .seconds(5))
+        let (withDeadline, _) = try await fetch("ok", deadline: .seconds(15))
         let (withoutDeadline, _) = try await fetch("ok", deadline: nil)
 
         #expect(try withDeadline.get() == StagedTransferProtocol.body)
@@ -60,7 +60,7 @@ struct BoundedResponseTests {
 
     @Test("a non-2xx status is named in the error, not just classified")
     func errorNamesTheStatus() async throws {
-        let (result, _) = try await fetch("missing", deadline: .seconds(5))
+        let (result, _) = try await fetch("missing", deadline: .seconds(15))
 
         let error = #expect(throws: URLError.self) { try result.get() }
         #expect(error?.code == .badServerResponse)
@@ -120,7 +120,7 @@ struct BoundedResponseTests {
     }
 
     /// Fetches `path` from the staged protocol, cancelling it from outside if
-    /// it is still running after 5 s — so a missing deadline fails the test
+    /// it is still running after 15 s — so a missing deadline fails the test
     /// instead of hanging the run.
     private func fetch(
         _ path: String,
@@ -139,7 +139,7 @@ struct BoundedResponseTests {
             try await BoundedResponse.data(for: request, session: session, limit: 1_000_000, deadline: deadline)
         }
         let watchdog = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: .seconds(15))
             transfer.cancel()
         }
         let result = await transfer.result

@@ -61,7 +61,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FlagStateObserver {
-                        FlagStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -120,7 +120,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PairStateObserver {
-                        PairStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -179,7 +179,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> LazyStateObserver {
-                        LazyStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -289,7 +289,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> HiddenStateObserver {
-                        HiddenStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -356,7 +356,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> KeyedStateObserver {
-                        KeyedStateObserver(
+                        self.Observer(
                             state.id,
                             state.kind,
                             state.count
@@ -409,7 +409,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> UntypedLetStateObserver {
-                        UntypedLetStateObserver(
+                        self.Observer(
 
                         )
                     }
@@ -471,7 +471,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
-                        HostStateObserver(
+                        self.Observer(
                             state.child
                         )
                     }
@@ -544,7 +544,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PhaseStateObserver {
-                        PhaseStateObserver(
+                        self.Observer(
                             state.phase,
                             state.limit,
                             state.other
@@ -642,7 +642,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FlagStateObserver {
-                        FlagStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -700,7 +700,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
-                        HostStateObserver(
+                        self.Observer(
                             Swift.type(of: state.ChildState).makeObserver(from: state.ChildState)
                         )
                     }
@@ -767,7 +767,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceDefaultStateObserver {
-                        SliceDefaultStateObserver(
+                        self.Observer(
                             Swift.type(of: state.first).makeObserver(from: state.first),
                             Swift.type(of: state.second).makeObserver(from: state.second)
                         )
@@ -962,7 +962,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> StaticDefaultStateObserver {
-                        StaticDefaultStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1022,7 +1022,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> OuterStateObserver {
-                        OuterStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1088,7 +1088,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SelfQualifiedPrivateStateObserver {
-                        SelfQualifiedPrivateStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1158,7 +1158,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> Outer.InnerStateObserver {
-                        Outer.InnerStateObserver(
+                        self.Observer(
                             state.phase
                         )
                     }
@@ -1230,7 +1230,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ConditionalTypeStateObserver {
-                        ConditionalTypeStateObserver(
+                        self.Observer(
                             state.mode
                         )
                     }
@@ -1307,7 +1307,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SwiduxLetSliceStateObserver {
-                        SwiduxLetSliceStateObserver(
+                        self.Observer(
                             state.fixed
                         )
                     }
@@ -1362,7 +1362,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ForeignSliceStateObserver {
-                        ForeignSliceStateObserver(
+                        self.Observer(
                             state.child
                         )
                     }
@@ -1419,7 +1419,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowQualifierStateObserver {
-                        ShadowQualifierStateObserver(
+                        self.Observer(
                             Swift.type(of: state.Feature).makeObserver(from: state.Feature),
                             Swift.type(of: state.sub).makeObserver(from: state.sub)
                         )
@@ -1481,7 +1481,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> SwiftModuleShadowStateObserver {
-                        SwiftModuleShadowStateObserver(
+                        self.Observer(
                             state.Swift,
                             Swift.type(of: state.child).makeObserver(from: state.child)
                         )
@@ -1572,7 +1572,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> CollisionStateObserver {
-                        CollisionStateObserver(
+                        self.Observer(
                             state._count,
                             state.count,
                             state.`_$observationRegistrar`
@@ -1652,7 +1652,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     fileprivate static func makeObserver(from state: Self) -> Container.InnerObserver {
-                        Container.InnerObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1712,7 +1712,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> BoxedStateObserver {
-                        BoxedStateObserver(
+                        self.Observer(
                             state.item
                         )
                     }
@@ -1772,7 +1772,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> NonLiteralLetStateObserver {
-                        NonLiteralLetStateObserver(
+                        self.Observer(
                             state.count
                         )
                     }
@@ -1847,7 +1847,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> LiteralLetsStateObserver {
-                        LiteralLetsStateObserver(
+                        self.Observer(
                             state.offset,
                             state.label,
                             state.tags,
@@ -1919,7 +1919,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> FeatureB.TargetObserver {
-                        FeatureB.TargetObserver(
+                        self.Observer(
                             state.sibling
                         )
                     }
@@ -1979,7 +1979,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> TargetObserver {
-                        TargetObserver(
+                        self.Observer(
                             state.sibling
                         )
                     }
@@ -2035,7 +2035,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> ProtocolOwnerObserver {
-                        ProtocolOwnerObserver(
+                        self.Observer(
                             state.tag
                         )
                     }
@@ -2089,7 +2089,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> PrivateProtocolOwnerObserver {
-                        PrivateProtocolOwnerObserver(
+                        self.Observer(
                             state.tag
                         )
                     }
@@ -2172,7 +2172,7 @@ final class UnsupportedShapeTests: XCTestCase {
 
                     @MainActor
                     static func makeObserver(from state: Self) -> BacktickSiblingStateObserver {
-                        BacktickSiblingStateObserver(
+                        self.Observer(
                             state.`default`,
                             state._default
                         )

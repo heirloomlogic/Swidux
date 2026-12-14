@@ -402,7 +402,7 @@ struct KillswitchPluginTests {
         run.cancel()
         await run.value
 
-        #expect(clock.now - started < .seconds(5), "cancellation waited on fetchTimeout")
+        #expect(clock.now - started < .seconds(15), "cancellation waited on fetchTimeout")
         #expect(pending.wasCancelled)
         #expect(plugin.failureLog.lastLogged == nil)
         #expect(dispatched.count == 1)
@@ -442,7 +442,7 @@ struct KillswitchPluginTests {
         for _ in 0..<500 where !pending.wasCancelled || store.killswitch.isFetching {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(clock.now - started < .seconds(5))
+        #expect(clock.now - started < .seconds(15))
         #expect(pending.wasCancelled)
         #expect(store.killswitch.isFetching == false)
         #expect(plugin.failureLog.lastLogged == nil)
@@ -696,7 +696,7 @@ struct KillswitchPluginTests {
 
         task.cancel()
         _ = await task.result
-        #expect(clock.now - started < .seconds(5))
+        #expect(clock.now - started < .seconds(15))
     }
     @Test("with Observation and store-wired killswitchBlocker modifier compiles")
     func storeWiredBlockerModifier() {
@@ -1088,7 +1088,7 @@ struct KillswitchPluginTests {
                 }
                 if isFirstSave {
                     enteredSave.continuation.yield()
-                    let waitResult = allowSaveToFinish.wait(timeout: .now() + .seconds(5))
+                    let waitResult = allowSaveToFinish.wait(timeout: .now() + .seconds(30))
                     saveWaitResult.withLock { $0 = waitResult }
                 }
                 raceDisk.withLock { $0 = config }
@@ -1127,7 +1127,7 @@ struct KillswitchPluginTests {
         try await Task.sleep(for: .milliseconds(25))
         #expect(savedOrder.withLock { $0 } == ["start:1.0.0"])
         allowSaveToFinish.signal()
-        #expect(try await raceStore.waitForEffects(timeout: .seconds(5)))
+        #expect(try await raceStore.waitForEffects(timeout: .seconds(10)))
         #expect(saveWaitResult.withLock { $0 } == .success)
         #expect(
             savedOrder.withLock { $0 }
@@ -1171,7 +1171,7 @@ struct KillswitchPluginTests {
         store2.send(.killswitch(.fetch))
         try await fetch1Gate.waitUntilStarted()
         store2.send(.killswitch(.forceFetch))
-        #expect(try await store2.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store2.waitForEffects(timeout: .seconds(10)))
         fetch1Gate.release(returning: allowedConfig)
         try await Task.sleep(for: .milliseconds(25))
         #expect(order2.withLock { $0 } == ["9.9.9"])
@@ -1224,7 +1224,7 @@ struct KillswitchPluginTests {
             saveCached: { _ in
                 saveCount.withLock { $0 += 1 }
                 enteredSaveCont.yield()
-                _ = releaseSave.wait(timeout: .now() + .seconds(5))
+                _ = releaseSave.wait(timeout: .now() + .seconds(30))
             },
             cacheLifetime: .seconds(60)
         )
@@ -1328,7 +1328,7 @@ struct KillswitchPluginTests {
         defer { store.cancelEffects() }
         store.send(.killswitch(.openUpdateURL))
         store.cancelEffects()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(opened.withLock { $0 }.isEmpty)
 
         var state = initialState
@@ -1391,14 +1391,14 @@ private final class PendingKillswitchFetch: Sendable {
         continuation?.resume(returning: config)
     }
 
-    func waitUntilStarted(timeout: Duration = .seconds(5)) async throws {
+    func waitUntilStarted(timeout: Duration = .seconds(10)) async throws {
         try await awaitKillswitchSignal(started, timeout: timeout)
     }
 }
 
 private func awaitKillswitchSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {

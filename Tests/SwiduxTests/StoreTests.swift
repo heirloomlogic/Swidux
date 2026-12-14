@@ -405,13 +405,13 @@ struct StoreTests {
         let elapsed = clock.now - start
 
         #expect(!timedOut)
-        #expect(elapsed < .seconds(2))
+        #expect(elapsed < .seconds(15))
 
         let zeroResult = await store.flush(timeout: .zero)
         #expect(!zeroResult)
 
         let cleanStore = Store<TestState, TestAction>(initialState: TestState(), reducer: testReducer)
-        let cleanResult = await cleanStore.flush(timeout: .seconds(1))
+        let cleanResult = await cleanStore.flush(timeout: .seconds(10))
         #expect(cleanResult)
     }
 

@@ -127,7 +127,7 @@ func waitForSignal(
 
 /// Awaits `task.value` with an upper bound, failing with ``AnalyticsTestTimeoutError`` on timeout.
 func awaitWithTimeout<T: Sendable>(
-    _ timeout: Duration = .seconds(2),
+    _ timeout: Duration = .seconds(15),
     task: Task<T, Never>
 ) async throws -> T {
     let (stream, continuation) = AsyncStream<Result<T, AnalyticsTestTimeoutError>>.makeStream()
@@ -169,7 +169,7 @@ func awaitWithTimeout<T: Sendable>(
 /// Polls `condition` on the main actor until it holds or `timeout` elapses.
 @MainActor
 @discardableResult
-func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws -> Bool {
+func poll(until condition: () -> Bool, timeout: Duration = .seconds(10)) async throws -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else { return false }

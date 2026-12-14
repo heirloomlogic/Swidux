@@ -47,7 +47,7 @@ func generateConformanceExtension(
 
             @MainActor
             \(accessPrefix)static func makeObserver(from state: Self) -> \(observerName) {
-                \(observerName)(
+                self.Observer(
         \(makeArgs)
                 )
             }

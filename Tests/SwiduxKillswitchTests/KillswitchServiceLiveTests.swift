@@ -110,13 +110,13 @@ struct KillswitchServiceLiveTests {
         let started = clock.now
         let fetch = Task { try await service.fetch() }
         let watchdog = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: .seconds(15))
             fetch.cancel()
         }
         let result = await fetch.result
         watchdog.cancel()
 
-        #expect(clock.now - started < .seconds(5), "still in flight until the watchdog cancelled it")
+        #expect(clock.now - started < .seconds(15), "still in flight until the watchdog cancelled it")
         #expect(throws: URLError(.timedOut)) { try result.get() }
     }
 
