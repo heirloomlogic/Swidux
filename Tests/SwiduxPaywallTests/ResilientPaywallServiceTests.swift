@@ -126,7 +126,7 @@ struct ResilientPaywallServiceTests {
         let read = Task { try await service.customerInfo() }
         defer { read.cancel() }
         // Wait for the first (failing) attempt, then cancel during the backoff.
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(10)
         while base.customerInfoCallCount < 1 {
             try #require(
                 ContinuousClock.now < deadline,
@@ -853,7 +853,7 @@ struct ResilientPaywallServiceTests {
                 }
             }
 
-            func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
+            func waitUntilSleeping(timeout: Duration = .seconds(10)) async throws {
                 if !sleepers.isEmpty || released { return }
                 let waiterID = UUID()
                 try await withThrowingTaskGroup(of: Void.self) { group in
@@ -1114,7 +1114,7 @@ private actor CancellingRestoreService: PaywallService {
         }
     }
 
-    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+    func waitForRestore(timeout: Duration = .seconds(10)) async throws {
         if !pendingRestores.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()

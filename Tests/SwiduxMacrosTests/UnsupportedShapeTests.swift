@@ -701,13 +701,13 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> HostStateObserver {
                         self.Observer(
-                            Swift.type(of: state.ChildState).makeObserver(from: state.ChildState)
+                            _SwiduxRestore.makeObserver(for: state.ChildState)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: HostStateObserver) {
-                        Swift.type(of: snapshot.ChildState).apply(snapshot.ChildState, to: observer.ChildState)
+                        _SwiduxRestore.apply(snapshot.ChildState, to: observer.ChildState)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -768,15 +768,15 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> SliceDefaultStateObserver {
                         self.Observer(
-                            Swift.type(of: state.first).makeObserver(from: state.first),
-                            Swift.type(of: state.second).makeObserver(from: state.second)
+                            _SwiduxRestore.makeObserver(for: state.first),
+                            _SwiduxRestore.makeObserver(for: state.second)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: SliceDefaultStateObserver) {
-                        Swift.type(of: snapshot.first).apply(snapshot.first, to: observer.first)
-                        Swift.type(of: snapshot.second).apply(snapshot.second, to: observer.second)
+                        _SwiduxRestore.apply(snapshot.first, to: observer.first)
+                        _SwiduxRestore.apply(snapshot.second, to: observer.second)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1420,15 +1420,15 @@ final class UnsupportedShapeTests: XCTestCase {
                     @MainActor
                     static func makeObserver(from state: Self) -> ShadowQualifierStateObserver {
                         self.Observer(
-                            Swift.type(of: state.Feature).makeObserver(from: state.Feature),
-                            Swift.type(of: state.sub).makeObserver(from: state.sub)
+                            _SwiduxRestore.makeObserver(for: state.Feature),
+                            _SwiduxRestore.makeObserver(for: state.sub)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: ShadowQualifierStateObserver) {
-                        Swift.type(of: snapshot.Feature).apply(snapshot.Feature, to: observer.Feature)
-                        Swift.type(of: snapshot.sub).apply(snapshot.sub, to: observer.sub)
+                        _SwiduxRestore.apply(snapshot.Feature, to: observer.Feature)
+                        _SwiduxRestore.apply(snapshot.sub, to: observer.sub)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1449,7 +1449,7 @@ final class UnsupportedShapeTests: XCTestCase {
         )
     }
 
-    func testSwiftPropertyWithSliceIsDiagnosed() throws {
+    func testSwiftPropertyWithSliceExpandsWithoutDiagnostics() throws {
         assertMacroExpansion(
             """
             @Swidux
@@ -1483,14 +1483,14 @@ final class UnsupportedShapeTests: XCTestCase {
                     static func makeObserver(from state: Self) -> SwiftModuleShadowStateObserver {
                         self.Observer(
                             state.Swift,
-                            Swift.type(of: state.child).makeObserver(from: state.child)
+                            _SwiduxRestore.makeObserver(for: state.child)
                         )
                     }
 
                     @MainActor
                     static func apply(_ snapshot: Self, to observer: SwiftModuleShadowStateObserver) {
                         observer.Swift = snapshot.Swift
-                        Swift.type(of: snapshot.child).apply(snapshot.child, to: observer.child)
+                        _SwiduxRestore.apply(snapshot.child, to: observer.child)
                     }
 
                     static func applyRestore(from snapshot: Self, to current: inout Self) {
@@ -1506,14 +1506,7 @@ final class UnsupportedShapeTests: XCTestCase {
                     }
                 }
                 """,
-            diagnostics: [
-                DiagnosticSpec(
-                    message:
-                        "Property 'Swift' shadows the 'Swift' module inside generated '@Slice' methods ('Swift.type(of:)'); rename 'Swift'",
-                    line: 3,
-                    column: 9
-                )
-            ],
+            diagnostics: [],
             macroSpecs: swidux
         )
     }

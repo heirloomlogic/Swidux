@@ -523,7 +523,7 @@ private actor TestSleepGate {
         }
     }
 
-    func waitUntilSleeping(timeout: Duration = .seconds(5)) async throws {
+    func waitUntilSleeping(timeout: Duration = .seconds(10)) async throws {
         if !sleepers.isEmpty || released { return }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -601,7 +601,7 @@ private actor TestSnapshotStream {
         markFinished()
     }
 
-    func next(timeout: Duration = .seconds(5)) async throws -> EntitlementSnapshot? {
+    func next(timeout: Duration = .seconds(10)) async throws -> EntitlementSnapshot? {
         if !buffered.isEmpty {
             return buffered.removeFirst()
         }

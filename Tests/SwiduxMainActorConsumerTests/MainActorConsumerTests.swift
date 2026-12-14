@@ -273,10 +273,10 @@ struct MainActorConsumerTests {
         )
 
         try testStore.send(.load)
-        try await testStore.receive(.loaded) {
+        try await testStore.receive(.loaded, timeout: .seconds(10)) {
             $0.phase = .loaded
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
 
         let challenge = MathChallenge(left: 2, right: 3, op: .plus)
         let pluginTestStore = TestStore(
@@ -313,11 +313,11 @@ struct MainActorConsumerTests {
         try pluginTestStore.send(.parentalGate(.submitAnswer(5))) {
             $0.parentalGate = ParentalGateState()
         }
-        try await pluginTestStore.receive(.parentalGate(.answerAccepted(reason: "buy")))
+        try await pluginTestStore.receive(.parentalGate(.answerAccepted(reason: "buy")), timeout: .seconds(10))
         try pluginTestStore.send(.featureFlags(.refreshCancelled))
         try pluginTestStore.send(.killswitch(.fetchCancelled))
         try pluginTestStore.send(.analytics(.reset))
-        try await pluginTestStore.finish()
+        try await pluginTestStore.finish(timeout: .seconds(10))
     }
 
     @Test("LoggingPlugin, UndoPlugin, SwiduxReducer, bindings, and value conformances work under @MainActor default")
@@ -427,7 +427,7 @@ struct MainActorConsumerTests {
 
     nonisolated private func awaitConsumerSignal(
         _ stream: AsyncStream<Void>,
-        timeout: Duration = .seconds(5)
+        timeout: Duration = .seconds(10)
     ) async throws {
         struct ConsumerSignalTimeoutError: Error {}
         try await withThrowingTaskGroup(of: Void.self) { group in

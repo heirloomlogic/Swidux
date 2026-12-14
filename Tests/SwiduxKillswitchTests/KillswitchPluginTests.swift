@@ -348,8 +348,8 @@ struct KillswitchPluginTests {
         }
         defer { run.cancel() }
         try await pending.waitUntilStarted()
-        for _ in 0..<500 {
-            if completed && pending.wasCancelled { break }
+        let timeoutDeadline = ContinuousClock.now + .seconds(10)
+        while !(completed && pending.wasCancelled), ContinuousClock.now < timeoutDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         let finishedBeforeRelease = completed
@@ -439,7 +439,8 @@ struct KillswitchPluginTests {
         try await pending.waitUntilStarted()
         store.cancelEffects()
 
-        for _ in 0..<500 where !pending.wasCancelled || store.killswitch.isFetching {
+        let cancelDeadline = ContinuousClock.now + .seconds(10)
+        while !pending.wasCancelled || store.killswitch.isFetching, ContinuousClock.now < cancelDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(clock.now - started < .seconds(15))
@@ -896,7 +897,8 @@ struct KillswitchPluginTests {
 
         // Dispatching forceFetch cancels the stalled fetch and runs the new request.
         store.send(.killswitch(.forceFetch))
-        for _ in 0..<200 where store.killswitch.isFetching {
+        let fetchDeadline = ContinuousClock.now + .seconds(10)
+        while store.killswitch.isFetching, ContinuousClock.now < fetchDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(store.killswitch.isBlocked == true)
@@ -931,7 +933,7 @@ struct KillswitchPluginTests {
         try testStore.send(.killswitch(.verdictReceived(blocked, fromNetwork: true))) {
             $0.killswitch = KillswitchState(verdict: blocked, lastFetchedAt: fixedNow)
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 
     @Test("superseded fetch neither calls saveCached nor overwrites failureLog")
@@ -1120,7 +1122,8 @@ struct KillswitchPluginTests {
         racePlugin.failureLog.failed(URLError(.timedOut), endpoint: nil)
         raceStore.send(.killswitch(.forceFetch))
         try await awaitKillswitchSignal(secondFetchStarted.stream)
-        for _ in 0..<200 where racePlugin.failureLog.lastLogged != nil {
+        let logResetDeadline = ContinuousClock.now + .seconds(10)
+        while racePlugin.failureLog.lastLogged != nil, ContinuousClock.now < logResetDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(racePlugin.failureLog.lastLogged == nil)

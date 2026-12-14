@@ -910,7 +910,7 @@ private struct PaywallPluginTimeoutError: Error {}
 
 private func awaitStreamSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {

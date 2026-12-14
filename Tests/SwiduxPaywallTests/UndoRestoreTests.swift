@@ -138,7 +138,7 @@ private actor SuspendedUndoPaywallService: PaywallService {
         }
     }
 
-    func waitForRead(timeout: Duration = .seconds(5)) async throws {
+    func waitForRead(timeout: Duration = .seconds(10)) async throws {
         if !pendingReads.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()

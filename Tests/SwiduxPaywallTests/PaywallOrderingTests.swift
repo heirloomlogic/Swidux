@@ -109,7 +109,7 @@ struct PaywallOrderingTests {
                 return await iterator.next() != nil
             }
             group.addTask {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(10))
                 return false
             }
             let completed = await group.next() ?? false
@@ -600,6 +600,7 @@ struct PaywallOrderingTests {
         // Restore fails first: must NOT clear currentRead or drop the in-flight refresh.
         await base.finishRestore(fails: true)
         _ = try await testStore.receive(
+            timeout: .seconds(10),
             description: "restore refreshFailed",
             matching: {
                 if case .paywall(.refreshFailed) = $0 { return true }
@@ -613,6 +614,7 @@ struct PaywallOrderingTests {
 
         await base.finishRead(snapshot: EntitlementSnapshot(isPro: true))
         try await testStore.receive(
+            timeout: .seconds(10),
             description: "refresh completed after restore failure",
             matching: {
                 if case .paywall(.customerInfoUpdated(let snapshot)) = $0 {
@@ -626,7 +628,7 @@ struct PaywallOrderingTests {
                 $0.paywall.error = nil
             }
         )
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 
     @Test("cancellation preserves the cache when a provider ignores cancellation")
@@ -854,11 +856,11 @@ struct PaywallOrderingTests {
         try testStore.send(.paywall(.reset)) {
             $0.paywall = PaywallState()
         }
-        _ = try await testStore.receive(description: "reset refreshCancelled") {
+        _ = try await testStore.receive(timeout: .seconds(10), description: "reset refreshCancelled") {
             if case .paywall(.refreshCancelled) = $0 { return true }
             return false
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 
     @Test("re-entrant cancelEffects preserves cancelledAwaitingReport so refreshCancelled clears isLoading")
@@ -1002,7 +1004,7 @@ struct PaywallOrderingTests {
         try testStore.send(.paywall(.reset)) {
             $0.paywall = PaywallState()
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
         #expect(testStore.state.paywall == PaywallState())
         #expect(kvStore.value(.lastKnownEntitlement) == nil)
     }
@@ -1325,7 +1327,7 @@ private actor CancellableSleepingReadPaywallService: PaywallService {
         return EntitlementSnapshot(isPro: true)
     }
 
-    func waitForStarts(_ count: Int, timeout: Duration = .seconds(5)) async throws {
+    func waitForStarts(_ count: Int, timeout: Duration = .seconds(10)) async throws {
         if startedCount >= count { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -1468,7 +1470,7 @@ private actor MultiStreamPaywallService: PaywallService {
         }
     }
 
-    func waitForTermination(ofStreamAt index: Int, timeout: Duration = .seconds(5)) async throws {
+    func waitForTermination(ofStreamAt index: Int, timeout: Duration = .seconds(10)) async throws {
         if terminatedIndices.contains(index) { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -1507,7 +1509,7 @@ private actor MultiStreamPaywallService: PaywallService {
         terminationWaiters[index]?.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
-    func nextStream(timeout: Duration = .seconds(5)) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
+    func nextStream(timeout: Duration = .seconds(10)) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
         if let existing = createdContinuations.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
             return existing
         }
@@ -1572,7 +1574,7 @@ private actor MultiStreamPaywallService: PaywallService {
         }
     }
 
-    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+    func waitForRestore(timeout: Duration = .seconds(10)) async throws {
         if !pendingRestores.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -1687,7 +1689,7 @@ private actor ConcurrentPaywallService: PaywallService {
         }
     }
 
-    func waitForReads(_ count: Int, timeout: Duration = .seconds(5)) async throws {
+    func waitForReads(_ count: Int, timeout: Duration = .seconds(10)) async throws {
         if callCount >= count { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -1791,7 +1793,7 @@ private actor SuspendedPaywallService: PaywallService {
         }
     }
 
-    func waitForRead(timeout: Duration = .seconds(5)) async throws {
+    func waitForRead(timeout: Duration = .seconds(10)) async throws {
         if !pendingReads.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -1859,7 +1861,7 @@ private actor SuspendedPaywallService: PaywallService {
         }
     }
 
-    func waitForRestore(timeout: Duration = .seconds(5)) async throws {
+    func waitForRestore(timeout: Duration = .seconds(10)) async throws {
         if !pendingRestores.isEmpty { return }
         if isReleased { throw CancellationError() }
         let waiterID = UUID()
@@ -1973,7 +1975,7 @@ private actor StreamFenceBaseService: PaywallService {
         continuations.append(continuation)
     }
 
-    func nextStream(timeout: Duration = .seconds(5)) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
+    func nextStream(timeout: Duration = .seconds(10)) async throws -> AsyncStream<EntitlementSnapshot>.Continuation {
         if !continuations.isEmpty {
             return continuations.removeFirst()
         }

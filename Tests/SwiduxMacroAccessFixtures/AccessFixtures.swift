@@ -212,3 +212,129 @@ package extension PackageExtendedFixture {
         }
     }
 }
+
+/// Internal `@usableFromInline` child state referenced from `@inlinable` helpers.
+@Swidux
+@usableFromInline
+nonisolated struct UsableFromInlineChildState: Equatable, Sendable {
+    @usableFromInline
+    var value: Int = 3
+
+    @usableFromInline
+    init() {}
+}
+
+/// Internal `@usableFromInline` state with a `@Slice` child, used across modules by `@inlinable` helpers.
+@Swidux
+@usableFromInline
+nonisolated struct UsableFromInlineParentState: Equatable, Sendable {
+    @usableFromInline
+    var count: Int = 5
+    @usableFromInline
+    @Slice var child: UsableFromInlineChildState = .init()
+    var internalDetail: InternalDetail = .init()
+
+    @usableFromInline
+    init() {}
+}
+
+/// Package-scoped `@usableFromInline` state referenced from `@inlinable` package helpers.
+@Swidux
+@usableFromInline
+package nonisolated struct PackageUsableFromInlineState: Equatable, Sendable {
+    @usableFromInline
+    package var count: Int = 11
+    var internalDetail: InternalDetail = .init()
+
+    @usableFromInline
+    package init() {}
+}
+
+/// Container testing `@usableFromInline` propagation when a public struct lives inside an
+/// `@usableFromInline` namespace.
+@usableFromInline
+enum UsableFromInlineNamespace {
+    /// A public state inside an `@usableFromInline` container.
+    @Swidux
+    public nonisolated struct PublicInInlineNamespaceState: Equatable, Sendable {
+        /// A public counter inside the namespace state.
+        public var count: Int = 17
+
+        /// Creates a default namespace state.
+        public init() {}
+    }
+}
+
+/// A public state carrying an `@usableFromInline` internal stored property.
+@Swidux
+public nonisolated struct PublicWithUsableFromInlineMemberState: Equatable, Sendable {
+    /// An internal counter accessible from `@inlinable` helpers across modules.
+    @usableFromInline
+    var secretCount: Int = 21
+
+    /// Creates a default state with an `@usableFromInline` member.
+    public init() {}
+}
+
+/// Runs a store over `@usableFromInline` state from an `@inlinable` public function across modules.
+@MainActor
+@inlinable
+public func runUsableFromInlineStoreAcrossModules() -> (count: Int, childValue: Int, observerCount: Int) {
+    let store = Store<UsableFromInlineParentState, Int>(
+        initialState: UsableFromInlineParentState(),
+        reducer: { state, delta in
+            state.count += delta
+            state.child.value += delta * 2
+            return nil
+        }
+    )
+    store.send(4)
+    let observer = UsableFromInlineParentState.makeObserver(from: store.state)
+    return (store.count, store.child.value, observer.count)
+}
+
+/// Runs a store over a public `@Swidux` struct inside an `@usableFromInline` namespace from an
+/// `@inlinable` helper across modules.
+@MainActor
+@inlinable
+public func runInlineNamespaceStateStoreAcrossModules() -> Int {
+    let store = Store<UsableFromInlineNamespace.PublicInInlineNamespaceState, Int>(
+        initialState: UsableFromInlineNamespace.PublicInInlineNamespaceState(),
+        reducer: { state, delta in
+            state.count += delta
+            return nil
+        }
+    )
+    store.send(3)
+    return store.count
+}
+
+/// Runs a store over `@usableFromInline package` state from an `@inlinable package` function across modules.
+@MainActor
+@inlinable
+package func runPackageUsableFromInlineStoreAcrossModules() -> Int {
+    let store = Store<PackageUsableFromInlineState, Int>(
+        initialState: PackageUsableFromInlineState(),
+        reducer: { state, delta in
+            state.count += delta
+            return nil
+        }
+    )
+    store.send(6)
+    return store.count
+}
+
+/// Runs a store over a public state with an `@usableFromInline` internal member across modules.
+@MainActor
+@inlinable
+public func runPublicWithUsableFromInlineMemberAcrossModules() -> Int {
+    let store = Store<PublicWithUsableFromInlineMemberState, Int>(
+        initialState: PublicWithUsableFromInlineMemberState(),
+        reducer: { state, delta in
+            state.secretCount += delta
+            return nil
+        }
+    )
+    store.send(4)
+    return store.secretCount
+}

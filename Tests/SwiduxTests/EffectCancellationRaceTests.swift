@@ -689,12 +689,10 @@ extension EffectCancellationRaceTests {
         // arriving with the result falls into.
         #expect(store.hasInFlightEffects, "premise: scope is still registered before returning")
         allowReturnIn.yield()
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(2)
-        while !returned.value, clock.now < deadline {}
-        #expect(returned.value, "premise: operation returned before cancel")
-        let settle = clock.now + .milliseconds(50)
-        while clock.now < settle {}
+        let finishedBeforeCancel = waitHoldingMainActor(timeout: .seconds(10)) {
+            returned.value && store.allActiveScopesFinished
+        }
+        #expect(finishedBeforeCancel, "premise: operation returned and marked scope finished before cancel")
         #expect(store.hasInFlightEffects, "premise: unregister has not run while MainActor is held")
         store.cancel(id: "upload")
 
@@ -957,4 +955,17 @@ private final class ImmediateCancellingRegistrar: EffectCancellationRegistrar {
     }
 
     func cancelCancellable(id: AnyHashableSendable) {}
+}
+
+@MainActor
+private func waitHoldingMainActor(
+    timeout: Duration = .seconds(10),
+    until condition: () -> Bool
+) -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now + timeout
+    while !condition(), clock.now < deadline {
+        Thread.sleep(forTimeInterval: 0.001)
+    }
+    return condition()
 }

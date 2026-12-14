@@ -259,6 +259,7 @@ struct ClassifiedProperty {
     let binding: PatternBindingSyntax
     let isMarkedSlice: Bool
     let accessLevel: AccessLevel?
+    let isUsableFromInline: Bool
 
     var observerTypeName: String {
         switch kind {
@@ -324,7 +325,8 @@ func classifyProperties(
             defaultValue: defaultValue,
             binding: binding,
             isMarkedSlice: hasNested,
-            accessLevel: AccessLevel(varDecl.modifiers)
+            accessLevel: AccessLevel(varDecl.modifiers),
+            isUsableFromInline: hasUsableFromInlineAttribute(varDecl.attributes)
         )
     }
 }

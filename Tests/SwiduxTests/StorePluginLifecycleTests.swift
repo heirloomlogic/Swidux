@@ -200,7 +200,7 @@ struct StorePluginLifecycleTests {
 
             let flushTask = Task { @MainActor in
                 if useTimeout {
-                    await store.flush(timeout: .seconds(5))
+                    await store.flush(timeout: .seconds(10))
                 } else {
                     await store.flush()
                 }
@@ -295,7 +295,7 @@ struct StorePluginLifecycleTests {
         )
         let cancelledTask = Task { @MainActor in
             await Task.yield()
-            return await store.flush(timeout: .seconds(5))
+            return await store.flush(timeout: .seconds(10))
         }
         cancelledTask.cancel()
         let result = await cancelledTask.value

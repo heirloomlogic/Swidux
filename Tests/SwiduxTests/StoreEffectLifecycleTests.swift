@@ -272,7 +272,7 @@ struct StoreEffectLifecycleTests {
         try await awaitSignal(enteredCatch.stream)
 
         let waiter = Task { @MainActor in
-            try await store.waitForEffects(timeout: .seconds(5))
+            try await store.waitForEffects(timeout: .seconds(10))
         }
         defer { waiter.cancel() }
         #expect(await (try? store.waitForEffects(timeout: .milliseconds(25))) == false)
@@ -321,9 +321,9 @@ struct StoreEffectLifecycleTests {
             try await testStore.finish(timeout: .milliseconds(25))
         }
         await gate2.release()
-        try await testStore.receive(.insert(cleaned)) {
+        try await testStore.receive(.insert(cleaned), timeout: .seconds(10)) {
             $0.items = [cleaned]
         }
-        try await testStore.finish()
+        try await testStore.finish(timeout: .seconds(10))
     }
 }

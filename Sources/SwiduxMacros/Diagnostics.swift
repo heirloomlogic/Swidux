@@ -16,7 +16,6 @@ enum SwiduxDiagnostic: DiagnosticMessage {
     case restrictedAccessContainer
     case sliceRequiresNamedType
     case sliceMisused
-    case swiftModuleShadowedByProperty
     case observationStorageCollision(name: String)
     case nonLiteralConstantDefault(name: String)
 
@@ -67,9 +66,6 @@ enum SwiduxDiagnostic: DiagnosticMessage {
                 "@Slice requires the property's type to name a @Swidux struct directly (UIState or Feature.UIState), not an optional, collection, or generic type"
         case .sliceMisused:
             return "@Slice can only be applied to a stored instance 'var' property"
-        case .swiftModuleShadowedByProperty:
-            return
-                "Property 'Swift' shadows the 'Swift' module inside generated '@Slice' methods ('Swift.type(of:)'); rename 'Swift'"
         case .observationStorageCollision(let name):
             return
                 "Property '\(name)' collides with storage synthesized by @Observable on the generated observer class; rename '\(name)'"
@@ -98,7 +94,6 @@ enum SwiduxDiagnostic: DiagnosticMessage {
         case .restrictedAccessContainer: return "restrictedAccessContainer"
         case .sliceRequiresNamedType: return "sliceRequiresNamedType"
         case .sliceMisused: return "sliceMisused"
-        case .swiftModuleShadowedByProperty: return "swiftModuleShadowedByProperty"
         case .observationStorageCollision: return "observationStorageCollision"
         case .nonLiteralConstantDefault: return "nonLiteralConstantDefault"
         }

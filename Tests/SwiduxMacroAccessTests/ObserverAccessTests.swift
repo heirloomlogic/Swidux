@@ -96,4 +96,16 @@ struct ObserverAccessTests {
         #expect(publicObserver.count == 4)
         #expect(packageObserver.count == 8)
     }
+
+    @Test("UsableFromInline @Swidux states support @inlinable Store and Observer access across modules")
+    func usableFromInlineCrossModuleAccessCompiles() {
+        let result = runUsableFromInlineStoreAcrossModules()
+        #expect(result.count == 9)
+        #expect(result.childValue == 11)
+        #expect(result.observerCount == 9)
+
+        #expect(runInlineNamespaceStateStoreAcrossModules() == 20)
+        #expect(runPackageUsableFromInlineStoreAcrossModules() == 17)
+        #expect(runPublicWithUsableFromInlineMemberAcrossModules() == 25)
+    }
 }
