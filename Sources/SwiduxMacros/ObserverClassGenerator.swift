@@ -12,11 +12,49 @@ func generateObserverClass(
     let accessPrefix = accessLevel.map { "\($0) " } ?? ""
     let effectiveClassPrefix = useExplicitClassAccess ? accessPrefix : ""
 
-    let memberLines = properties.map { prop -> String in
+    var usedNames: Set<String> = []
+    for prop in properties {
+        let identifier = unquotedIdentifier(prop.name)
+        usedNames.insert(identifier)
+        usedNames.insert("_\(identifier)")
+    }
+    var backingNames: [Int: String] = [:]
+    for (index, prop) in properties.enumerated() where prop.kind == .leaf && isBacktickedIdentifier(prop.name) {
+        var candidate = "_swiduxBacking\(index)"
+        while usedNames.contains(candidate) {
+            candidate += "_"
+        }
+        usedNames.insert(candidate)
+        backingNames[index] = candidate
+    }
+
+    let memberLines = properties.enumerated().map { index, prop -> String in
         let isImmutable = prop.kind == .nested
         let binding = isImmutable ? "let" : "var"
         let access = memberAccessPrefix(structAccess: accessLevel, member: prop.accessLevel)
         let setter = isImmutable ? "" : leafSetterPrefix(structAccess: accessLevel, member: prop.accessLevel)
+        if let backingName = backingNames[index] {
+            return """
+                    @ObservationIgnored
+                    private var \(backingName): \(prop.observerTypeName)
+
+                    \(access)\(setter)var \(prop.name): \(prop.observerTypeName) {
+                        get {
+                            access(keyPath: \\.\(prop.name))
+                            return \(backingName)
+                        }
+                        set {
+                            guard _SwiduxRestore.shouldNotifyObservers(\(backingName), newValue) else {
+                                \(backingName) = newValue
+                                return
+                            }
+                            withMutation(keyPath: \\.\(prop.name)) {
+                                \(backingName) = newValue
+                            }
+                        }
+                    }
+                """
+        }
         return "    \(access)\(setter)\(binding) \(prop.name): \(prop.observerTypeName)"
     }.joined(separator: "\n")
 
@@ -25,7 +63,8 @@ func generateObserverClass(
         case .nested:
             return "_ _swiduxValue\(index): \(prop.observerTypeName)"
         case .leaf:
-            return "_ _swiduxValue\(index): @autoclosure () -> \(prop.observerTypeName)"
+            let paramType = leafAutoclosureReturnType(for: prop)
+            return "_ _swiduxValue\(index): @autoclosure () -> \(paramType)"
         }
     }.joined(separator: ", ")
 
@@ -34,7 +73,8 @@ func generateObserverClass(
         case .nested:
             return "        self.\(prop.name) = _swiduxValue\(index)"
         case .leaf:
-            return "        self.\(prop.name) = _swiduxValue\(index)()"
+            let target = backingNames[index] ?? prop.name
+            return "        self.\(target) = _swiduxValue\(index)()"
         }
     }.joined(separator: "\n")
 
@@ -58,4 +98,15 @@ func generateObserverClass(
         """
 
     return DeclSyntax(stringLiteral: source)
+}
+
+private func isBacktickedIdentifier(_ name: String) -> Bool {
+    name.hasPrefix("`") && name.hasSuffix("`") && name.count >= 2
+}
+
+private func leafAutoclosureReturnType(for property: ClassifiedProperty) -> String {
+    if let iuo = property.observerTypeSyntax.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) {
+        return "\(iuo.wrappedType.trimmedDescription)?"
+    }
+    return property.observerTypeName
 }

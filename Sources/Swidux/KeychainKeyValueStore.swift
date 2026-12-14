@@ -213,7 +213,7 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
                 return .found(try decoder.decode(Value.self, from: data))
             } catch {
                 logger.error(
-                    "Decode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription, privacy: .public)"
+                    "Decode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription)"
                 )
                 return .undecodable(data)
             }
@@ -278,13 +278,13 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
         let updateQuery = query as CFDictionary
         let updateAttributes = valueAttributes as CFDictionary
 
-        let (failureMessage, status) = Self.writeWithRetry {
+        let (failureMessage, status, isTransientRace) = Self.writeWithRetry {
             SecItemAdd(addQuery, nil)
         } update: {
             SecItemUpdate(updateQuery, updateAttributes)
         }
         guard status == errSecSuccess else {
-            report(failureMessage, key: key.name, status: status)
+            report(failureMessage, key: key.name, status: status, isTransientRace: isTransientRace)
             return false
         }
         return true
@@ -296,27 +296,30 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
         maxAttempts: Int = 3,
         add: () -> OSStatus,
         update: () -> OSStatus
-    ) -> (operation: String, status: OSStatus) {
+    ) -> (operation: String, status: OSStatus, isTransientRace: Bool) {
         let attempts = max(1, maxAttempts)
         for attempt in 0..<attempts {
             let addStatus = add()
             switch addStatus {
             case errSecSuccess:
-                return ("", errSecSuccess)
+                return ("", errSecSuccess, false)
             case errSecDuplicateItem:
                 let updateStatus = update()
                 if updateStatus == errSecSuccess {
-                    return ("", errSecSuccess)
+                    return ("", errSecSuccess, false)
                 }
-                if updateStatus == errSecItemNotFound, attempt + 1 < attempts {
-                    continue
+                if updateStatus == errSecItemNotFound {
+                    if attempt + 1 < attempts {
+                        continue
+                    }
+                    return ("Keychain update failed", updateStatus, true)
                 }
-                return ("Keychain update failed", updateStatus)
+                return ("Keychain update failed", updateStatus, false)
             default:
-                return ("Keychain add failed", addStatus)
+                return ("Keychain add failed", addStatus, false)
             }
         }
-        return ("Keychain add failed", errSecParam)
+        return ("Keychain add failed", errSecParam, false)
     }
 
     /// Removes the value for `key`. `errSecItemNotFound` is a no-op; other
@@ -386,16 +389,16 @@ public struct KeychainKeyValueStore: SecureKeyValueStore, Sendable {
 
     private func report(_ message: String, key: String, error: any Error) {
         logger.error(
-            "\(message, privacy: .public) for key '\(key, privacy: .public)': \(error.localizedDescription, privacy: .public)"
+            "\(message, privacy: .public) for key '\(key, privacy: .public)': \(error.localizedDescription)"
         )
         assertionFailure("\(message) for key '\(key)': \(error)")
     }
 
-    private func report(_ message: String, key: String, status: OSStatus) {
+    private func report(_ message: String, key: String, status: OSStatus, isTransientRace: Bool = false) {
         logger.error(
             "\(message, privacy: .public) for key '\(key, privacy: .public)': OSStatus \(status)"
         )
-        if Self.failureKind(for: status) == .programmerError {
+        if !isTransientRace, Self.failureKind(for: status) == .programmerError {
             assertionFailure("\(message) for key '\(key)': OSStatus \(status)")
         }
     }

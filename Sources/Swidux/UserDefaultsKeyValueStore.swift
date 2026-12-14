@@ -66,7 +66,7 @@ public struct UserDefaultsKeyValueStore: KeyValueStore, @unchecked Sendable {
             return .found(try decoder.decode(Value.self, from: data))
         } catch {
             logger.error(
-                "Decode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription, privacy: .public)"
+                "Decode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription)"
             )
             return .undecodable(data)
         }
@@ -85,7 +85,7 @@ public struct UserDefaultsKeyValueStore: KeyValueStore, @unchecked Sendable {
             return true
         } catch {
             logger.error(
-                "Encode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription, privacy: .public)"
+                "Encode failed for key '\(key.name, privacy: .public)': \(error.localizedDescription)"
             )
             assertionFailure("Encode failed for key '\(key.name)': \(error)")
             return false

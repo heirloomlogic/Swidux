@@ -199,4 +199,107 @@ struct StoreEffectLifecycleTests {
         #expect(store.items.first { $0.id == entity.id } == entity)
         #expect(!store.hasInFlightEffects)
     }
+
+    @Test("cancelEffects keeps waitForEffects and TestStore.finish suspended until async catch cleanup finishes")
+    @MainActor
+    func cancelEffectsWaitsForCatchCleanup() async throws {
+        actor CleanupGate {
+            private var released = false
+            private var waiter: CheckedContinuation<Void, Never>?
+
+            func waitForCleanupRelease() async {
+                guard !released else { return }
+                await withCheckedContinuation { continuation in
+                    waiter = continuation
+                }
+            }
+
+            func release() {
+                released = true
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+
+        let started = AsyncStream<Void>.makeStream()
+        let enteredCatch = AsyncStream<Void>.makeStream()
+        let gate1 = CleanupGate()
+        let cleaned = TestEntity(name: "async-cleaned")
+
+        let reducer: @Sendable (inout TestState, TestAction) -> Effect<TestAction>? = { state, action in
+            switch action {
+            case .noOp:
+                return Effect { send in
+                    started.continuation.yield()
+                    do {
+                        try await Task.sleep(for: .seconds(60))
+                    } catch {
+                        enteredCatch.continuation.yield()
+                        await gate1.waitForCleanupRelease()
+                        await send(.insert(cleaned))
+                    }
+                }
+            case .insert(let entity):
+                state.items.append(entity)
+                return nil
+            default:
+                return nil
+            }
+        }
+
+        // 1. Direct Store.waitForEffects
+        let store = Store<TestState, TestAction>(initialState: TestState(), reducer: reducer)
+        store.send(.noOp)
+        for await _ in started.stream { break }
+        store.cancelEffects()
+        for await _ in enteredCatch.stream { break }
+
+        let waiter = Task { @MainActor in
+            try await store.waitForEffects(timeout: .seconds(5))
+        }
+        #expect(await (try? store.waitForEffects(timeout: .milliseconds(25))) == false)
+        await gate1.release()
+        #expect(try await waiter.value == true)
+        #expect(store.items == [cleaned])
+
+        // 2. TestStore.finish waits for catch cleanup before completing
+        let started2 = AsyncStream<Void>.makeStream()
+        let enteredCatch2 = AsyncStream<Void>.makeStream()
+        let gate2 = CleanupGate()
+        let testStore = TestStore<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { state, action in
+                switch action {
+                case .noOp:
+                    return Effect { send in
+                        started2.continuation.yield()
+                        do {
+                            try await Task.sleep(for: .seconds(60))
+                        } catch {
+                            enteredCatch2.continuation.yield()
+                            await gate2.waitForCleanupRelease()
+                            await send(.insert(cleaned))
+                        }
+                    }
+                case .insert(let entity):
+                    state.items.append(entity)
+                    return nil
+                default:
+                    return nil
+                }
+            }
+        )
+        try testStore.send(.noOp)
+        for await _ in started2.stream { break }
+        testStore.cancelEffects()
+        for await _ in enteredCatch2.stream { break }
+        await #expect(throws: TestStoreError.self) {
+            try await testStore.finish(timeout: .milliseconds(25))
+        }
+        await gate2.release()
+        try await testStore.receive(.insert(cleaned)) {
+            $0.items = [cleaned]
+        }
+        try await testStore.finish()
+    }
 }

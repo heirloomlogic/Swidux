@@ -1539,13 +1539,30 @@ final class UnsupportedShapeTests: XCTestCase {
                 final class CollisionStateObserver: Sendable {
                     fileprivate(set) var _count: Int
                     fileprivate(set) var count: Int
-                    fileprivate(set) var `_$observationRegistrar`: Int
+                    @ObservationIgnored
+                    private var _swiduxBacking2: Int
+
+                    fileprivate(set) var `_$observationRegistrar`: Int {
+                        get {
+                            access(keyPath: \\.`_$observationRegistrar`)
+                            return _swiduxBacking2
+                        }
+                        set {
+                            guard _SwiduxRestore.shouldNotifyObservers(_swiduxBacking2, newValue) else {
+                                _swiduxBacking2 = newValue
+                                return
+                            }
+                            withMutation(keyPath: \\.`_$observationRegistrar`) {
+                                _swiduxBacking2 = newValue
+                            }
+                        }
+                    }
 
                     fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: @autoclosure () -> Int, \
                 _ _swiduxValue2: @autoclosure () -> Int) {
                         self._count = _swiduxValue0()
                         self.count = _swiduxValue1()
-                        self.`_$observationRegistrar` = _swiduxValue2()
+                        self._swiduxBacking2 = _swiduxValue2()
                     }
                 }
 

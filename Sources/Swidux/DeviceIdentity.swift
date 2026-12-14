@@ -86,7 +86,6 @@ extension KeyValueStore {
 
 private enum DeviceIdentityStoreLocation: Hashable, Sendable {
     case keychain(KeychainKeyValueStore.StoreIdentity)
-    case userDefaults(ObjectIdentifier)
     case valueType(ObjectIdentifier)
 }
 
@@ -122,44 +121,44 @@ enum DeviceIdentitySessionCache {
             return cachedValue(for: .keychain(keychain.storeIdentity), keyName: key.name)
         }
         if let userDefaultsStore = store as? UserDefaultsKeyValueStore {
-            return cachedValue(
-                for: .userDefaults(ObjectIdentifier(userDefaultsStore.defaults)),
-                keyName: key.name
-            )
+            return cacheObjectIdentity(userDefaultsStore.defaults, keyName: key.name)
         }
         // `AnyObject` boxes value types into transient heap boxes; distinguish
         // class instances via `type(of: store) is AnyClass`.
         if type(of: store) is AnyClass {
-            let object = store as AnyObject
-            let id = ObjectIdentifier(object)
-            var survivingObjects: [AnyObject] = []
-            let resolved = objectSessionIdentities.withLock { slots in
-                var nextSlots: [ObjectIdentifier: WeakObjectSlot] = [:]
-                nextSlots.reserveCapacity(slots.count)
-                for (slotID, slot) in slots {
-                    if let alive = slot.object {
-                        survivingObjects.append(alive)
-                        nextSlots[slotID] = slot
-                    }
-                }
-                slots = nextSlots
-                if var slot = slots[id], slot.object === object {
-                    if let cached = slot.values[key.name] {
-                        return cached
-                    }
-                    let minted = UUID().uuidString
-                    slot.values[key.name] = minted
-                    slots[id] = slot
-                    return minted
-                }
-                let minted = UUID().uuidString
-                slots[id] = WeakObjectSlot(object: object, values: [key.name: minted])
-                return minted
-            }
-            _ = survivingObjects
-            return resolved
+            return cacheObjectIdentity(store as AnyObject, keyName: key.name)
         }
         return cachedValue(for: .valueType(ObjectIdentifier(type(of: store))), keyName: key.name)
+    }
+
+    private static func cacheObjectIdentity(_ object: AnyObject, keyName: String) -> String {
+        let id = ObjectIdentifier(object)
+        var survivingObjects: [AnyObject] = []
+        let resolved = objectSessionIdentities.withLock { slots in
+            var nextSlots: [ObjectIdentifier: WeakObjectSlot] = [:]
+            nextSlots.reserveCapacity(slots.count)
+            for (slotID, slot) in slots {
+                if let alive = slot.object {
+                    survivingObjects.append(alive)
+                    nextSlots[slotID] = slot
+                }
+            }
+            slots = nextSlots
+            if var slot = slots[id], slot.object === object {
+                if let cached = slot.values[keyName] {
+                    return cached
+                }
+                let minted = UUID().uuidString
+                slot.values[keyName] = minted
+                slots[id] = slot
+                return minted
+            }
+            let minted = UUID().uuidString
+            slots[id] = WeakObjectSlot(object: object, values: [keyName: minted])
+            return minted
+        }
+        _ = survivingObjects
+        return resolved
     }
 
     private static func cachedValue(

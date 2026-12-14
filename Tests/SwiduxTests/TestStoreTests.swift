@@ -309,6 +309,79 @@ struct TestStoreTests {
         }
         try await reducerStore.finish()
     }
+
+    @Test("stateMismatch reports Data hex bytes, sub-second Date differences, and order-independent Set diffs")
+    func dataDateAndSetDifferences() throws {
+        func makeDiffStore() -> TestStore<DiffTestState, DiffTestAction> {
+            TestStore(
+                initialState: DiffTestState(),
+                reducer: { state, action in
+                    if case .update(let data, let date, let tags) = action {
+                        state.payload = data
+                        state.stamp = date
+                        state.tags = tags
+                    }
+                    return nil
+                }
+            )
+        }
+
+        // 1. Equal-length Data differing in first 32 bytes and sub-second Date, plus equal Set in different order.
+        let store1 = makeDiffStore()
+        let actualData1 = Data(repeating: 0xAA, count: 16)
+        let expectedData1 = Data(repeating: 0xBB, count: 16)
+        let actualDate1 = Date(timeIntervalSinceReferenceDate: 100.000_1)
+        let expectedDate1 = Date(timeIntervalSinceReferenceDate: 100.000_9)
+        let mismatch1 = #expect(throws: TestStoreError.self) {
+            try store1.send(.update(actualData1, actualDate1, Set(["a", "b", "c"]))) {
+                $0.payload = expectedData1
+                $0.stamp = expectedDate1
+                $0.tags = Set(["c", "a", "b"])
+            }
+        }
+        if case .stateMismatch(_, _, let diffs1) = mismatch1 {
+            #expect(diffs1.contains { $0.contains("payload:") && $0.contains("0x") })
+            #expect(diffs1.contains { $0.contains("stamp:") })
+            #expect(!diffs1.contains { $0.contains("tags:") }, "equal Set must not produce false-positive diff")
+        } else {
+            Issue.record("Expected stateMismatch, got \(String(describing: mismatch1))")
+        }
+
+        // 2. Equal-length Data >32 bytes differing only at byte 40, plus unequal Set elements.
+        let store2 = makeDiffStore()
+        let actualData2 = Data(repeating: 0x11, count: 64)
+        var expectedData2 = Data(repeating: 0x11, count: 64)
+        expectedData2[40] = 0x7F
+        let mismatch2 = #expect(throws: TestStoreError.self) {
+            try store2.send(.update(actualData2, actualDate1, Set(["kept", "extra"]))) {
+                $0.payload = expectedData2
+                $0.stamp = actualDate1
+                $0.tags = Set(["kept", "wanted"])
+            }
+        }
+        if case .stateMismatch(_, _, let diffs2) = mismatch2 {
+            #expect(
+                diffs2.contains {
+                    $0.contains("payload:") && $0.contains("first difference at byte 40: 0x7f vs 0x11")
+                }
+            )
+            #expect(diffs2.contains { $0.contains("tags: missing") && $0.contains("wanted") })
+            #expect(diffs2.contains { $0.contains("tags: unexpected") && $0.contains("extra") })
+        } else {
+            Issue.record("Expected stateMismatch, got \(String(describing: mismatch2))")
+        }
+    }
+}
+
+@Swidux
+private nonisolated struct DiffTestState: Equatable, Sendable {
+    var payload: Data = Data()
+    var stamp: Date = Date(timeIntervalSinceReferenceDate: 100.0)
+    var tags: Set<String> = []
+}
+
+private enum DiffTestAction: Sendable {
+    case update(Data, Date, Set<String>)
 }
 
 private struct HarnessIncrementReducer: SwiduxReducer {

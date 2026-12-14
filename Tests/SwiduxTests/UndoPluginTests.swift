@@ -468,6 +468,41 @@ struct UndoPluginTests {
 
         #expect(undoManager.undoActionName == "Add Item")
     }
+
+    @MainActor
+    @Test("evicted snapshots release memory immediately without waiting for compaction")
+    func evictedSnapshotsReleaseImmediately() {
+        let undo = UndoPlugin<EvictionWitnessState, PartialRestoreUndoAction>(maxDepth: 2)
+        var current = EvictionWitnessState()
+        weak var weakWitness: EvictionWitnessObject?
+        do {
+            let first = EvictionWitnessObject()
+            weakWitness = first
+            let snapshot0 = EvictionWitnessState(tag: 0, ref: first)
+            undo.record(state: snapshot0, action: .increment)
+            current = EvictionWitnessState(tag: 1, ref: nil)
+        }
+        #expect(weakWitness != nil, "premise: stack still retains step 1 before eviction")
+
+        for tag in 1...2 {
+            let snapshot = EvictionWitnessState(tag: tag, ref: nil)
+            undo.record(state: snapshot, action: .increment)
+        }
+        #expect(weakWitness == nil, "evicted slot must drop snapshot immediately before stack compacts")
+        _ = current
+    }
+}
+
+private final class EvictionWitnessObject: @unchecked Sendable {}
+
+@Swidux
+nonisolated private struct EvictionWitnessState: Equatable, Sendable {
+    var tag: Int = 0
+    var ref: EvictionWitnessObject? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tag == rhs.tag && lhs.ref === rhs.ref
+    }
 }
 
 @Swidux

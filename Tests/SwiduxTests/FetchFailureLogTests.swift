@@ -182,4 +182,22 @@ struct FetchFailureLogTests {
         #expect(summary.contains("https://config.example.test/flags"))
         #expect(summary.contains("http://localhost:8080/health"))
     }
+
+    @Test("sanitize strips bidi override controls and caps long inputs with an ellipsis")
+    func sanitizeStripsBidiControlsAndCapsLength() {
+        let injected = "ok\u{061C}a\u{200E}b\u{200F}c\u{2028}d\u{2029}e\u{202A}f\u{202E}g\u{2066}h\u{2069}done"
+        let clean = FetchFailureLog.sanitize(injected)
+        for bidi: UnicodeScalar in [
+            "\u{061C}", "\u{200E}", "\u{200F}", "\u{2028}", "\u{2029}", "\u{202A}", "\u{202E}", "\u{2066}", "\u{2069}",
+        ] {
+            #expect(!clean.unicodeScalars.contains(bidi))
+        }
+        #expect(clean == "ok a b c d e f g h done")
+
+        let overlong = String(repeating: "x", count: 600)
+        let capped = FetchFailureLog.sanitize(overlong)
+        #expect(capped.unicodeScalars.count == 513)
+        #expect(capped.hasSuffix("\u{2026}"))
+        #expect(String(capped.dropLast()) == String(repeating: "x", count: 512))
+    }
 }

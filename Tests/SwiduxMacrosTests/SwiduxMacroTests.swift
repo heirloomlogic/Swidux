@@ -1958,11 +1958,28 @@ final class SwiduxMacroTests: XCTestCase {
                     @Observable
                     @MainActor
                     final class TypeObserver: Sendable {
-                        fileprivate(set) var `default`: Int
+                        @ObservationIgnored
+                        private var _swiduxBacking0: Int
+
+                        fileprivate(set) var `default`: Int {
+                            get {
+                                access(keyPath: \\.`default`)
+                                return _swiduxBacking0
+                            }
+                            set {
+                                guard _SwiduxRestore.shouldNotifyObservers(_swiduxBacking0, newValue) else {
+                                    _swiduxBacking0 = newValue
+                                    return
+                                }
+                                withMutation(keyPath: \\.`default`) {
+                                    _swiduxBacking0 = newValue
+                                }
+                            }
+                        }
                         let `switch`: `Child`.Observer
 
                         fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, _ _swiduxValue1: `Child`.Observer) {
-                            self.`default` = _swiduxValue0()
+                            self._swiduxBacking0 = _swiduxValue0()
                             self.`switch` = _swiduxValue1
                         }
                     }
@@ -3095,6 +3112,93 @@ final class SwiduxMacroTests: XCTestCase {
                         self.onInt = _SwiduxRestore.restored(current.onInt, from: snapshot.onInt)
                         self.onIntAlias = _SwiduxRestore.restored(current.onIntAlias, from: snapshot.onIntAlias)
                         self.onQualified = _SwiduxRestore.restored(current.onQualified, from: snapshot.onQualified)
+                    }
+                }
+                """,
+            macros: macros
+        )
+    }
+
+    func testBacktickedBackingCollisionAvoidanceAndIUOAutoclosure() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            struct BackingCollisionAndIUOState: Equatable, Sendable {
+                var `default`: Int = 0
+                var _swiduxBacking0: Int = 1
+                var title: String! = nil
+            }
+            """,
+            expandedSource: """
+                struct BackingCollisionAndIUOState: Equatable, Sendable {
+                    var `default`: Int = 0
+                    var _swiduxBacking0: Int = 1
+                    var title: String! = nil
+                }
+
+                @Observable
+                @MainActor
+                final class BackingCollisionAndIUOStateObserver: Sendable {
+                    @ObservationIgnored
+                    private var _swiduxBacking0_: Int
+
+                    fileprivate(set) var `default`: Int {
+                        get {
+                            access(keyPath: \\.`default`)
+                            return _swiduxBacking0_
+                        }
+                        set {
+                            guard _SwiduxRestore.shouldNotifyObservers(_swiduxBacking0_, newValue) else {
+                                _swiduxBacking0_ = newValue
+                                return
+                            }
+                            withMutation(keyPath: \\.`default`) {
+                                _swiduxBacking0_ = newValue
+                            }
+                        }
+                    }
+                    fileprivate(set) var _swiduxBacking0: Int
+                    fileprivate(set) var title: String!
+
+                    fileprivate init(_ _swiduxValue0: @autoclosure () -> Int, \
+                _ _swiduxValue1: @autoclosure () -> Int, _ _swiduxValue2: @autoclosure () -> String?) {
+                        self._swiduxBacking0_ = _swiduxValue0()
+                        self._swiduxBacking0 = _swiduxValue1()
+                        self.title = _swiduxValue2()
+                    }
+                }
+
+                extension BackingCollisionAndIUOState: SwiduxObservable {
+                    typealias Observer = BackingCollisionAndIUOStateObserver
+
+                    @MainActor
+                    static func makeObserver(from state: Self) -> BackingCollisionAndIUOStateObserver {
+                        BackingCollisionAndIUOStateObserver(
+                            state.`default`,
+                            state._swiduxBacking0,
+                            state.title
+                        )
+                    }
+
+                    @MainActor
+                    static func apply(_ snapshot: Self, to observer: BackingCollisionAndIUOStateObserver) {
+                        observer.`default` = snapshot.`default`
+                        observer._swiduxBacking0 = snapshot._swiduxBacking0
+                        observer.title = snapshot.title
+                    }
+
+                    static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard Self.restoresOnUndo else {
+                            return
+                        }
+                        current = Self(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+                        self.`default` = _SwiduxRestore.restored(current.`default`, from: snapshot.`default`)
+                        self._swiduxBacking0 = _SwiduxRestore.restored(current._swiduxBacking0, from: \
+                snapshot._swiduxBacking0)
+                        self.title = _SwiduxRestore.restored(current.title, from: snapshot.title)
                     }
                 }
                 """,

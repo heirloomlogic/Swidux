@@ -533,10 +533,31 @@ private func collectDifferences(
 
     let label = path.isEmpty ? "state" : path
     func appendLeafDifference() {
-        let lhs = String(describing: expected)
-        let rhs = String(describing: actual)
+        if areEquatableValuesEqual(expected, actual) == true { return }
+        let lhs = describeLeafValue(expected)
+        let rhs = describeLeafValue(actual)
         if lhs != rhs {
             differences.append("\(label): expected \(lhs), actual \(rhs)")
+        } else if areEquatableValuesEqual(expected, actual) == false {
+            if let lhsDate = expected as? Date, let rhsDate = actual as? Date {
+                differences.append(
+                    "\(label): expected \(lhsDate.timeIntervalSinceReferenceDate)s, actual \(rhsDate.timeIntervalSinceReferenceDate)s"
+                )
+            } else if let lhsData = expected as? Data, let rhsData = actual as? Data {
+                if let (offset, (lhsByte, rhsByte)) = zip(lhsData, rhsData).enumerated().first(where: {
+                    $0.element.0 != $0.element.1
+                }) {
+                    differences.append(
+                        "\(label): expected \(lhsData.count) bytes, actual \(rhsData.count) bytes (first difference at byte \(offset): 0x\(hexByte(lhsByte)) vs 0x\(hexByte(rhsByte)))"
+                    )
+                } else {
+                    differences.append(
+                        "\(label): expected \(lhsData.count) bytes, actual \(rhsData.count) bytes (values differ)"
+                    )
+                }
+            } else {
+                differences.append("\(label): values differ (\(lhs))")
+            }
         }
     }
 
@@ -555,6 +576,10 @@ private func collectDifferences(
 
     if isAtomicMirrorValue(expected) {
         appendLeafDifference()
+        return
+    }
+
+    if areEquatableValuesEqual(expected, actual) == true {
         return
     }
 
@@ -602,19 +627,46 @@ private func collectDifferences(
             )
         }
 
+    case .set:
+        var expectedCounts: [String: Int] = [:]
+        for child in expectedMirror.children {
+            expectedCounts[describeLeafValue(child.value), default: 0] += 1
+        }
+        var actualCounts: [String: Int] = [:]
+        for child in actualMirror.children {
+            actualCounts[describeLeafValue(child.value), default: 0] += 1
+        }
+        let allElements = Set(expectedCounts.keys).union(actualCounts.keys).sorted()
+        var reported = false
+        for element in allElements {
+            guard differences.count < maxDifferences else { return }
+            let expectedCount = expectedCounts[element, default: 0]
+            let actualCount = actualCounts[element, default: 0]
+            if expectedCount > actualCount {
+                differences.append("\(label): missing \(element)")
+                reported = true
+            } else if actualCount > expectedCount {
+                differences.append("\(label): unexpected \(element)")
+                reported = true
+            }
+        }
+        if !reported, areEquatableValuesEqual(expected, actual) == false {
+            differences.append("\(label): set contents differ")
+        }
+
     case .dictionary:
         var expectedByKey: [String: Any] = [:]
         var actualByKey: [String: Any] = [:]
         for child in expectedMirror.children {
             let pair = Array(Mirror(reflecting: child.value).children)
             if pair.count == 2 {
-                expectedByKey[String(describing: pair[0].value)] = pair[1].value
+                expectedByKey[describeLeafValue(pair[0].value)] = pair[1].value
             }
         }
         for child in actualMirror.children {
             let pair = Array(Mirror(reflecting: child.value).children)
             if pair.count == 2 {
-                actualByKey[String(describing: pair[0].value)] = pair[1].value
+                actualByKey[describeLeafValue(pair[0].value)] = pair[1].value
             }
         }
         let allKeys = Set(expectedByKey.keys).union(actualByKey.keys).sorted()
@@ -633,9 +685,9 @@ private func collectDifferences(
                     into: &differences
                 )
             case (let lhs?, nil):
-                differences.append("\(entryPath): expected \(String(describing: lhs)), actual missing")
+                differences.append("\(entryPath): expected \(describeLeafValue(lhs)), actual missing")
             case (nil, let rhs?):
-                differences.append("\(entryPath): expected missing, actual \(String(describing: rhs))")
+                differences.append("\(entryPath): expected missing, actual \(describeLeafValue(rhs))")
             case (nil, nil):
                 break
             }
@@ -688,6 +740,36 @@ private func collectDifferences(
     default:
         appendLeafDifference()
     }
+}
+
+private func areEquatableValuesEqual(_ lhs: Any, _ rhs: Any) -> Bool? {
+    func open<T: Equatable>(_ lhs: T, _ rhsAny: Any) -> Bool? {
+        guard let rhs = rhsAny as? T else { return nil }
+        return lhs == rhs
+    }
+    guard let equatable = lhs as? any Equatable else { return nil }
+    return open(equatable, rhs)
+}
+
+private func hexByte(_ byte: UInt8) -> String {
+    byte < 16 ? "0\(String(byte, radix: 16))" : String(byte, radix: 16)
+}
+
+private func describeLeafValue(_ value: Any) -> String {
+    if let date = value as? Date {
+        return date.ISO8601Format(.iso8601.year().month().day().time(includingFractionalSeconds: true))
+    }
+    if let data = value as? Data {
+        let previewLimit = 32
+        var hex = ""
+        hex.reserveCapacity(min(data.count, previewLimit) * 2)
+        for byte in data.prefix(previewLimit) {
+            hex.append(hexByte(byte))
+        }
+        let suffix = data.count > previewLimit ? "\u{2026}" : ""
+        return "\(data.count) bytes (0x\(hex)\(suffix))"
+    }
+    return String(describing: value)
 }
 
 private func isAtomicMirrorValue(_ value: Any) -> Bool {

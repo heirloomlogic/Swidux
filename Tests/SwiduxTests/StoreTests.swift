@@ -678,6 +678,23 @@ struct StoreUndoManagerTests {
         #expect(!undoManager.canUndo, "Edit ▸ Undo still offered for a store nobody holds")
     }
 
+    @Test("detaching undoManager before deinit still removes steps from previously attached UndoManager")
+    func detachedStoreStillRemovesStepsOnDeinit() {
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        do {
+            let a = TestEntity(name: "a")
+            let store = Self.makeStore(a)
+            store.undoManager = undoManager
+            undoManager.beginUndoGrouping()
+            store.send(.rename(a.id, "b"))
+            undoManager.endUndoGrouping()
+            #expect(undoManager.canUndo)
+            store.undoManager = nil
+        }
+        #expect(!undoManager.canUndo)
+    }
+
     #if os(macOS)
     @Test("Edit ▸ Undo of a step whose store is gone does not trap")
     func undoAfterStoreDeinitDoesNotTrap() async {
@@ -685,7 +702,8 @@ struct StoreUndoManagerTests {
             await MainActor.run {
                 let undoManager = UndoManager()
                 undoManager.groupsByEvent = false
-                do {
+                let semaphore = DispatchSemaphore(value: 0)
+                let boxed: UncheckedStoreBox<TestState, TestAction> = {
                     let a = TestEntity(name: "a")
                     var initial = TestState()
                     initial.items = [a]
@@ -698,10 +716,13 @@ struct StoreUndoManagerTests {
                     undoManager.beginUndoGrouping()
                     store.send(.rename(a.id, "b"))
                     undoManager.endUndoGrouping()
-                    // Detached first — a view swapping managers — so the
-                    // store's deinit can't take the step back off.
-                    store.undoManager = nil
+                    return UncheckedStoreBox(store: store)
+                }()
+                DispatchQueue.global().async {
+                    boxed.release()
+                    semaphore.signal()
                 }
+                semaphore.wait()
                 precondition(undoManager.canUndo, "premise: the step outlived its store")
                 undoManager.undo()  // must be inert, not a call into freed memory
             }
@@ -837,6 +858,150 @@ struct StoreUndoManagerTests {
         #expect(store.items.first { $0.id == a.id }?.name == "b")
         #expect(store.canUndo && undoManager.canUndo)
         #expect(!store.canRedo && !undoManager.canRedo)
+    }
+
+    @Test("re-entrant undo followed by send and clearUndoHistory run in FIFO order")
+    func reentrantUndoThenSendAndClearRunInFIFOOrder() {
+        // 1. undo() followed by send() -> undo reverts "b" to "a", then send sets "c".
+        do {
+            let a = TestEntity(name: "a")
+            let holder = StoreHolder()
+            var triggered = false
+            let spy = SpyPlugin<TestState, TestAction>(
+                onAfterReduce: {
+                    if !triggered {
+                        triggered = true
+                        holder.store?.undo()
+                        holder.store?.send(.rename(a.id, "c"))
+                    }
+                }
+            )
+            let undoPlugin = UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(initialState: initial, reducer: testReducer, undo: undoPlugin, plugins: [spy])
+            holder.store = store
+            let undoManager = UndoManager()
+            store.undoManager = undoManager
+
+            event(undoManager) { store.send(.rename(a.id, "b")) }
+
+            #expect(store.items.first { $0.id == a.id }?.name == "c")
+            #expect(store.canUndo && undoManager.canUndo)
+        }
+
+        // 2. undo() followed by clearUndoHistory() -> undo reverts to "a", then history clears.
+        do {
+            let a = TestEntity(name: "a")
+            let holder = StoreHolder()
+            var triggered = false
+            let spy = SpyPlugin<TestState, TestAction>(
+                onAfterReduce: {
+                    if !triggered {
+                        triggered = true
+                        holder.store?.undo()
+                        holder.store?.clearUndoHistory()
+                    }
+                }
+            )
+            let undoPlugin = UndoPlugin<TestState, TestAction>(isUndoable: Self.isRename)
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(initialState: initial, reducer: testReducer, undo: undoPlugin, plugins: [spy])
+            holder.store = store
+            let undoManager = UndoManager()
+            store.undoManager = undoManager
+
+            event(undoManager) { store.send(.rename(a.id, "b")) }
+
+            #expect(store.items.first { $0.id == a.id }?.name == "a")
+            #expect(!store.canUndo && !store.canRedo)
+            #expect(!undoManager.canUndo && !undoManager.canRedo)
+        }
+    }
+
+    @Test("multi-window UndoManager preserves originating owner for undo/redo, clear, and eviction")
+    func multiWindowUndoManagerPreservesOriginatingOwner() {
+        let a = TestEntity(name: "v0")
+        let undoA = UndoManager()
+        let undoB = UndoManager()
+        undoA.groupsByEvent = false
+        undoB.groupsByEvent = false
+
+        // 1. Edit on undoA, switch to empty undoB, undo/redo on undoA keeps inverse on undoA.
+        do {
+            let store = Self.makeStore(a)
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+            #expect(undoA.canUndo)
+
+            store.undoManager = undoB
+            #expect(!undoB.canUndo)
+
+            undoA.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v0")
+            #expect(undoA.canRedo)
+            #expect(!undoB.canRedo)
+
+            undoA.redo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(undoA.canUndo)
+            #expect(!undoB.canUndo)
+        }
+
+        // 2. Edit across undoA and undoB -> clearUndoHistory removes steps from both managers.
+        do {
+            let store = Self.makeStore(a)
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+
+            store.undoManager = undoB
+            undoB.beginUndoGrouping()
+            store.send(.rename(a.id, "v2"))
+            undoB.endUndoGrouping()
+
+            #expect(undoA.canUndo && undoB.canUndo)
+            store.clearUndoHistory()
+            #expect(!undoA.canUndo && !undoB.canUndo)
+        }
+
+        // 3. Eviction at maxDepth after switching to undoB removes evicted step from undoA.
+        do {
+            var initial = TestState()
+            initial.items = [a]
+            let store = Store(
+                initialState: initial,
+                reducer: testReducer,
+                undo: UndoPlugin<TestState, TestAction>(maxDepth: 2, isUndoable: Self.isRename)
+            )
+            store.undoManager = undoA
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v1"))
+            undoA.endUndoGrouping()
+            undoA.beginUndoGrouping()
+            store.send(.rename(a.id, "v2"))
+            undoA.endUndoGrouping()
+
+            store.undoManager = undoB
+            undoB.beginUndoGrouping()
+            store.send(.rename(a.id, "v3"))
+            undoB.endUndoGrouping()
+
+            // v1 was evicted from undoA while v2 remains on undoA and v3 sits on undoB.
+            #expect(undoA.canUndo && undoB.canUndo)
+            undoB.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v2")
+            #expect(!undoB.canUndo)
+            #expect(undoA.canUndo)
+
+            undoA.undo()
+            #expect(store.items.first { $0.id == a.id }?.name == "v1")
+            #expect(!undoA.canUndo, "v1 step must have been evicted from undoA")
+        }
     }
 }
 
@@ -1041,5 +1206,9 @@ private final class UncheckedStoreBox<State: SwiduxObservable, Action: Sendable>
     func take() -> Store<State, Action>? {
         defer { store = nil }
         return store
+    }
+
+    func release() {
+        store = nil
     }
 }

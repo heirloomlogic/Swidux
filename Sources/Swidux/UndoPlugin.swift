@@ -57,7 +57,7 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         let target: UndoStepTarget
     }
 
-    private var undoStack: [SnapshotEntry] = []
+    private var undoStack: [SnapshotEntry?] = []
     private var undoHead = 0
     private var redoStack: [SnapshotEntry] = []
     private var lastWasCoalescing = false
@@ -113,7 +113,7 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     /// All active platform `UndoManager` target tokens currently held in the
     /// undo or redo stacks.
     package var activeTargets: [UndoStepTarget] {
-        undoStack[undoHead...].map(\.target) + redoStack.map(\.target)
+        undoStack[undoHead...].compactMap { $0?.target } + redoStack.map(\.target)
     }
 
     /// Discards all recorded undo and redo history.
@@ -159,7 +159,10 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
             snapshotCount += 1
             opened = target
             if (undoStack.count - undoHead) > maxDepth {
-                evicted.append(undoStack[undoHead].target)
+                if let evictedEntry = undoStack[undoHead] {
+                    evicted.append(evictedEntry.target)
+                    undoStack[undoHead] = nil
+                }
                 undoHead += 1
                 compactUndoStackIfNeeded()
             }
@@ -182,7 +185,19 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
 
     /// Restores the previous state along with the step's `UndoStepTarget`.
     package func undoStep(current: State) -> StepResult? {
-        guard canUndo, let previous = undoStack.popLast() else { return nil }
+        guard canUndo else { return nil }
+        var popped: SnapshotEntry?
+        while undoStack.count > undoHead {
+            if let entry = undoStack.popLast() ?? nil {
+                popped = entry
+                break
+            }
+        }
+        guard let previous = popped else {
+            undoStack.removeAll()
+            undoHead = 0
+            return nil
+        }
         if undoHead >= undoStack.count {
             undoStack.removeAll()
             undoHead = 0
@@ -215,7 +230,10 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
         if maxDepth > 0 {
             undoStack.append(SnapshotEntry(state: current, target: next.target))
             if (undoStack.count - undoHead) > maxDepth {
-                evicted = undoStack[undoHead].target
+                if let evictedEntry = undoStack[undoHead] {
+                    evicted = evictedEntry.target
+                    undoStack[undoHead] = nil
+                }
                 undoHead += 1
                 compactUndoStackIfNeeded()
             }
@@ -227,7 +245,10 @@ public final class UndoPlugin<State: SwiduxObservable, Action: Sendable> {
     }
 
     private func compactUndoStackIfNeeded() {
-        guard undoHead > 32, undoHead * 2 >= undoStack.count else { return }
+        let compactThreshold = max(32, maxDepth)
+        guard undoHead >= compactThreshold || (undoHead > 32 && undoHead * 2 >= undoStack.count) else {
+            return
+        }
         undoStack.removeFirst(undoHead)
         undoHead = 0
     }

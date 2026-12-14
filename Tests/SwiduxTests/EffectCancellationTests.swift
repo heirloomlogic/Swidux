@@ -211,4 +211,100 @@ struct EffectCancellationTests {
         try await effect { _ in }
         #expect(ran.withLock { $0 })
     }
+
+    @Test("scoped merge of cancel and new cancellable cancels prior work without cancelling new sibling")
+    @MainActor
+    func scopedMergeCancelDoesNotCancelNewSibling() async {
+        let (startedStream, started) = AsyncStream<String>.makeStream()
+        let (cancelledStream, cancelled) = AsyncStream<String>.makeStream()
+        let (finishedStream, finished) = AsyncStream<String>.makeStream()
+        let generation = Mutex(0)
+        var store: Store<TestState, CancelAction>!
+        store = Store<TestState, CancelAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .startStream(let id):
+                    return .cancellable(id: id) { _ in
+                        await Self.parkUntilCancelled(id: "old", started: started, cancelled: cancelled)
+                    }
+                case .stop(let id):
+                    let step = generation.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    let cancelPrior = Effect<CancelAction>.cancel(id: id)
+                    let replacement = Effect<CancelAction>.cancellable(id: id) { _ in
+                        finished.yield("new-\(step)")
+                    }
+                    return Effect.merge(cancelPrior, replacement)?.cancellable(id: "outer")
+                default:
+                    return nil
+                }
+            }
+        )
+        _ = store
+        var startedIter = startedStream.makeAsyncIterator()
+        var cancelledIter = cancelledStream.makeAsyncIterator()
+        var finishedIter = finishedStream.makeAsyncIterator()
+
+        store.send(.startStream("x"))
+        #expect(await startedIter.next() == "old")
+
+        store.send(.stop("x"))
+        #expect(await cancelledIter.next() == "old")
+        #expect(await finishedIter.next() == "new-1")
+    }
+
+    @Test("concatenate pre-registers first child cancel and cancelInFlight synchronously")
+    @MainActor
+    func concatenatePreRegistersFirstChildCancellations() async {
+        let (startedStream, started) = AsyncStream<String>.makeStream()
+        let (cancelledStream, cancelled) = AsyncStream<String>.makeStream()
+        let (finishedStream, finished) = AsyncStream<String>.makeStream()
+        let store = Store<TestState, TestAction>(
+            initialState: TestState(),
+            reducer: { _, action in
+                switch action {
+                case .noOp:
+                    return .cancellable(id: "x", cancelInFlight: true) { _ in
+                        await Self.parkUntilCancelled(id: "prior", started: started, cancelled: cancelled)
+                    }
+                case .effectAction("concat-cancel"):
+                    return Effect.concatenate(
+                        .cancel(id: "x"),
+                        Effect { _ in finished.yield("after-cancel") }
+                    )
+                case .effectAction("concat-in-flight"):
+                    return Effect.concatenate(
+                        .cancellable(id: "x", cancelInFlight: true) { _ in
+                            finished.yield("first-step")
+                        },
+                        Effect { _ in finished.yield("second-step") }
+                    )
+                default:
+                    return nil
+                }
+            }
+        )
+        var startedIter = startedStream.makeAsyncIterator()
+        var cancelledIter = cancelledStream.makeAsyncIterator()
+        var finishedIter = finishedStream.makeAsyncIterator()
+
+        store.send(.noOp)
+        #expect(await startedIter.next() == "prior")
+
+        // Synchronously cancelled before returning from send.
+        store.send(.effectAction("concat-cancel"))
+        #expect(await cancelledIter.next() == "prior")
+        #expect(await finishedIter.next() == "after-cancel")
+
+        store.send(.noOp)
+        #expect(await startedIter.next() == "prior")
+
+        store.send(.effectAction("concat-in-flight"))
+        #expect(await cancelledIter.next() == "prior")
+        #expect(await finishedIter.next() == "first-step")
+        #expect(await finishedIter.next() == "second-step")
+    }
 }

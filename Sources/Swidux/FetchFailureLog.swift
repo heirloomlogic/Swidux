@@ -173,18 +173,36 @@ package final class FetchFailureLog: Sendable {
 
     private static let trailingURLPunctuation: Set<Character> = [".", ",", ";", ")", "]", "'", "\""]
     private static let forbiddenLogScalars = CharacterSet.controlCharacters.union(.newlines)
+    private static let maxSanitizedScalars = 512
 
-    /// Replaces newlines and control characters with spaces so error summaries
-    /// cannot inject forged log lines or terminal escapes.
-    package static func sanitize(_ string: String) -> String {
+    private static func isForbiddenLogScalar(_ scalar: UnicodeScalar) -> Bool {
+        if forbiddenLogScalars.contains(scalar) { return true }
+        switch scalar.value {
+        case 0x061C, 0x200E, 0x200F, 0x2028, 0x2029, 0x202A...0x202E, 0x2066...0x2069:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Replaces newlines, control characters, and bidi overrides with spaces, and
+    /// caps length so error summaries cannot inject forged log lines or flood logs.
+    package static func sanitize(_ string: String, maxLength: Int = maxSanitizedScalars) -> String {
+        let cap = max(0, maxLength)
         var result = String.UnicodeScalarView()
-        result.reserveCapacity(string.unicodeScalars.count)
+        result.reserveCapacity(min(string.unicodeScalars.count, cap))
+        var count = 0
         for scalar in string.unicodeScalars {
-            if forbiddenLogScalars.contains(scalar) {
+            guard count < cap else {
+                result.append("\u{2026}")
+                break
+            }
+            if isForbiddenLogScalar(scalar) {
                 result.append(" ")
             } else {
                 result.append(scalar)
             }
+            count += 1
         }
         return String(result)
     }
