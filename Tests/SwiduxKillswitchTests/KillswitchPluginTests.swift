@@ -1046,6 +1046,56 @@ struct KillswitchPluginTests {
         uncancelledFailGate.release()
         try await uncancelledStore.waitForEffects()
         #expect(uncancelledPlugin.failureLog.lastLogged == nil)
+
+        // Verify CacheWriter prevents a superseded fetch that passed MainActor.run from
+        // overwriting a newer emergency .blocked .forceFetch in memory or on disk.
+        let allowedConfig = KillswitchConfig(minimumSupportedVersion: "1.0.0")
+        let blockedConfig = KillswitchConfig(minimumSupportedVersion: "9.9.9")
+        for _ in 0..<25 {
+            let fetch1Gate = PendingKillswitchFetch(honorsCancellation: false)
+            let raceDisk = Mutex<KillswitchConfig?>(nil)
+            let savedOrder = Mutex<[String]>([])
+            let raceIndex = Mutex(0)
+            let raceService = KillswitchService(
+                fetch: {
+                    let call = raceIndex.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if call == 1 {
+                        return try await fetch1Gate.fetch()
+                    }
+                    return blockedConfig
+                },
+                loadCached: { raceDisk.withLock { $0 } },
+                saveCached: { config in
+                    raceDisk.withLock { $0 = config }
+                    savedOrder.withLock { $0.append(config.minimumSupportedVersion ?? "") }
+                },
+                cacheLifetime: .seconds(3600)
+            )
+            let racePlugin = KillswitchPlugin<KillswitchSliceRoot, KillswitchUndoAction>(
+                state: \.killswitch,
+                action: KillswitchUndoAction.killswitch,
+                extractAction: { if case .killswitch(let a) = $0 { a } else { nil } },
+                service: raceService,
+                appVersion: { "2.0.0" },
+                openURL: { _ in }
+            )
+            let raceStore = Store(
+                initialState: KillswitchSliceRoot(),
+                reducer: { _, _ in nil },
+                plugins: [racePlugin]
+            )
+            raceStore.send(.killswitch(.fetch))
+            for await _ in fetch1Gate.started { break }
+            fetch1Gate.release(returning: allowedConfig)
+            raceStore.send(.killswitch(.forceFetch))
+            try await raceStore.waitForEffects()
+            #expect(raceDisk.withLock { $0 }?.minimumSupportedVersion == "9.9.9")
+            #expect(savedOrder.withLock { $0.last } == "9.9.9")
+            #expect(raceStore.killswitch.verdict != .allowed)
+        }
     }
 
     @Test("openUpdateURL invokes openURL using platform or custom opener rules")
@@ -1117,12 +1167,12 @@ private final class PendingKillswitchFetch: Sendable {
         }
     }
 
-    func release() {
+    func release(returning config: KillswitchConfig = KillswitchConfig()) {
         let continuation = state.withLock { state in
             state.released = true
             defer { state.continuation = nil }
             return state.continuation
         }
-        continuation?.resume(returning: KillswitchConfig())
+        continuation?.resume(returning: config)
     }
 }

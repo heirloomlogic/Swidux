@@ -1559,7 +1559,7 @@ struct FeatureFlagsPluginTests {
         #expect(store.featureFlags.config.flags["stale"] == nil)
 
         firstGate.release()
-        try await Task.sleep(for: .milliseconds(25))
+        try await store.waitForEffects()
         #expect(store.featureFlags.config.flags["fresh"] != nil)
         #expect(store.featureFlags.config.flags["stale"] == nil)
     }
@@ -1680,17 +1680,14 @@ struct FeatureFlagsPluginTests {
         #expect(reappear)
 
         // Manual refreshSucceeded/refreshFailed advances refreshGeneration so stale in-flight fetches are ignored.
-        let staleFetchContinuation = Mutex<CheckedContinuation<FeatureFlagsConfig, any Error>?>(nil)
-        let hangingService = SequencedFeatureFlagsService {
-            try await withCheckedThrowingContinuation { cont in
-                staleFetchContinuation.withLock { $0 = cont }
-            }
-        }
+        let staleGate = GatedFeatureFlagsService(
+            returning: FeatureFlagsConfig(version: 1, flags: [:])
+        )
         let genPlugin = FeatureFlagsPlugin<ExposureModifierRoot, ExposureModifierAction>(
             state: \.featureFlags,
             action: ExposureModifierAction.featureFlags,
             extractAction: { if case .featureFlags(let a) = $0 { a } else { nil } },
-            service: hangingService,
+            service: staleGate,
             deviceIDKeyPath: \.deviceID,
             keyValueStore: InMemoryKeyValueStore()
         )
@@ -1703,12 +1700,10 @@ struct FeatureFlagsPluginTests {
         #expect(genStore.featureFlags.resolvedDeviceID == "")
 
         genStore.send(.featureFlags(.refresh))
-        for _ in 0..<200 where staleFetchContinuation.withLock({ $0 }) == nil {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        await staleGate.waitUntilParked()
         let freshConfig = FeatureFlagsConfig(version: 1, flags: ["flag": .boolean(rollout: 100)])
         genStore.send(.featureFlags(.refreshSucceeded(freshConfig, fetchedAt: Date())))
-        staleFetchContinuation.withLock { $0?.resume(returning: FeatureFlagsConfig(version: 1, flags: [:])) }
+        staleGate.release()
         try await genStore.waitForEffects()
         #expect(genStore.featureFlags.config == freshConfig)
         #expect(genStore.featureFlags.resolvedDeviceID == "")

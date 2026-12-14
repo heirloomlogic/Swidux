@@ -38,7 +38,7 @@ public final class ParentalGatePlugin<RootState, RootAction: Sendable>: SwiduxPl
         maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
         now: @escaping @MainActor () -> Date = { Date() },
-        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        uptime: @escaping @MainActor () -> TimeInterval = /* CLOCK_MONOTONIC_RAW seconds */,
         keyValueStore: (any SecureKeyValueStore)? = nil,
         onAccepted: (@MainActor (String) -> RootAction?)? = nil
     )
@@ -57,7 +57,7 @@ The three wiring closures follow the standard domain-plugin shape described in <
 - `maxRegenerations` — maximum challenge regenerations allowed before passing or waiting out a cooldown. Defaults to `2` (clamped to `>= 0`).
 - `passPolicy` — `.everyRequest` (default; satisfies Kids Category requirements by prompting on every `.request`) or `.perSession` (caches passed reasons in `passedReasons`).
 - `now` — the wall-clock read that stamps `cooldownUntil`. Inject a fixed or movable clock in tests.
-- `uptime` — monotonic `TimeInterval` reader (defaults to `ProcessInfo.processInfo.systemUptime`) recorded alongside persisted cooldowns so wall-clock jumps across same-boot relaunches cannot bypass or extend a cooldown.
+- `uptime` — monotonic `TimeInterval` reader (defaults to `CLOCK_MONOTONIC_RAW` seconds) recorded alongside persisted cooldowns so wall-clock jumps across same-boot relaunches cannot bypass or extend a cooldown.
 - `keyValueStore` — an optional `SecureKeyValueStore` (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests) where the attempt count and cooldown deadline are persisted. Without one, the limit is **per process**: force-quitting the app and relaunching it starts over with no attempts counted and no cooldown. See <doc:PluginParentalGateReference#Rate-limit>.
 - `onAccepted` — optional mapping from an accepted `reason` string to a follow-up `RootAction` dispatched right after `.answerAccepted(reason:)`.
 
@@ -99,7 +99,7 @@ public struct ParentalGateState: Sendable, Equatable {
     public static func hydrated(
         from store: any SecureKeyValueStore,
         now: Date = Date(),
-        systemUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+        systemUptime: TimeInterval = /* CLOCK_MONOTONIC_RAW seconds */
     ) -> ParentalGateState
 }
 ```

@@ -31,7 +31,7 @@ struct ParentalGatePluginTests {
         maxRegenerations: Int = 2,
         passPolicy: ParentalGatePassPolicy = .everyRequest,
         now: @escaping @MainActor () -> Date = { Date() },
-        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        uptime: @escaping @MainActor () -> TimeInterval = { parentalGateMonotonicSeconds() },
         keyValueStore: (any SecureKeyValueStore)? = nil,
         onAccepted: (@MainActor (String) -> TestAction?)? = nil
     ) -> ParentalGatePlugin<TestState, TestAction> {

@@ -72,8 +72,8 @@ let flagsService = HTTPFeatureFlagsService(url: configURL)
 let deviceID = KeychainKeyValueStore(service: "com.example.app").deviceIdentity()
 
 let initial = AppState(
-    featureFlags: .hydrated(from: kv, deviceID: deviceID, service: flagsService),
-    deviceID: deviceID
+    deviceID: deviceID,
+    featureFlags: .hydrated(from: kv, deviceID: deviceID, service: flagsService)
 )
 
 let flags = FeatureFlagsPlugin<AppState, AppAction>(

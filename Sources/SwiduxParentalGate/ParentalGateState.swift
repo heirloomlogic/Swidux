@@ -52,6 +52,10 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
     /// Marks that `.hydrated(from:now:systemUptime:)` hit `.unreadable` (e.g. a
     /// locked keychain before first unlock) and should retry before staging writes.
     var needsHydrationRetry: Bool = false
+    /// Monotonic timestamp and duration recorded alongside an active cooldown so
+    /// subsequent saves preserve same-boot anti-tamper metadata across relaunches.
+    var cooldownStartedAtUptime: TimeInterval? = nil
+    var cooldownDuration: TimeInterval? = nil
     /// Monotonically incremented on each rejected answer so host UIs can surface
     /// wrong-answer feedback even when `cooldown == .zero` wraps `attempts` to `0`.
     var rejectionCount: UInt64 = 0
@@ -134,17 +138,29 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             _ = store.removeValue(for: .parentalGateLockout)
             return ParentalGateState()
         case .found(let lockout):
-            let cooldown = reconciledCooldown(for: lockout, now: now, systemUptime: systemUptime)
-            let cooldownExpiredBetweenLaunches = lockout.cooldownUntil != nil && cooldown == nil
+            let reconciled = reconciledCooldownInfo(
+                for: lockout,
+                now: now,
+                systemUptime: systemUptime
+            )
+            let cooldownExpiredBetweenLaunches = lockout.cooldownUntil != nil && reconciled == nil
             var state = ParentalGateState(
                 attempts: max(0, lockout.attempts),
-                cooldownUntil: cooldown,
+                cooldownUntil: reconciled?.until,
                 regenerations: cooldownExpiredBetweenLaunches
                     ? 0 : max(0, lockout.regenerations ?? 0)
             )
             state.retainedChallenge = cooldownExpiredBetweenLaunches ? nil : lockout.activeChallenge
+            state.cooldownStartedAtUptime = reconciled?.startedAtUptime
+            state.cooldownDuration = reconciled?.duration
             return state
         }
+    }
+
+    struct ReconciledCooldown: Sendable, Equatable {
+        let until: Date
+        let startedAtUptime: TimeInterval
+        let duration: TimeInterval
     }
 
     static func reconciledCooldown(
@@ -152,6 +168,14 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
         now: Date,
         systemUptime: TimeInterval
     ) -> Date? {
+        reconciledCooldownInfo(for: lockout, now: now, systemUptime: systemUptime)?.until
+    }
+
+    static func reconciledCooldownInfo(
+        for lockout: ParentalGateLockout,
+        now: Date,
+        systemUptime: TimeInterval
+    ) -> ReconciledCooldown? {
         guard let rawUntil = lockout.cooldownUntil else { return nil }
         if let startedUptime = lockout.cooldownStartedAtUptime,
             let duration = lockout.cooldownDuration,
@@ -165,16 +189,31 @@ public nonisolated struct ParentalGateState: Sendable, Equatable {
             let monotonicRemaining = duration - (systemUptime - startedUptime)
             guard monotonicRemaining > 0 else { return nil }
             let wallRemaining = rawUntil.timeIntervalSince(now)
-            if wallRemaining > 0, abs(wallRemaining - monotonicRemaining) <= 1.0 {
-                return rawUntil
-            }
-            return now.addingTimeInterval(min(monotonicRemaining, duration))
+            let resolvedUntil =
+                wallRemaining > 0 && abs(wallRemaining - monotonicRemaining) <= 1.0
+                ? rawUntil
+                : now.addingTimeInterval(min(monotonicRemaining, duration))
+            return ReconciledCooldown(
+                until: resolvedUntil,
+                startedAtUptime: startedUptime,
+                duration: duration
+            )
         }
         guard rawUntil > now else { return nil }
-        if let duration = lockout.cooldownDuration, duration.isFinite, duration > 0 {
-            return min(rawUntil, now.addingTimeInterval(duration))
-        }
-        return rawUntil
+        let resolvedUntil =
+            if let duration = lockout.cooldownDuration, duration.isFinite, duration > 0 {
+                min(rawUntil, now.addingTimeInterval(duration))
+            } else {
+                rawUntil
+            }
+        let remaining = resolvedUntil.timeIntervalSince(now)
+        guard remaining > 0 else { return nil }
+        let safeUptime = systemUptime.isFinite && systemUptime >= 0 ? systemUptime : 0
+        return ReconciledCooldown(
+            until: resolvedUntil,
+            startedAtUptime: safeUptime,
+            duration: remaining
+        )
     }
 }
 
@@ -199,6 +238,13 @@ struct ParentalGateLockout: Codable, Equatable, Sendable {
     var cooldownDuration: TimeInterval?
     var regenerations: Int?
     var activeChallenge: MathChallenge?
+
+    var isClean: Bool {
+        attempts == 0
+            && cooldownUntil == nil
+            && (regenerations ?? 0) == 0
+            && activeChallenge == nil
+    }
 
     init(
         _ state: ParentalGateState,

@@ -309,6 +309,167 @@ extension AnalyticsPluginTests {
         await plugin.flush()
         #expect(await service.trackedEvents.map(\.name) == ["after opt-in"])
     }
+
+    @Test("cancel() serializes retiring identify worker before post-cancel opt-out reset")
+    func cancelSerializesRetiringIdentifyBeforeOptOutReset() async {
+        let service = IdentifyThenResetOrderService()
+        let plugin = makePlugin(service: service)
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "u1")))
+        await service.waitUntilIdentifyStarted()
+
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
+        plugin.cancel()
+
+        await service.releaseIdentify()
+        await plugin.flush()
+        #expect(await service.events == ["identify.start", "identify.end", "reset"])
+    }
+
+    @Test("evicting explicit .identify clears explicitIdentityPin so auto-identify resyncs")
+    func evictingExplicitIdentifyClearsExplicitIdentityPin() async {
+        let stalledService = StallingAnalyticsService()
+        let plugin = makePlugin(
+            service: stalledService,
+            identity: AnalyticsIdentity<TestState>(userID: \.userID)
+        )
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("blocker"))))
+        await stalledService.trackStarted()
+
+        state.userID = "derived-user"
+        _ = plugin.reduce(state: &state, action: .analytics(.identify(userID: "explicit-user")))
+        #expect(state.analytics.lastIdentifiedUserID == "explicit-user")
+
+        for index in 0..<ServiceCallQueue.identityCapacity {
+            _ = plugin.reduce(
+                state: &state,
+                action: .analytics(.alias(newID: "alias-\(index)", previousID: nil))
+            )
+        }
+
+        plugin.afterReduce(state: &state, action: .unrelated)
+        await stalledService.release()
+        await plugin.flush()
+
+        let identified = await stalledService.recorder.identifiedUserIDs
+        #expect(identified == ["derived-user"])
+        #expect(state.analytics.lastIdentifiedUserID == "derived-user")
+    }
+
+    @Test("post-cancel flush() waits for in-flight opt-in consent grant to complete")
+    func postCancelFlushWaitsForInFlightGrant() async throws {
+        let grantEntered = AsyncStream<Void>.makeStream()
+        let gate = ConsentGrantGate()
+        let grantFinished = Mutex(false)
+        let plugin = makePlugin(
+            service: RecordingAnalyticsService(),
+            onConsentChange: { optedOut in
+                if !optedOut {
+                    grantEntered.continuation.yield()
+                    await gate.waitUntilReleased()
+                    grantFinished.withLock { $0 = true }
+                }
+            }
+        )
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
+        for await _ in grantEntered.stream { break }
+
+        plugin.cancel()
+        let flushTask = Task { @MainActor in
+            await plugin.flush()
+            return grantFinished.withLock { $0 }
+        }
+        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
+        #expect(grantFinished.withLock { $0 } == false)
+
+        gate.release()
+        #expect(await flushTask.value == true)
+    }
+
+    @Test("afterReduce without identity resets ExtractionCacheStage on interrupted sequence")
+    func afterReduceWithoutIdentityResetsExtractionStage() async {
+        let service = RecordingAnalyticsService()
+        let plugin = makePlugin(
+            service: service,
+            mapper: AnalyticsMapper { _, _ in [AnalyticsEvent("mapped")] }
+        )
+        var state = TestState()
+        plugin.willReduce(state: state, action: .analytics(.reset))
+        plugin.afterReduce(state: &state, action: .analytics(.reset))
+
+        plugin.afterReduce(state: &state, action: .unrelated)
+        plugin.didReduce(before: state, after: state, action: .unrelated)
+        await plugin.flush()
+
+        #expect(await service.trackedEvents.map(\.name) == ["mapped"])
+    }
+}
+
+private actor IdentifyThenResetOrderService: AnalyticsService {
+    private(set) var events: [String] = []
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func waitUntilIdentifyStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
+    func releaseIdentify() {
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+    }
+
+    func track(_ event: AnalyticsEvent) async {}
+    func alias(newID: String, previousID: String?) async {}
+    func flush() async {}
+
+    func identify(userID: String, properties: [String: AnalyticsValue]) async {
+        events.append("identify.start")
+        started = true
+        startWaiter?.resume()
+        startWaiter = nil
+        await withCheckedContinuation { releaseWaiter = $0 }
+        events.append("identify.end")
+    }
+
+    func reset() async {
+        events.append("reset")
+    }
+}
+
+private final class ConsentGrantGate: Sendable {
+    private struct State {
+        var released = false
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func waitUntilReleased() async {
+        await withCheckedContinuation { continuation in
+            let shouldResume = state.withLock { s in
+                if s.released { return true }
+                s.waiter = continuation
+                return false
+            }
+            if shouldResume {
+                continuation.resume()
+            }
+        }
+    }
+
+    func release() {
+        let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.released = true
+            defer { s.waiter = nil }
+            return s.waiter
+        }
+        waiter?.resume()
+    }
 }
 
 private actor InFlightResetCancelsService: AnalyticsService {

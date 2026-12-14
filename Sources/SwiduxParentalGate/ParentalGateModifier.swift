@@ -193,15 +193,22 @@ private struct ParentalGateSheetContent: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            sheetBody
+        Group {
+            #if os(macOS)
+            ViewThatFits(in: .vertical) {
+                sheetBody
+                ScrollView {
+                    sheetBody
+                }
+            }
+            .frame(minWidth: 320)
+            #else
             ScrollView {
                 sheetBody
             }
+            .scrollBounceBehavior(.basedOnSize)
+            #endif
         }
-        #if os(macOS)
-        .frame(minWidth: 320)
-        #endif
         #if !os(watchOS) && !os(tvOS)
         .presentationDetents([.medium, .large])
         .presentationSizing(.fitted)

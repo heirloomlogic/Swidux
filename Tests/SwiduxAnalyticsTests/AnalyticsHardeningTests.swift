@@ -279,7 +279,7 @@ struct AnalyticsHardeningTests {
     }
 
     @Test("flush waits for calls queued when called without starving behind later hanging work")
-    func barrierFlushDoesNotStarveBehindNewCalls() async {
+    func barrierFlushDoesNotStarveBehindNewCalls() async throws {
         let service = BarrierBlockingService()
         let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
             state: \.analytics,
@@ -297,7 +297,7 @@ struct AnalyticsHardeningTests {
         let flushTask = Task { @MainActor in
             await plugin.flush()
         }
-        await Task.yield()
+        try await poll(until: { plugin.parkedFlushWaiterCount == 1 })
 
         // Enqueue work that hangs forever if picked up by the worker after `flush()` began.
         store.send(.analytics(.track(AnalyticsEvent("after_flush"))))
@@ -313,7 +313,7 @@ struct AnalyticsHardeningTests {
     }
 
     @Test("flush(timeout:) clamps extreme durations and cancel unblocks waiting flush callers")
-    func cancelAndExtremeTimeout() async {
+    func cancelAndExtremeTimeout() async throws {
         let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
             state: \.analytics,
             extractAction: {
@@ -331,7 +331,7 @@ struct AnalyticsHardeningTests {
         let unboundedFlushTask = Task { @MainActor in
             await plugin.flush()
         }
-        await Task.yield()
+        try await poll(until: { plugin.parkedFlushWaiterCount == 2 })
 
         plugin.cancel()
         let extremeResult = await extremeFlushTask.value
