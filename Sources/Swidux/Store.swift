@@ -704,8 +704,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             // stack. Registered from anywhere else it becomes a new *undo*, and
             // the next system Undo would redo what the user just undid.
             if isPlatformUndoing, let manager = self.undoManager, manager.isUndoing {
-                self.registerPlatformStep(target: step.target, on: manager) { store, redoManager in
-                    store.performPlatformRedo(target: step.target, from: redoManager)
+                let target = step.target
+                self.registerPlatformStep(target: target, on: manager) { store, redoManager in
+                    store.performPlatformRedo(target: target, from: redoManager)
                 }
             }
         }
@@ -748,8 +749,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             }
             self.applyRestored(step.state)
             if isPlatformRedoing, let manager = self.undoManager, manager.isRedoing {
-                self.registerPlatformStep(target: step.target, on: manager) { store, undoManager in
-                    store.performPlatformUndo(target: step.target, from: undoManager)
+                let target = step.target
+                self.registerPlatformStep(target: target, on: manager) { store, undoManager in
+                    store.performPlatformUndo(target: target, from: undoManager)
                 }
             }
         }
@@ -927,8 +929,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
         applyRestored(step.state)
         if case .registerNow = inverse, let originatingManager {
-            registerPlatformStep(target: step.target, on: originatingManager) { store, redoManager in
-                store.performPlatformRedo(target: step.target, from: redoManager)
+            let stepTarget = step.target
+            registerPlatformStep(target: stepTarget, on: originatingManager) { store, redoManager in
+                store.performPlatformRedo(target: stepTarget, from: redoManager)
             }
         }
     }
@@ -979,8 +982,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
         }
         applyRestored(step.state)
         if case .registerNow = inverse, let originatingManager {
-            registerPlatformStep(target: step.target, on: originatingManager) { store, undoManager in
-                store.performPlatformUndo(target: step.target, from: undoManager)
+            let stepTarget = step.target
+            registerPlatformStep(target: stepTarget, on: originatingManager) { store, undoManager in
+                store.performPlatformUndo(target: stepTarget, from: undoManager)
             }
         }
     }
@@ -1125,8 +1129,10 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 undoManager = surviving
             }
             activeEnvironmentUndoManager = surviving
-        } else if undoManager === activeEnvironmentUndoManager {
-            undoManager = nil
+        } else {
+            if undoManager === activeEnvironmentUndoManager {
+                undoManager = nil
+            }
             activeEnvironmentUndoManager = nil
         }
     }
@@ -1138,8 +1144,10 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
                 undoManager = surviving
             }
             activeEnvironmentUndoManager = surviving
-        } else if undoManager === activeEnvironmentUndoManager {
-            undoManager = nil
+        } else {
+            if undoManager === activeEnvironmentUndoManager {
+                undoManager = nil
+            }
             activeEnvironmentUndoManager = nil
         }
     }

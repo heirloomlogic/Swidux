@@ -118,12 +118,19 @@ struct PaywallUndoRestoreTests {
 private struct UndoRestoreTimeoutError: Error {}
 
 private actor SuspendedUndoPaywallService: PaywallService {
-    private var pendingRead: CheckedContinuation<EntitlementSnapshot, Never>?
+    private var isReleased = false
+    private var pendingReads: [CheckedContinuation<EntitlementSnapshot, any Error>] = []
     private var readWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
 
     func customerInfo() async throws -> EntitlementSnapshot {
-        await withCheckedContinuation { continuation in
-            pendingRead = continuation
+        if isReleased { throw CancellationError() }
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<EntitlementSnapshot, any Error>) in
+            if isReleased {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            pendingReads.append(continuation)
             for waiter in readWaiters.values {
                 waiter.resume()
             }
@@ -132,7 +139,8 @@ private actor SuspendedUndoPaywallService: PaywallService {
     }
 
     func waitForRead(timeout: Duration = .seconds(5)) async throws {
-        if pendingRead != nil { return }
+        if !pendingReads.isEmpty { return }
+        if isReleased { throw CancellationError() }
         let waiterID = UUID()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.awaitRead(id: waiterID) }
@@ -146,14 +154,15 @@ private actor SuspendedUndoPaywallService: PaywallService {
     }
 
     private func awaitRead(id waiterID: UUID) async throws {
-        if pendingRead != nil { return }
+        if !pendingReads.isEmpty { return }
+        if isReleased { throw CancellationError() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if Task.isCancelled || isReleased {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if pendingRead != nil {
+                if !pendingReads.isEmpty {
                     continuation.resume()
                     return
                 }
@@ -169,13 +178,16 @@ private actor SuspendedUndoPaywallService: PaywallService {
     }
 
     func finishRead(snapshot: EntitlementSnapshot) {
-        pendingRead?.resume(returning: snapshot)
-        pendingRead = nil
+        guard !pendingReads.isEmpty else { return }
+        pendingReads.removeFirst().resume(returning: snapshot)
     }
 
     func releaseAll() {
-        pendingRead?.resume(returning: EntitlementSnapshot())
-        pendingRead = nil
+        isReleased = true
+        for continuation in pendingReads {
+            continuation.resume(throwing: CancellationError())
+        }
+        pendingReads.removeAll()
         for waiter in readWaiters.values {
             waiter.resume(throwing: CancellationError())
         }
