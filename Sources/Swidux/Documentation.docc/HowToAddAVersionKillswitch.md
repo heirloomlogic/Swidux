@@ -222,7 +222,7 @@ The blocker is a courtesy for a cooperative user, not enforcement — see <doc:S
 
 ## Hosting the JSON config
 
-The endpoint you pass to `KillswitchService.live(endpoint:fetchTimeout:cacheLifetime:session:)` serves a JSON document matching `KillswitchConfig`. Every field is optional. The four operational shapes you'll actually use:
+The endpoint you pass to `KillswitchService.live(endpoint:cacheLifetime:fetchTimeout:session:)` serves a JSON document matching `KillswitchConfig`. Every field is optional. The four operational shapes you'll actually use:
 
 **1. Soft minimum version (most common).** Force everyone below the floor to update; let everyone else through.
 
@@ -303,7 +303,7 @@ However fast your endpoint changes, an app sees the new config only when it asks
 - A cold launch always goes to the network, because the freshness window is session state (see Step 4).
 - A running app goes back to the network only when something dispatches `.forceFetch`, or `.fetch` once `cacheLifetime` has passed. Wired as in Step 4, with one `.fetch` in the root view's `.task`, nothing dispatches either while that view stays on screen, so a running app doesn't re-check however long it runs.
 - Dispatch `.killswitch(.forceFetch)` when the app returns to the foreground. That is what gets an emergency block to apps that are already running.
-- `cacheLifetime` (**default `.seconds(3600)`**) only decides whether a repeated `.fetch` goes to the network or reuses the cached config. Lower it (for example `.seconds(300)`) in `KillswitchService.live(endpoint:fetchTimeout:cacheLifetime:session:)` if you re-dispatch `.fetch` on a timer or on foreground instead of `.forceFetch`.
+- `cacheLifetime` (**default `.seconds(3600)`**) only decides whether a repeated `.fetch` goes to the network or reuses the cached config. Lower it (for example `.seconds(300)`) in `KillswitchService.live(endpoint:cacheLifetime:fetchTimeout:session:)` if you re-dispatch `.fetch` on a timer or on foreground instead of `.forceFetch`.
 
 Your endpoint's `Cache-Control` header doesn't affect Swidux clients: `KillswitchService.live` requests with `reloadIgnoringLocalCacheData`, so the local URL cache is never consulted. The header does control any cache between the app and your origin, such as the CDN in front of a static object, and those caches can hold an old config for up to its `max-age`.
 

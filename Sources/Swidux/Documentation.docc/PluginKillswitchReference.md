@@ -108,8 +108,8 @@ public struct KillswitchService: Sendable {
 
     public static func live(
         endpoint: URL,
-        fetchTimeout: Duration = .seconds(10),
         cacheLifetime: Duration = .seconds(3600),
+        fetchTimeout: Duration = .seconds(10),
         session: URLSession? = nil
     ) -> KillswitchService
 

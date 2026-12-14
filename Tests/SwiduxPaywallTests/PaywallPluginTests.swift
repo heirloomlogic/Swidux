@@ -631,12 +631,12 @@ struct PaywallPluginTests {
             CachedEntitlement(isPro: true, hasPermanentLicense: false, cachedAt: start),
             for: .lastKnownEntitlement
         )
-        let activeSub = PaywallState.hydrated(from: store, now: { start.addingTimeInterval(120) })
+        let activeSub = PaywallState.hydrated(from: store, now: start.addingTimeInterval(120))
         #expect(activeSub.isPro == true)
         #expect(activeSub.isGateSatisfied == true)
 
         // Rolled-back subscription fails closed to free state.
-        let rolledBack = PaywallState.hydrated(from: store, now: { start.addingTimeInterval(-120) })
+        let rolledBack = PaywallState.hydrated(from: store, now: start.addingTimeInterval(-120))
         #expect(rolledBack == PaywallState())
 
         // Stale cache preserves permanent license.
@@ -647,7 +647,7 @@ struct PaywallPluginTests {
         let staleLifetime = PaywallState.hydrated(
             from: store,
             maxCacheAge: .seconds(60),
-            now: { start.addingTimeInterval(120) }
+            now: start.addingTimeInterval(120)
         )
         #expect(staleLifetime.hasPermanentLicense == true)
         #expect(staleLifetime.isPro == false)
@@ -660,14 +660,14 @@ struct PaywallPluginTests {
         let expiredSub = PaywallState.hydrated(
             from: store,
             maxCacheAge: .seconds(60),
-            now: { start.addingTimeInterval(120) }
+            now: start.addingTimeInterval(120)
         )
         #expect(expiredSub == PaywallState())
         #expect(store.value(.lastKnownEntitlement)?.lastSeenAt == start.addingTimeInterval(120))
         let rolledBackAfterExpiry = PaywallState.hydrated(
             from: store,
             maxCacheAge: .seconds(60),
-            now: { start.addingTimeInterval(30) }
+            now: start.addingTimeInterval(30)
         )
         #expect(rolledBackAfterExpiry == PaywallState())
 
@@ -682,14 +682,14 @@ struct PaywallPluginTests {
             ),
             for: .lastKnownEntitlement
         )
-        let expiredTrial = PaywallState.hydrated(from: store, now: { expiry.addingTimeInterval(1) })
+        let expiredTrial = PaywallState.hydrated(from: store, now: expiry.addingTimeInterval(1))
         #expect(expiredTrial.isPro == false)
         #expect(expiredTrial.isInBillingGracePeriod == false)
         #expect(expiredTrial.trial == .expired(endedAt: expiry))
 
         // Undecodable Keychain payloads are cleared and fail closed.
         let undecodableStore = UndecodableLastKnownStore()
-        let corruptHydrated = PaywallState.hydrated(from: undecodableStore, now: { start })
+        let corruptHydrated = PaywallState.hydrated(from: undecodableStore, now: start)
         #expect(corruptHydrated == PaywallState())
         #expect(undecodableStore.removedKeys == [KVKey<CachedEntitlement>.lastKnownEntitlement.name])
     }

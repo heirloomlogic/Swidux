@@ -575,7 +575,8 @@ final class SwiduxMacroTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class MixedCombinedStateObserver: Sendable {
-
+                    fileprivate init() {
+                    }
                 }
 
                 extension MixedCombinedState: SwiduxObservable {
@@ -4006,6 +4007,55 @@ final class SwiduxMacroTests: XCTestCase {
 
                     private init(swiduxRestoring current: Self, from snapshot: Self) {
                         self.count = _SwiduxRestore.restored(current.count, from: snapshot.count)
+                    }
+                }
+                """,
+            macroSpecs: macroSpecs
+        )
+    }
+
+    func testEmptyStructEmitsFileprivateInit() throws {
+        assertMacroExpansion(
+            """
+            @Swidux
+            public nonisolated struct EmptyState: Equatable, Sendable {
+            }
+            """,
+            expandedSource: """
+                public nonisolated struct EmptyState: Equatable, Sendable {
+                }
+
+                @Observable
+                @MainActor
+                public final class EmptyStateObserver: Sendable {
+                    fileprivate init() {
+                    }
+                }
+
+                extension EmptyState: SwiduxObservable {
+                    public typealias Observer = EmptyStateObserver
+
+                    @MainActor
+                    public static func makeObserver(from state: Self) -> EmptyStateObserver {
+                        self.Observer(
+
+                        )
+                    }
+
+                    @MainActor
+                    public static func apply(_ snapshot: Self, to observer: EmptyStateObserver) {
+
+                    }
+
+                    public static func applyRestore(from snapshot: Self, to current: inout Self) {
+                        guard self.restoresOnUndo else {
+                            return
+                        }
+                        current = self.init(swiduxRestoring: current, from: snapshot)
+                    }
+
+                    private init(swiduxRestoring current: Self, from snapshot: Self) {
+
                     }
                 }
                 """,

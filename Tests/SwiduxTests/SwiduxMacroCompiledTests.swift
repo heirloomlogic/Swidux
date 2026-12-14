@@ -908,6 +908,20 @@ struct SwiduxMacroCompiledTests {
         #expect(methodStore.child.count == 4)
         #expect(methodStore.state.Swift() == "method-shadow")
     }
+
+    @Test("Empty @Swidux struct compiles and works with Store and makeObserver")
+    func emptySwiduxStructCompilesAndRuns() {
+        let store = Store<EmptyCompiledState, Int>(
+            initialState: EmptyCompiledState(),
+            reducer: { _, _ in nil }
+        )
+        defer { store.cancelEffects() }
+        store.send(1)
+        #expect(store.state == EmptyCompiledState())
+
+        let observer = EmptyCompiledState.makeObserver(from: EmptyCompiledState())
+        EmptyCompiledState.apply(EmptyCompiledState(), to: observer)
+    }
 }
 
 @Swidux
@@ -1215,3 +1229,6 @@ private nonisolated struct SwiftMethodShadowState: Equatable, Sendable {
     // swift-format-ignore: AlwaysUseLowerCamelCase
     func Swift() -> String { "method-shadow" }
 }
+
+@Swidux
+private nonisolated struct EmptyCompiledState: Equatable, Sendable {}

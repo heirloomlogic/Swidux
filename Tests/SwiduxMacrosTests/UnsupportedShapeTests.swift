@@ -401,7 +401,8 @@ final class UnsupportedShapeTests: XCTestCase {
                 @Observable
                 @MainActor
                 final class UntypedLetStateObserver: Sendable {
-
+                    fileprivate init() {
+                    }
                 }
 
                 extension UntypedLetState: SwiduxObservable {
