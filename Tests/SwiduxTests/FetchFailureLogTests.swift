@@ -409,12 +409,17 @@ struct FetchFailureLogTests {
             "failed at https://user:pa's3cret@config.example.test/flags",
             "'https://config.example.test/flags?note=o'reilly&token=s3cret_tok'",
             "'https://user:pa',s3cret@config.example.test/flags'",
+            "'https://config.example.test/flags?filter=in('a','b')&token=s3cret_tok'",
+            "'https://config.example.test/flags?filter=(eq(x,'a'))&token=s3cret_tok'",
+            "'https://user:pa','s3cret@config.example.test/flags'",
+            "'https://auth.example.test/login?redirect='https://app.example.test/cb&token=s3cret_tok'",
+            "'https://user:pa'http://host.test/s3cret_pw@real.test/p'",
         ]
         for raw in singleQuoteSecretCases {
             let summary = FetchFailureLog.summary(
                 of: DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: raw))
             )
-            for secret in ["s3cret_tok", "s3cret", "user", "o'reilly"] {
+            for secret in ["s3cret_tok", "s3cret_pw", "s3cret", "user", "o'reilly"] {
                 #expect(!summary.contains(secret), "leaked \(secret) into \(summary)")
             }
         }

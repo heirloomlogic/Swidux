@@ -151,9 +151,6 @@ package final class FetchFailureLog: Sendable {
                 break
             }
             var urlEnd = scheme.upperBound
-            let isSingleQuoted =
-                scheme.lowerBound > scalars.startIndex
-                && scalars[scalars.index(before: scheme.lowerBound)] == "'"
             var openBrackets = 0
             var closeBrackets = 0
             var inQueryOrFragment = false
@@ -163,10 +160,7 @@ package final class FetchFailureLog: Sendable {
             var prevScalar: Unicode.Scalar?
             while urlEnd < scalars.endIndex {
                 let scalar = scalars[urlEnd]
-                if scalar.properties.isWhitespace
-                    || Self.hardURLDelimiters.contains(scalar)
-                    || (scalar == "'" && isSingleQuoted && isClosingSingleQuote(in: scalars, at: urlEnd))
-                {
+                if scalar.properties.isWhitespace || Self.hardURLDelimiters.contains(scalar) {
                     break
                 }
                 if urlEnd > scheme.upperBound,
@@ -357,33 +351,6 @@ package final class FetchFailureLog: Sendable {
                 return true
             }
             idx = scalars.index(after: idx)
-        }
-        return false
-    }
-
-    private static func isClosingSingleQuote(
-        in scalars: String.UnicodeScalarView,
-        at quoteIndex: String.Index
-    ) -> Bool {
-        let after = scalars.index(after: quoteIndex)
-        guard after < scalars.endIndex else { return true }
-        let next = scalars[after]
-        if next.properties.isWhitespace || Self.hardURLDelimiters.contains(next) {
-            return true
-        }
-        if matchesURLScheme(in: scalars, at: after) != nil {
-            return true
-        }
-        if next == "," || next == ";" || next == ")" || next == "]" {
-            let afterNext = scalars.index(after: after)
-            guard afterNext < scalars.endIndex else { return true }
-            let following = scalars[afterNext]
-            return following.properties.isWhitespace
-                || Self.hardURLDelimiters.contains(following)
-                || following == "'"
-                || following == ")"
-                || following == "]"
-                || matchesURLScheme(in: scalars, at: afterNext) != nil
         }
         return false
     }

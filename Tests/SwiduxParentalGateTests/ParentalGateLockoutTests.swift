@@ -155,7 +155,7 @@ struct ParentalGateLockoutStoreTests {
             #expect(relaunched.attempts == 0)
         }
 
-        // 2. Cancelling follow-up effects mid-write still drains the newly staged cooldown.
+        // 2. An in-flight flush drains newer staged cooldown even if the follow-up persist effect never runs.
         do {
             let kv = GatedFirstWriteStore()
             let plugin = ParentalGatePlugin<LockoutStoreRoot, LockoutStoreAction>(
@@ -167,32 +167,32 @@ struct ParentalGateLockoutStoreTests {
                 cooldown: .seconds(3600),
                 keyValueStore: kv
             )
-            let store = Store(initialState: LockoutStoreRoot(), reducer: { _, _ in nil }, plugins: [plugin])
-            defer {
-                kv.release()
-                store.cancelEffects()
-            }
+            var state = LockoutStoreRoot()
+            defer { kv.release() }
 
-            store.send(.gate(.request(reason: "purchase")))
-            try await store.waitForEffects()
-            await store.flush()
+            let requestEffect = try #require(
+                plugin.reduce(state: &state, action: .gate(.request(reason: "purchase")))
+            )
+            try await requestEffect { _ in }
 
             kv.armGate()
-            store.send(.gate(.submitAnswer(99)))
+            let firstSubmitEffect = try #require(
+                plugin.reduce(state: &state, action: .gate(.submitAnswer(99)))
+            )
+            let firstTask = Task { try await firstSubmitEffect { _ in } }
             for await _ in kv.enteredGatedWrite { break }
 
-            store.send(.gate(.submitAnswer(99)))
-            let live = store.parentalGate.cooldownUntil
+            _ = try #require(
+                plugin.reduce(state: &state, action: .gate(.submitAnswer(99)))
+            )
+            let live = state.parentalGate.cooldownUntil
             #expect(live != nil)
 
-            store.cancelEffects()
             try await Task.sleep(for: .milliseconds(25))
             #expect(kv.writeLog == ["start:0:free", "end:0:free", "start:1:free"])
 
             kv.release()
-            for _ in 0..<200 where kv.writeLog.count < 6 {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            try await firstTask.value
 
             #expect(kv.waitResult == .success)
             #expect(
