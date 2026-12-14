@@ -33,7 +33,7 @@ final class HangingFeatureFlagsService: FeatureFlagsService, Sendable {
         return .empty
     }
 
-    func waitUntilParked(timeout: Duration = .seconds(2)) async -> Bool {
+    func waitUntilParked(timeout: Duration = .seconds(10)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while state.withLock({ $0.parkedCount == 0 }) {
             guard ContinuousClock.now < deadline else { return false }

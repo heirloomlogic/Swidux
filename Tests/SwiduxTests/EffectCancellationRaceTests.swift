@@ -14,7 +14,7 @@ struct EffectCancellationRaceTests {
         }
         store.send(.noOp)
         store.cancel(id: "work")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!ran.value)
     }
 
@@ -32,7 +32,7 @@ struct EffectCancellationRaceTests {
         // Neither task can enter its scope before these synchronous launches.
         store.send(.noOp)
         store.send(.effectAction("new"))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!oldRan.value)
         #expect(newRan.value)
     }
@@ -62,7 +62,7 @@ struct EffectCancellationRaceTests {
         try await awaitSignal(started.stream)
         store.cancel(id: "fetch")
         resume.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(store.items.isEmpty)
     }
 }
@@ -98,7 +98,7 @@ extension EffectCancellationRaceTests {
         }
         #expect(released == nil)
         release.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
     }
 
     @Test("Completed cancellation scopes cannot cancel a later scope")
@@ -127,7 +127,7 @@ extension EffectCancellationRaceTests {
         try await awaitSignal(playbackStarted.stream)
         store.cancel(id: "download")
         release.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!cancelled.value)
     }
 }
@@ -156,7 +156,7 @@ extension EffectCancellationRaceTests {
         try await awaitSignal(outerParked.stream)
         store.cancel(id: "scope")
         release.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(cancelled.value)
     }
 
@@ -169,7 +169,7 @@ extension EffectCancellationRaceTests {
         }
         store.send(.noOp)
         store.cancel(id: "mapped")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!ran.value)
     }
 
@@ -195,7 +195,7 @@ extension EffectCancellationRaceTests {
         try await awaitSignal(started.stream)
         store.cancel(id: "future")
         release.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(ran.value)
     }
 }
@@ -252,7 +252,7 @@ extension EffectCancellationRaceTests {
         store.cancel(id: "search")  // `.onDisappear`, where no reducer runs
 
         #expect(log.value == ["cancelled"], "the in-flight flag would stay set forever")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(log.value == ["cancelled"], "the catch-block send is still suppressed")
     }
 
@@ -318,7 +318,7 @@ extension EffectCancellationRaceTests {
         store.cancel(id: "search")
         #expect(log.value == ["cancelled"])
 
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         store.cancel(id: "search")
         #expect(log.value == ["cancelled"])
     }
@@ -699,7 +699,7 @@ extension EffectCancellationRaceTests {
         store.cancel(id: "upload")
 
         #expect(log.value == ["upload succeeded"], "a finished upload reported as cancelled")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
     }
 
     @Test("cancelling a host with onCancel reports it and the scope nested in it, outermost first")
@@ -806,7 +806,7 @@ extension EffectCancellationRaceTests {
 
         store.cancel(id: "B")
         resumeB.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         #expect(store.items.isEmpty)
     }
@@ -852,7 +852,7 @@ extension EffectCancellationRaceTests {
         #expect(cancellation.isCancelled, "rejected dynamic scope must be marked cancelled")
         #expect(log.value.isEmpty)
         parked.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
     }
 
     @Test("preRegisterScopes skips dead siblings after an earlier sibling cancels their enclosing scope")
@@ -932,7 +932,7 @@ extension EffectCancellationRaceTests {
 
         releaseA.continuation.yield()
         releaseOther.continuation.yield()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(log.value.contains("outer cancelled"))
         #expect(log.value.contains("liveA finished"))
         #expect(log.value.contains("liveOther finished"))

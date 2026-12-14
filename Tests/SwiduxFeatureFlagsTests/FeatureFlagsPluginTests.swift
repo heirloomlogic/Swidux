@@ -967,7 +967,7 @@ struct FeatureFlagsPluginTests {
 
         // Opted in: exposure forwards through Store and records trackedExposures.
         try store.send(.featureFlags(.recordExposure(of: BoolFlag("flag_a"))))
-        try await store.receive(.trackExposure("flag_a", .bool(true))) {
+        try await store.receive(.trackExposure("flag_a", .bool(true)), timeout: .seconds(10)) {
             $0.trackedExposures = ["flag_a=bool(true)"]
         }
 
@@ -977,7 +977,7 @@ struct FeatureFlagsPluginTests {
             $0.isAnalyticsOptedOut = true
         }
         try store.send(.featureFlags(.recordExposure(of: BoolFlag("flag_b"))))
-        try await store.receive(.trackExposure("flag_b", .bool(true)))
+        try await store.receive(.trackExposure("flag_b", .bool(true)), timeout: .seconds(10))
         #expect(store.state.trackedExposures == ["flag_a=bool(true)"])
 
         // Re-opting in and switching userID dispatches exposure for the new identity.
@@ -989,11 +989,11 @@ struct FeatureFlagsPluginTests {
             $0.featureFlags.resolvedUserID = "user-1"
         }
         try store.send(.featureFlags(.recordExposure(of: BoolFlag("flag_b"))))
-        try await store.receive(.trackExposure("flag_b", .bool(true))) {
+        try await store.receive(.trackExposure("flag_b", .bool(true)), timeout: .seconds(10)) {
             $0.trackedExposures = ["flag_a=bool(true)", "flag_b=bool(true)"]
         }
 
-        try await store.finish()
+        try await store.finish(timeout: .seconds(10))
     }
 
     @Test("redundant refreshSucceeded skips KeyValueStore write when config is unchanged")

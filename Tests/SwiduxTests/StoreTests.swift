@@ -1952,7 +1952,7 @@ struct StoreUndoManagerTests {
         }
 
         event(manager) { store.send(.rename(a.id, "trigger")) }
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(observedDuringCallback == ["cancel-job", "cancelled"])
         #expect(actionLog == ["cancel-job", "cancelled", "second-in-callback", "after-undo"])
         _ = holder

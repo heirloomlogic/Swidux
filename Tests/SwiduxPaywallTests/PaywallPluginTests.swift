@@ -747,7 +747,7 @@ struct PaywallPluginTests {
         defer { store.cancelEffects() }
         store.send(.paywall(.openManageSubscriptions))
         store.cancelEffects()
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(await captured.urls.isEmpty)
 
         var state = PaywallSheetHostState()

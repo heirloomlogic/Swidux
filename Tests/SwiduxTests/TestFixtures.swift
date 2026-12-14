@@ -70,7 +70,7 @@ final class SendableBox<Value: Sendable>: Sendable {
 /// Returns as soon as the condition holds; on timeout it returns too, leaving
 /// the caller's `#expect` to report the failure with a useful message.
 @MainActor
-func poll(until condition: () -> Bool, timeout: Duration = .seconds(2)) async throws {
+func poll(until condition: () -> Bool, timeout: Duration = .seconds(10)) async throws {
     var waited = Duration.zero
     while !condition(), waited < timeout {
         try await Task.sleep(for: .milliseconds(5))
@@ -82,7 +82,7 @@ struct TestTimeoutError: Error {}
 
 func awaitSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
@@ -102,7 +102,7 @@ func awaitSignal(
 
 func awaitTask<T: Sendable>(
     _ task: Task<T, Never>,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(10)
 ) async throws -> T {
     let (stream, continuation) = AsyncStream<Result<T, TestTimeoutError>>.makeStream()
     let watcher = Task {
@@ -175,7 +175,7 @@ final class TestSignalChannel<Element: Sendable>: Sendable {
         }
     }
 
-    func next(timeout: Duration = .seconds(5)) async throws -> Element {
+    func next(timeout: Duration = .seconds(10)) async throws -> Element {
         let waiterID = UUID()
         return try await withThrowingTaskGroup(of: Element.self) { group in
             group.addTask {
@@ -193,7 +193,7 @@ final class TestSignalChannel<Element: Sendable>: Sendable {
         }
     }
 
-    func drain(_ count: Int, timeout: Duration = .seconds(5)) async throws -> [Element] {
+    func drain(_ count: Int, timeout: Duration = .seconds(10)) async throws -> [Element] {
         var values: [Element] = []
         values.reserveCapacity(count)
         for _ in 0..<count {

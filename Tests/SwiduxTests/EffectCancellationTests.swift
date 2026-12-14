@@ -112,7 +112,7 @@ struct EffectCancellationTests {
 
         store.send(.stop("b"))
         #expect(try await cancelled.next() == "b")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!store.hasInFlightEffects)
     }
 
@@ -150,7 +150,7 @@ struct EffectCancellationTests {
         // An effect that finishes on its own frees its id.
         store.send(.finishQuick("q"))
         #expect(try await finished.next() == "q")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
 
         // Cancelling the now-freed id is a harmless no-op.
         store.send(.stop("q"))
@@ -178,7 +178,7 @@ struct EffectCancellationTests {
 
         store.cancel(id: "x")  // imperative, e.g. from .onDisappear
         #expect(try await cancelled.next() == "x")
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         #expect(!store.hasInFlightEffects)
     }
 

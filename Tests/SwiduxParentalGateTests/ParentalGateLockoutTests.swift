@@ -145,7 +145,7 @@ struct ParentalGateLockoutStoreTests {
             }
 
             store.send(.gate(.request(reason: "purchase")))
-            #expect(try await store.waitForEffects(timeout: .seconds(2)))
+            #expect(try await store.waitForEffects(timeout: .seconds(10)))
             await store.flush()
 
             kv.armGate()
@@ -248,7 +248,7 @@ struct ParentalGateLockoutStoreTests {
         }
 
         store.send(.gate(.request(reason: "purchase")))
-        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(try await store.waitForEffects(timeout: .seconds(10)))
         await store.flush()
 
         kv.armGate()

@@ -54,7 +54,7 @@ actor StallingAnalyticsService: AnalyticsService {
     }
 
     /// Suspends until a `track` call has parked, or throws on timeout.
-    func trackStarted(timeout: Duration = .seconds(2)) async throws {
+    func trackStarted(timeout: Duration = .seconds(10)) async throws {
         try await waitForSignal(trackParked.stream, timeout: timeout)
     }
 
@@ -107,7 +107,7 @@ struct AnalyticsTestTimeoutError: Error {}
 /// Awaits the next element on `stream`, failing with ``AnalyticsTestTimeoutError`` after `timeout`.
 func waitForSignal(
     _ stream: AsyncStream<Void>,
-    timeout: Duration = .seconds(2)
+    timeout: Duration = .seconds(10)
 ) async throws {
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {

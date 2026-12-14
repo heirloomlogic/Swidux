@@ -191,7 +191,7 @@ Then read and write through static-member literals. The compiler enforces
 that the value type matches what you declared:
 
 ```swift
-let theme = store.value(.theme) ?? .system            // Theme?
+let theme = store.value(.theme) ?? .system            // Theme
 store.setValue(theme, for: .theme)
 store.setValue(.alphabetical, for: .sortOrder)
 store.removeValue(for: .lastSeenVersion)
