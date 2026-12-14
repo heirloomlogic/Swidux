@@ -306,24 +306,30 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         {
             await send(.fetchCancelled)
         } catch {
-            let stillActive = await MainActor.run {
-                guard !Task.isCancelled, fetchGeneration.isCurrent(token) else { return false }
-                failureLog.failed(error, endpoint: service.endpoint)
-                return true
+            let fallbackVerdict: KillswitchVerdict? =
+                if fallsBackToCache,
+                    !Task.isCancelled,
+                    fetchGeneration.isCurrent(token),
+                    let cached = service.loadCached(),
+                    cached.version == 1
+                {
+                    KillswitchVerdict.evaluate(cached, against: appVersion)
+                } else {
+                    nil
+                }
+            let summary = FetchFailureLog.summary(of: error)
+            await MainActor.run {
+                guard fetchGeneration.isCurrent(token) else { return }
+                if Task.isCancelled {
+                    send(.fetchCancelled)
+                } else {
+                    failureLog.failed(error, endpoint: service.endpoint)
+                    if let fallbackVerdict {
+                        send(.verdictReceived(fallbackVerdict, fromNetwork: false))
+                    }
+                    send(.fetchFailed(summary))
+                }
             }
-            guard stillActive else {
-                if Task.isCancelled { await send(.fetchCancelled) }
-                return
-            }
-            // A previewed cache is already the verdict, and the in-flight
-            // guard means nothing has rewritten the file since.
-            if fallsBackToCache, let cached = service.loadCached(), cached.version == 1 {
-                let verdict = KillswitchVerdict.evaluate(
-                    cached, against: appVersion
-                )
-                await send(.verdictReceived(verdict, fromNetwork: false))
-            }
-            await send(.fetchFailed(FetchFailureLog.summary(of: error)))
         }
     }
 

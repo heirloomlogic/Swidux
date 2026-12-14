@@ -137,7 +137,9 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     private var pendingWork: [PendingWork] = []
 
     @ObservationIgnored
-    private var isDraining = false
+    private var drainDepth = 0
+
+    private var isDraining: Bool { drainDepth > 0 }
 
     // MARK: - Effect Lifecycle
 
@@ -277,26 +279,29 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
     /// Every mutation path uses the same FIFO. A nested mutation operates on
     /// canonical state after the outer one commits, just like a re-entrant action.
     ///
-    /// When a queued `.platform` undo/redo step is draining (`!isDispatching && isDraining`),
-    /// external `UndoManager` callbacks invoked synchronously by `NSUndoManager` run
-    /// inline so same-group cancellations and causal ordering match direct `undo()`/`redo()`.
+    /// When a queued `.platform` undo/redo step is draining (`!isDispatching`),
+    /// external `UndoManager` callbacks run inside an isolated nested drain so
+    /// synchronous follow-up work (such as `onCancel` reports or re-entrant
+    /// sends) settles before returning to `NSUndoManager` and before outer
+    /// queued items.
     private func perform(_ operation: @escaping @MainActor () -> Void) {
-        if !isDispatching && isDraining {
-            isDispatching = true
-            defer { isDispatching = false }
-            operation()
-        } else if isDraining {
-            pendingWork.append(.inline(operation))
-        } else {
+        if !isDispatching {
             enqueueAndDrain(.inline(operation))
+        } else {
+            pendingWork.append(.inline(operation))
         }
     }
 
     private func enqueueAndDrain(_ first: PendingWork) {
-        isDraining = true
+        let savedPendingWork = pendingWork
+        pendingWork = []
+        drainDepth += 1
         defer {
-            isDraining = false
-            resumeIdleWaitersIfNeeded()
+            pendingWork = savedPendingWork
+            drainDepth -= 1
+            if drainDepth == 0 {
+                resumeIdleWaitersIfNeeded()
+            }
         }
         runPendingWork(first)
         var index = 0
@@ -305,7 +310,6 @@ public final class Store<State: SwiduxObservable, Action: Sendable> {
             index += 1
             runPendingWork(item)
         }
-        pendingWork.removeAll()
     }
 
     private func runPendingWork(_ item: PendingWork) {

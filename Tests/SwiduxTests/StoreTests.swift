@@ -1881,6 +1881,78 @@ struct StoreUndoManagerTests {
             _ = holder
         }
     }
+
+    @Test("Queued platform undo isolates nested drain for onCancel and causal FIFO ordering")
+    func queuedPlatformUndoIsolatesNestedDrainForOnCancelAndCausalOrder() async throws {
+        let holder = StoreHolder()
+        let manager = UndoManager()
+        let started = AsyncStream<Void>.makeStream()
+        let a = TestEntity(name: "A")
+        var triggered = false
+        var actionLog: [String] = []
+        var observedDuringCallback: [String] = []
+        var initial = TestState()
+        initial.items = [a]
+
+        let store = Store(
+            initialState: initial,
+            reducer: { state, action in
+                switch action {
+                case .noOp:
+                    return Effect.cancellable(id: "job", onCancel: .effectAction("cancelled")) { _ in
+                        started.continuation.yield()
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                    }
+                case .effectAction("cancel-job"):
+                    actionLog.append("cancel-job")
+                    return .cancel(id: "job")
+                case .effectAction(let entry):
+                    actionLog.append(entry)
+                    return nil
+                case .rename(let id, let name):
+                    if name == "trigger", !triggered {
+                        triggered = true
+                        holder.store?.undo()
+                        holder.store?.send(.effectAction("after-undo"))
+                        return nil
+                    }
+                    if let i = state.items.firstIndex(where: { $0.id == id }) {
+                        state.items[i].name = name
+                    }
+                    return nil
+                default:
+                    return nil
+                }
+            },
+            undo: UndoPlugin<TestState, TestAction>(isUndoable: { action in
+                if case .rename(_, let name) = action { return name != "trigger" }
+                return false
+            })
+        )
+        holder.store = store
+        store.undoManager = manager
+
+        store.send(.noOp)
+        for await _ in started.stream { break }
+
+        event(manager) { store.send(.rename(a.id, "v1")) }
+        let sentinel = NSObject()
+        event(manager) {
+            manager.registerUndo(withTarget: sentinel) { _ in
+                store.send(.effectAction("cancel-job"))
+                observedDuringCallback = actionLog
+                store.send(.effectAction("second-in-callback"))
+            }
+        }
+
+        event(manager) { store.send(.rename(a.id, "trigger")) }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
+        #expect(observedDuringCallback == ["cancel-job", "cancelled"])
+        #expect(actionLog == ["cancel-job", "cancelled", "second-in-callback", "after-undo"])
+        _ = holder
+    }
 }
 
 extension StoreTests {

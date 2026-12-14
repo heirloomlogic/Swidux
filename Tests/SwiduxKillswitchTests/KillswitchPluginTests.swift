@@ -1279,6 +1279,7 @@ struct KillswitchPluginTests {
         let actions = try await fetchTask.value
         #expect(loadCalls.withLock { $0 } == 2)
         #expect(actions == [.fetchCancelled])
+        #expect(plugin.failureLog.lastLogged == nil)
         for action in actions {
             _ = plugin.reduce(state: &state, action: .killswitch(action))
         }

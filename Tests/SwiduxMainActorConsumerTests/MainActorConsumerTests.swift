@@ -426,7 +426,7 @@ struct MainActorConsumerTests {
     }
 
     @Test("Effect.map accepts default-@MainActor closures and helper functions")
-    func effectMapWithMainActorTransform() async {
+    func effectMapWithMainActorTransform() async throws {
         let box = MainActorActionBox()
         func lift(_ value: Int) -> ConsumerAction {
             box.count += 1
@@ -467,7 +467,7 @@ struct MainActorConsumerTests {
         #expect(box.count == 1)
 
         store.send(.increment)
-        while store.count != 5 { await Task.yield() }
+        #expect(try await store.waitForEffects(timeout: .seconds(2)))
         #expect(store.count == 5)
         #expect(box.count == 11)
     }

@@ -274,18 +274,16 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             {
                 await guardedSend(.refreshCancelled)
             } catch {
-                let stillActive = await MainActor.run {
-                    guard !Task.isCancelled, refreshGeneration.active == token else { return false }
-                    failureLog.failed(error, endpoint: endpoint)
-                    return true
-                }
-                guard stillActive else {
+                let summary = FetchFailureLog.summary(of: error)
+                await MainActor.run {
+                    guard refreshGeneration.active == token else { return }
                     if Task.isCancelled {
-                        await guardedSend(.refreshCancelled)
+                        send(.refreshCancelled)
+                    } else {
+                        failureLog.failed(error, endpoint: endpoint)
+                        send(.refreshFailed(summary))
                     }
-                    return
                 }
-                await guardedSend(.refreshFailed(FetchFailureLog.summary(of: error)))
             }
         }
         .map(toRootAction)

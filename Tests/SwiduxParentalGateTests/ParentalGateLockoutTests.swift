@@ -1044,6 +1044,112 @@ extension ParentalGatePluginTests {
         #expect(postState.parental.attempts == 1)
         #expect(postState.parental.cooldownUntil == nil)
     }
+
+    @Test("retryHydrationIfNeeded adopts stored cooldown without carrying pre-unlock counts")
+    func retryHydrationDoesNotCarryPreUnlockCountsOntoStoredCooldown() async throws {
+        let kv = FailableSecureKeyValueStore()
+        kv.setAllowWrites(true)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let storedCooldownUntil = t0.addingTimeInterval(3600)
+        kv.setValue(
+            ParentalGateLockout(
+                ParentalGateState(
+                    attempts: 0,
+                    cooldownUntil: storedCooldownUntil,
+                    regenerations: 0
+                ),
+                cooldownStartedAtUptime: 5_000,
+                cooldownDuration: 3600
+            ),
+            for: .parentalGateLockout
+        )
+        kv.setAllowReads(false)
+        kv.setAllowWrites(false)
+
+        let plugin = makePlugin(
+            attemptLimit: 3,
+            cooldown: .seconds(3600),
+            maxRegenerations: 1,
+            now: { t0.addingTimeInterval(10) },
+            uptime: { 5_010 },
+            keyValueStore: kv
+        )
+        var state = TestState(
+            parental: .hydrated(from: kv, now: t0.addingTimeInterval(10), systemUptime: 5_010)
+        )
+        #expect(state.parental.needsHydrationRetry == true)
+
+        // While Keychain is unreadable, regenerate once, make 2 wrong guesses, and dismiss.
+        _ = plugin.reduce(state: &state, action: .parental(.request(reason: "buy")))
+        _ = plugin.reduce(state: &state, action: .parental(.regenerateChallenge))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        _ = plugin.reduce(state: &state, action: .parental(.submitAnswer(999)))
+        _ = plugin.reduce(state: &state, action: .parental(.dismiss))
+        #expect(state.parental.attempts == 2)
+        #expect(state.parental.regenerations == 1)
+
+        // Unlock Keychain: adopting the stored cooldown must reset in-memory pre-unlock counts
+        // and not retain the pre-unlock challenge.
+        kv.setAllowReads(true)
+        kv.setAllowWrites(true)
+        _ = plugin.reduce(state: &state, action: .parental(.dismiss))
+        #expect(state.parental.needsHydrationRetry == false)
+        #expect(state.parental.cooldownUntil == storedCooldownUntil)
+        #expect(state.parental.attempts == 0)
+        #expect(state.parental.regenerations == 0)
+        #expect(state.parental.retainedChallenge == nil)
+
+        await plugin.flush()
+        let persisted = try #require(kv.value(.parentalGateLockout))
+        #expect(persisted.attempts == 0)
+        #expect(persisted.regenerations == nil)
+        #expect(persisted.activeChallenge == nil)
+        #expect(persisted.cooldownUntil == storedCooldownUntil)
+
+        // Post-expiry relaunch hydration: single wrong guess yields attempts == 1, no re-lock.
+        let postExpiryNow = t0.addingTimeInterval(3601)
+        let postExpiryUptime: TimeInterval = 5_000 + 3601
+        let postPlugin = makePlugin(
+            attemptLimit: 3,
+            cooldown: .seconds(3600),
+            maxRegenerations: 1,
+            now: { postExpiryNow },
+            uptime: { postExpiryUptime },
+            keyValueStore: kv
+        )
+        var postState = TestState(
+            parental: .hydrated(from: kv, now: postExpiryNow, systemUptime: postExpiryUptime)
+        )
+        #expect(postState.parental.cooldownUntil == nil)
+        #expect(postState.parental.attempts == 0)
+        _ = postPlugin.reduce(state: &postState, action: .parental(.request(reason: "buy")))
+        _ = postPlugin.reduce(state: &postState, action: .parental(.submitAnswer(999)))
+        #expect(postState.parental.attempts == 1)
+        #expect(postState.parental.cooldownUntil == nil)
+
+        // In-process .cooldownExpired path: clearing the adopted cooldown preserves attempts == 0,
+        // so one wrong guess after expiry yields attempts == 1 without re-locking.
+        let inProcessClock = Mutex(t0.addingTimeInterval(10))
+        let inProcessUptime = Mutex<TimeInterval>(5_010)
+        let inProcessPlugin = makePlugin(
+            attemptLimit: 3,
+            cooldown: .seconds(3600),
+            maxRegenerations: 1,
+            now: { inProcessClock.withLock { $0 } },
+            uptime: { inProcessUptime.withLock { $0 } },
+            keyValueStore: InMemoryKeyValueStore()
+        )
+        var inProcessState = state
+        inProcessClock.withLock { $0 = postExpiryNow }
+        inProcessUptime.withLock { $0 = postExpiryUptime }
+        _ = inProcessPlugin.reduce(state: &inProcessState, action: .parental(.cooldownExpired))
+        #expect(inProcessState.parental.cooldownUntil == nil)
+        #expect(inProcessState.parental.attempts == 0)
+        _ = inProcessPlugin.reduce(state: &inProcessState, action: .parental(.request(reason: "buy")))
+        _ = inProcessPlugin.reduce(state: &inProcessState, action: .parental(.submitAnswer(999)))
+        #expect(inProcessState.parental.attempts == 1)
+        #expect(inProcessState.parental.cooldownUntil == nil)
+    }
 }
 
 private final class FailableSecureKeyValueStore: SecureKeyValueStore {
