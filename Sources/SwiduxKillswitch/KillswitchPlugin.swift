@@ -237,6 +237,8 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
                 appVersion: appVersion,
                 fallsBackToCache: !previewedCache,
                 failureLog: failureLog,
+                fetchGeneration: fetchGeneration,
+                token: token,
                 send: { action in
                     let isCancellationReport =
                         if case .fetchCancelled = action { true } else { false }
@@ -254,6 +256,8 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         appVersion: String,
         fallsBackToCache: Bool,
         failureLog: FetchFailureLog,
+        fetchGeneration: FetchGeneration,
+        token: UUID,
         send: @escaping Send<KillswitchAction>
     ) async {
         do {
@@ -261,7 +265,12 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
             guard config.version == 1 else {
                 throw UnsupportedKillswitchConfigVersion(version: config.version)
             }
-            failureLog.succeeded()
+            let stillActive = await MainActor.run {
+                guard !Task.isCancelled, fetchGeneration.active == token else { return false }
+                failureLog.succeeded()
+                return true
+            }
+            guard stillActive else { return }
             service.saveCached(config)
             let verdict = KillswitchVerdict.evaluate(
                 config, against: appVersion
@@ -274,7 +283,12 @@ public final class KillswitchPlugin<RootState, RootAction: Sendable>: SwiduxPlug
         {
             await send(.fetchCancelled)
         } catch {
-            failureLog.failed(error, endpoint: service.endpoint)
+            let stillActive = await MainActor.run {
+                guard !Task.isCancelled, fetchGeneration.active == token else { return false }
+                failureLog.failed(error, endpoint: service.endpoint)
+                return true
+            }
+            guard stillActive else { return }
             // A previewed cache is already the verdict, and the in-flight
             // guard means nothing has rewritten the file since.
             if fallsBackToCache, let cached = service.loadCached(), cached.version == 1 {

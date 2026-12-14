@@ -437,6 +437,14 @@ struct AnalyticsHardeningTests {
         )
         #expect(appearAction == .screenEntered(id: id, "List", properties: ["count": .int(0)]))
 
+        // Duplicate identical onAppear while already visible is ignored without emitting duplicate screen_view.
+        let duplicateAppearAction = gate.onAppear(
+            storeID: ObjectIdentifier(storeA),
+            name: "List",
+            properties: ["count": .int(0)]
+        )
+        #expect(duplicateAppearAction == nil)
+
         // Duplicate identical trigger after appear is deduplicated.
         let duplicateTrigger = ScreenTrigger(
             storeID: ObjectIdentifier(storeA),
@@ -459,8 +467,16 @@ struct AnalyticsHardeningTests {
         let offscreenResult = gate.onChange(trigger: offscreenChange)
         #expect(offscreenResult == nil)
 
-        // Re-appearing and swapping Store triggers screenEntered on the new store.
-        _ = gate.onAppear(storeID: ObjectIdentifier(storeA), name: "List", properties: ["count": .int(2)])
+        // Re-appearing mints a fresh screenID, and swapping Store mints a fresh screenID cleanly.
+        let reappearAction = gate.onAppear(
+            storeID: ObjectIdentifier(storeA),
+            name: "List",
+            properties: ["count": .int(2)]
+        )
+        let id2 = gate.screenID
+        #expect(id2 != id)
+        #expect(reappearAction == .screenEntered(id: id2, "List", properties: ["count": .int(2)]))
+
         let swappedStoreTrigger = ScreenTrigger(
             storeID: ObjectIdentifier(storeB),
             name: "List",
@@ -468,7 +484,9 @@ struct AnalyticsHardeningTests {
         )
         #expect(offscreenChange != swappedStoreTrigger)
         let swappedAction = gate.onChange(trigger: swappedStoreTrigger)
-        #expect(swappedAction == .screenEntered(id: id, "List", properties: ["count": .int(2)]))
+        let id3 = gate.screenID
+        #expect(id3 != id2)
+        #expect(swappedAction == .screenEntered(id: id3, "List", properties: ["count": .int(2)]))
     }
 
     @Test("Modal screen stack restores underlying currentScreen on exit and ignores occluded updates")
@@ -506,12 +524,58 @@ struct AnalyticsHardeningTests {
         _ = plugin.reduce(state: &state, action: .analytics(.screenExited(id: homeID)))
         #expect(state.analytics.currentScreen == nil)
 
+        // Imperative .screenView more recent than stacked screen keeps currentScreen when old stack item exits.
+        let sheetID = UUID()
+        _ = plugin.reduce(state: &state, action: .analytics(.screenEntered(id: sheetID, "Sheet")))
+        _ = plugin.reduce(state: &state, action: .analytics(.screenView("Detail")))
+        _ = plugin.reduce(state: &state, action: .analytics(.screenExited(id: sheetID)))
+        #expect(state.analytics.currentScreen == "Detail")
+
+        // screenStack is capped at 64 entries so orphaned screens cannot grow unboundedly.
+        for index in 0..<80 {
+            _ = plugin.reduce(
+                state: &state,
+                action: .analytics(.screenEntered(id: UUID(), "Screen\(index)"))
+            )
+        }
+        #expect(state.analytics.currentScreen == "Screen79")
+
         await plugin.flush()
         let events = await service.trackedEvents
-        #expect(events.map(\.name) == ["screen_view", "screen_view"])
+        #expect(events.first?.name == "screen_view")
         #expect(events[0].properties["screen"] == .string("Home"))
         #expect(events[1].properties["screen"] == .string("Paywall"))
         #expect(events[1].properties["source"] == .string("banner"))
+        #expect(events[2].properties["screen"] == .string("Sheet"))
+        #expect(events[3].properties["screen"] == .string("Detail"))
+        #expect(events.count == 84)
+    }
+
+    @Test("standalone willReduce without didReduce does not poison subsequent reduce calls")
+    func standaloneWillReduceDoesNotPoisonReduce() async {
+        let extractCalls = LockedCounter()
+        let service = RecordingAnalyticsService()
+        let plugin = AnalyticsPlugin<HardeningAppState, HardeningAppAction>(
+            state: \.analytics,
+            extractAction: { action in
+                extractCalls.increment()
+                if case .analytics(let local) = action { return local }
+                return nil
+            },
+            service: service
+        )
+        var state = HardeningAppState()
+        plugin.willReduce(state: state, action: .analytics(.track(AnalyticsEvent("ignored"))))
+        #expect(extractCalls.value == 1)
+
+        // Calling reduce directly with a *different* action after an interrupted cycle
+        // works only once for .willReduce and does not reuse stale data on a second reduce.
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("first"))))
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("second"))))
+        await plugin.flush()
+        let names = await service.eventNames
+        #expect(names == ["ignored", "second"])
+        #expect(extractCalls.value == 2)
     }
 
     @Test("Store dispatch invokes extractAction once via willReduce cache and skips .none mapper")

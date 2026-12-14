@@ -94,7 +94,7 @@ public struct HTTPFeatureFlagsService: FeatureFlagsService {
     ) {
         precondition(
             Self.isAllowedEndpoint(url),
-            "HTTPFeatureFlagsService URL must use HTTPS: \(url)"
+            "HTTPFeatureFlagsService URL must use HTTPS: \(FetchFailureLog.loggable(url))"
         )
         BoundedResponse.warnIfLoopbackInRelease(url, channel: "Feature flags")
         self.url = url

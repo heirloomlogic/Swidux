@@ -225,4 +225,35 @@ struct SemanticVersionTests {
         #expect(SemanticVersion(" 1.2.3 ") == nil)
         #expect(SemanticVersion(tolerant: "   ") == nil)
     }
+
+    @Test("tolerant 4th build component does not overflow Int32 and prerelease/VersionRange edges compare accurately")
+    func overflowSafeFourthPartPrereleaseAndVersionRangeEdges() throws {
+        // Long numeric 4th component must not trap or fail on 32-bit platforms like watchOS.
+        #expect(
+            SemanticVersion(tolerant: "2.1.0.9999999999999999999999")
+                == SemanticVersion(major: 2, minor: 1, patch: 0)
+        )
+
+        // SemVer 2.0.0 prerelease precedence: shorter < longer, numeric < alphanumeric.
+        let alpha = try #require(SemanticVersion("1.0.0-alpha"))
+        let alpha1 = try #require(SemanticVersion("1.0.0-alpha.1"))
+        let alphaBeta = try #require(SemanticVersion("1.0.0-alpha.beta"))
+        let beta = try #require(SemanticVersion("1.0.0-beta"))
+        let rc1 = try #require(SemanticVersion("1.0.0-rc.1"))
+        let release = try #require(SemanticVersion("1.0.0"))
+        #expect(alpha < alpha1)
+        #expect(alpha1 < alphaBeta)
+        #expect(alphaBeta < beta)
+        #expect(beta < rc1)
+        #expect(rc1 < release)
+
+        // VersionRange boundary & invalid order checks.
+        #expect(VersionRange("2.0.0..<2.0.0") == nil)
+        #expect(VersionRange("2.0.0..<1.9.9") == nil)
+        #expect(VersionRange("1.0.0..<1.0.0-beta.1") == nil)
+        let range = try #require(VersionRange("1.0.0-alpha..<1.0.0"))
+        #expect(range.contains(alpha))
+        #expect(range.contains(rc1))
+        #expect(!range.contains(release))
+    }
 }

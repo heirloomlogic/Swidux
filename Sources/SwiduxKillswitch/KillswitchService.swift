@@ -112,7 +112,7 @@ public struct KillswitchService: Sendable {
     ) -> KillswitchService {
         precondition(
             Self.isAllowedEndpoint(endpoint),
-            "KillswitchService endpoint must use HTTPS: \(endpoint)"
+            "KillswitchService endpoint must use HTTPS: \(FetchFailureLog.loggable(endpoint))"
         )
         BoundedResponse.warnIfLoopbackInRelease(endpoint, channel: "Killswitch")
         let cacheURL = Self.cacheFileURL()
@@ -155,24 +155,28 @@ public struct KillswitchService: Sendable {
                 return config
             },
             loadCached: {
-                if let inMemory = freshCache.load() {
+                let (inMemory, expectedGeneration) = freshCache.loadWithGeneration()
+                if let inMemory {
                     return inMemory
                 }
                 guard let data = try? Data(contentsOf: cacheURL),
                     let cached = try? decoder.decode(CachedConfig.self, from: data),
                     cached.endpoint == origin
                 else { return nil }
-                freshCache.save(cached.config)
-                return cached.config
+                return freshCache.populateFromDiskIfUnchanged(
+                    cached.config,
+                    expectedGeneration: expectedGeneration
+                )
             },
             saveCached: { config in
                 guard config.version == 1 else { return }
-                freshCache.save(config)
-                guard let data = try? encoder.encode(CachedConfig(endpoint: origin, config: config))
-                else { return }
-                try? FileManager.default.createDirectory(
-                    at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: cacheURL, options: .atomic)
+                freshCache.save(config) {
+                    guard let data = try? encoder.encode(CachedConfig(endpoint: origin, config: config))
+                    else { return }
+                    try? FileManager.default.createDirectory(
+                        at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? data.write(to: cacheURL, options: .atomic)
+                }
             },
             cacheLifetime: cacheLifetime,
             fetchTimeout: fetchTimeout
@@ -182,14 +186,40 @@ public struct KillswitchService: Sendable {
     }
 
     private final class InMemoryFreshCache: Sendable {
-        private let cached = Mutex<KillswitchConfig?>(nil)
+        private let cached = Mutex<(config: KillswitchConfig?, generation: UInt64)>((nil, 0))
+        private let diskWriteLock = Mutex<Void>(())
 
-        func load() -> KillswitchConfig? {
-            cached.withLock { $0 }
+        func loadWithGeneration() -> (config: KillswitchConfig?, generation: UInt64) {
+            cached.withLock { ($0.config, $0.generation) }
         }
 
-        func save(_ config: KillswitchConfig) {
-            cached.withLock { $0 = config }
+        func populateFromDiskIfUnchanged(
+            _ config: KillswitchConfig,
+            expectedGeneration: UInt64
+        ) -> KillswitchConfig {
+            cached.withLock { state in
+                if state.generation != expectedGeneration, let newer = state.config {
+                    return newer
+                }
+                if state.generation == expectedGeneration {
+                    state.config = config
+                    state.generation &+= 1
+                    return config
+                }
+                return state.config ?? config
+            }
+        }
+
+        func save(_ config: KillswitchConfig, writeToDisk: () -> Void) {
+            let targetGeneration = cached.withLock { state -> UInt64 in
+                state.config = config
+                state.generation &+= 1
+                return state.generation
+            }
+            diskWriteLock.withLock { _ in
+                guard cached.withLock({ $0.generation == targetGeneration }) else { return }
+                writeToDisk()
+            }
         }
     }
 

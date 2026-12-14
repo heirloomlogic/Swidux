@@ -45,6 +45,7 @@ private struct TrackScreenModifier<RootState: SwiduxObservable, RootAction: Send
     let toRootAction: @MainActor (AnalyticsAction) -> RootAction
 
     @SwiftUI.State private var gate = ScreenVisibilityGate()
+    @SwiftUI.State private var activeStoreExit: (@MainActor () -> Void)?
 
     func body(content: Content) -> some View {
         let storeID = ObjectIdentifier(store)
@@ -55,28 +56,55 @@ private struct TrackScreenModifier<RootState: SwiduxObservable, RootAction: Send
         )
         content
             .onAppear {
-                store.send(
-                    toRootAction(
-                        gate.onAppear(storeID: storeID, name: name, properties: properties)
+                let previousStoreID = gate.activeTrigger?.storeID
+                guard
+                    let action = gate.onAppear(
+                        storeID: storeID,
+                        name: name,
+                        properties: properties
                     )
-                )
+                else { return }
+                if let previousStoreID, previousStoreID != storeID {
+                    activeStoreExit?()
+                }
+                activeStoreExit = makeExitHandler(for: store, screenID: gate.screenID)
+                store.send(toRootAction(action))
             }
             .onDisappear {
-                if let action = gate.onDisappear() {
+                guard let action = gate.onDisappear() else { return }
+                if let exit = activeStoreExit {
+                    exit()
+                    activeStoreExit = nil
+                } else {
                     store.send(toRootAction(action))
                 }
             }
-            .onChange(of: trigger) { _, next in
+            .onChange(of: trigger) { old, next in
                 guard let action = gate.onChange(trigger: next) else { return }
+                if old.storeID != next.storeID {
+                    activeStoreExit?()
+                }
+                activeStoreExit = makeExitHandler(for: store, screenID: gate.screenID)
                 store.send(toRootAction(action))
             }
+    }
+
+    private func makeExitHandler(
+        for targetStore: Store<RootState, RootAction>,
+        screenID: UUID
+    ) -> @MainActor () -> Void {
+        let lift = toRootAction
+        return { [weak targetStore] in
+            targetStore?.send(lift(.screenExited(id: screenID)))
+        }
     }
 }
 
 struct ScreenVisibilityGate: Equatable {
-    let screenID: UUID
+    private(set) var screenID: UUID
     private(set) var isVisible = false
     private(set) var activeTrigger: ScreenTrigger?
+    private var hasAppearedOnce = false
 
     init(screenID: UUID = UUID()) {
         self.screenID = screenID
@@ -86,9 +114,16 @@ struct ScreenVisibilityGate: Equatable {
         storeID: ObjectIdentifier,
         name: String,
         properties: [String: AnalyticsValue]
-    ) -> AnalyticsAction {
+    ) -> AnalyticsAction? {
+        let nextTrigger = ScreenTrigger(storeID: storeID, name: name, properties: properties)
+        if isVisible {
+            guard activeTrigger != nextTrigger else { return nil }
+        } else if hasAppearedOnce {
+            screenID = UUID()
+        }
+        hasAppearedOnce = true
         isVisible = true
-        activeTrigger = ScreenTrigger(storeID: storeID, name: name, properties: properties)
+        activeTrigger = nextTrigger
         return .screenEntered(id: screenID, name, properties: properties)
     }
 
@@ -101,6 +136,9 @@ struct ScreenVisibilityGate: Equatable {
 
     mutating func onChange(trigger: ScreenTrigger) -> AnalyticsAction? {
         guard isVisible, trigger != activeTrigger else { return nil }
+        if activeTrigger?.storeID != trigger.storeID {
+            screenID = UUID()
+        }
         activeTrigger = trigger
         return .screenEntered(id: screenID, trigger.name, properties: trigger.properties)
     }

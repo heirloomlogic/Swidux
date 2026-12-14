@@ -52,6 +52,11 @@ public protocol AnalyticsService: Sendable {
 
     /// Drain any in-flight buffers. Awaited by the plugin's `flush()`
     /// during app shutdown.
+    ///
+    /// ``AnalyticsPlugin/flush(timeout:)`` runs `flush()` off the main actor
+    /// and may return to the caller on timeout while an earlier `flush()` is
+    /// still executing. Implementations must therefore be safe under concurrent
+    /// `flush()` calls and overlapping `track`/`identify`/`alias`/`reset` calls.
     func flush() async
 }
 

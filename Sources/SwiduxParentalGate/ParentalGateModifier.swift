@@ -101,7 +101,7 @@ extension View {
         let isPresented = Binding(
             get: { gate.isPresented },
             set: { presented in
-                if !presented {
+                if !presented, gate.isPresented {
                     onAction(.dismiss)
                 }
             }
@@ -193,82 +193,11 @@ private struct ParentalGateSheetContent: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: sectionSpacing) {
-                Text("Ask a Parent")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-
-                if !gate.isInCooldown, let challenge = gate.challenge {
-                    Text("What is \(challenge.prompt)?")
-                        .font(.title2.monospacedDigit())
-                        .fontWeight(.semibold)
-                }
-
-                if gate.isInCooldown, let cooldownUntil = gate.cooldownUntil {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let seconds = parentalGateCooldownSeconds(
-                            until: cooldownUntil,
-                            now: context.date
-                        )
-                        Text("Too many incorrect attempts. Try again in \(seconds)s.")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .accessibilityAddTraits(.updatesFrequently)
-                    }
-                    .task(id: cooldownUntil) {
-                        let rawDelay = cooldownUntil.timeIntervalSinceNow
-                        guard rawDelay.isFinite else { return }
-                        if rawDelay > 0 {
-                            try? await Task.sleep(for: .seconds(min(rawDelay, 31_536_000)))
-                        }
-                        guard !Task.isCancelled else { return }
-                        onAction(.cooldownExpired)
-                    }
-                } else if showWrongAnswerFeedback {
-                    Text("Incorrect answer. Try again.")
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-
-                HStack(spacing: 8) {
-                    TextField("Answer", text: $answerText)
-                        #if !os(tvOS) && !os(watchOS)
-                    .textFieldStyle(.roundedBorder)
-                        #endif
-                        #if os(iOS) || os(tvOS) || os(visionOS)
-                    .keyboardType(allowsNegativeAnswers ? .numbersAndPunctuation : .numberPad)
-                    #endif
-                    .autocorrectionDisabled()
-                    .disabled(gate.isInCooldown)
-                    .onSubmit(submitAnswer)
-                    .accessibilityLabel("Answer")
-                    .accessibilityHint("Enter the number that solves the math problem.")
-
-                    Button(action: regenerate) {
-                        Label("New problem", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                    .disabled(!gate.canRegenerate)
-                    .accessibilityLabel("New problem")
-                    .accessibilityHint("Generates a different math problem.")
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        cancelButton(fillsWidth: false)
-                        Spacer()
-                        submitButton(fillsWidth: false)
-                    }
-
-                    VStack(spacing: 8) {
-                        submitButton(fillsWidth: true)
-                        cancelButton(fillsWidth: true)
-                    }
-                }
+        ViewThatFits(in: .vertical) {
+            sheetBody
+            ScrollView {
+                sheetBody
             }
-            .padding(sheetPadding)
         }
         #if os(macOS)
         .frame(minWidth: 320)
@@ -282,12 +211,8 @@ private struct ParentalGateSheetContent: View {
         .onChange(of: gate.challenge) { _, _ in
             answerText = ""
         }
-        .onChange(of: gate.attempts) { previous, current in
-            if current > previous && !gate.isInCooldown {
-                showWrongAnswerFeedback = true
-            } else if current == 0 {
-                showWrongAnswerFeedback = false
-            }
+        .onChange(of: gate.rejectionCount) { _, _ in
+            showWrongAnswerFeedback = !gate.isInCooldown
         }
         .onChange(of: gate.isInCooldown) { _, inCooldown in
             if inCooldown {
@@ -299,6 +224,81 @@ private struct ParentalGateSheetContent: View {
                 showWrongAnswerFeedback = false
             }
         }
+    }
+
+    private var sheetBody: some View {
+        VStack(alignment: .leading, spacing: sectionSpacing) {
+            Text("Ask a Parent")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            if !gate.isInCooldown, let challenge = gate.challenge {
+                Text("What is \(challenge.prompt)?")
+                    .font(.title2.monospacedDigit())
+                    .fontWeight(.semibold)
+            }
+
+            if gate.isInCooldown, let cooldownUntil = gate.cooldownUntil {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let seconds = parentalGateCooldownSeconds(
+                        until: cooldownUntil,
+                        now: context.date
+                    )
+                    if seconds > 0 {
+                        Text("Too many incorrect attempts. Try again in \(seconds)s.")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    } else {
+                        Text("Too many incorrect attempts. Try again in a moment.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else if showWrongAnswerFeedback {
+                Text("Incorrect answer. Try again.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+
+            HStack(spacing: 8) {
+                TextField("Answer", text: $answerText)
+                    #if !os(tvOS) && !os(watchOS)
+                .textFieldStyle(.roundedBorder)
+                    #endif
+                    #if os(iOS) || os(tvOS) || os(visionOS)
+                .keyboardType(allowsNegativeAnswers ? .numbersAndPunctuation : .numberPad)
+                #endif
+                .autocorrectionDisabled()
+                .disabled(gate.isInCooldown)
+                .onSubmit(submitAnswer)
+                .accessibilityLabel("Answer")
+                .accessibilityHint("Enter the number that solves the math problem.")
+
+                Button(action: regenerate) {
+                    Label("New problem", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(!gate.canRegenerate)
+                .accessibilityLabel("New problem")
+                .accessibilityHint("Generates a different math problem.")
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    cancelButton(fillsWidth: false)
+                    Spacer()
+                    submitButton(fillsWidth: false)
+                }
+
+                VStack(spacing: 8) {
+                    submitButton(fillsWidth: true)
+                    cancelButton(fillsWidth: true)
+                }
+            }
+        }
+        .padding(sheetPadding)
     }
 
     private func cancelButton(fillsWidth: Bool) -> some View {
@@ -334,6 +334,7 @@ private struct ParentalGateSheetContent: View {
     }
 
     private func regenerate() {
+        showWrongAnswerFeedback = false
         onAction(.regenerateChallenge)
     }
 

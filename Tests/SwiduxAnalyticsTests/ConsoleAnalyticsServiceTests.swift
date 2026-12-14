@@ -123,4 +123,33 @@ struct ConsoleAnalyticsServiceTests {
         await console.track(AnalyticsEvent("deep_finite", ["v": deepFinite]))
         await console.track(AnalyticsEvent("deep_nan", ["v": deepNaN]))
     }
+
+    @Test("console description and non-finite scan survive 32^8 copy-on-write trees and UTF-8 byte cap")
+    func exponentialCoWTreeAndByteCap() async {
+        var cowNode: AnalyticsValue = .double(.nan)
+        for _ in 0..<8 {
+            cowNode = .array(Array(repeating: cowNode, count: 32))
+        }
+        let clock = ContinuousClock()
+        let start = clock.now
+        let rendered = consoleAnalyticsDescription(cowNode)
+        var props: [String: AnalyticsValue] = [:]
+        for idx in 0..<8 {
+            props["k\(idx)"] = cowNode
+        }
+        let console = ConsoleAnalyticsService()
+        await console.track(AnalyticsEvent("cow_bomb", props))
+        let elapsed = clock.now - start
+
+        #expect(elapsed < .seconds(2))
+        #expect(rendered.count <= 5_000)
+        #expect(rendered.contains("<truncated>") || rendered.contains("<max-depth>") || rendered.contains("nan"))
+
+        // High-byte scalar cluster is capped cleanly under maxConsoleUTF8Bytes (16,384).
+        let tallCluster = "a" + String(repeating: "\u{0301}", count: 31)
+        let bombText = String(repeating: tallCluster, count: 400)
+        let sanitizedBomb = sanitizeConsoleText(bombText)
+        #expect(sanitizedBomb.utf8.count <= 16_384)
+        #expect(sanitizedBomb.hasSuffix("\u{2026}"))
+    }
 }

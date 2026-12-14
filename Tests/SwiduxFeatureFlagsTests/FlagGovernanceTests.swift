@@ -213,4 +213,31 @@ struct FlagGovernanceTests {
         )
         #expect(FlagGovernance.expirationReport([extremeExpired], asOf: Self.now) != nil)
     }
+
+    @Test("NaN expiry dates sort deterministically before finite dates and render explicit invalid-date message")
+    func nanExpiryDatesSortSafelyAndRenderInvalidDate() throws {
+        let nanFlagB = FlagDescriptor.bool(
+            BoolFlag("nan_b"),
+            owner: "core",
+            expires: Date(timeIntervalSinceReferenceDate: .nan),
+            purpose: "corrupt b"
+        )
+        let nanFlagA = FlagDescriptor.bool(
+            BoolFlag("nan_a"),
+            owner: "core",
+            expires: Date(timeIntervalSinceReferenceDate: .nan),
+            purpose: "corrupt a"
+        )
+        let expiredFinite = Self.expiredLongAgo
+        let validFuture = Self.current
+        let manifest = [expiredFinite, nanFlagB, validFuture, nanFlagA]
+
+        let sorted = FlagGovernance.expired(in: manifest, asOf: Self.now)
+        #expect(sorted.map(\.key) == ["nan_a", "nan_b", "max"])
+
+        let report = try #require(FlagGovernance.expirationReport(manifest, asOf: Self.now))
+        #expect(report.contains("nan_a"))
+        #expect(report.contains("expired (invalid date)"))
+        #expect(!report.contains("\(Int(Int32.max))d ago"))
+    }
 }

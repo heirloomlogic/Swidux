@@ -298,7 +298,16 @@ public enum FlagGovernance {
                 guard expiryInterval.isFinite, nowInterval.isFinite else { return true }
                 return now >= descriptor.expires
             }
-            .sorted { $0.expires < $1.expires }
+            .sorted { lhs, rhs in
+                let leftInterval = lhs.expires.timeIntervalSinceReferenceDate
+                let rightInterval = rhs.expires.timeIntervalSinceReferenceDate
+                if leftInterval.isNaN || rightInterval.isNaN {
+                    if leftInterval.isNaN != rightInterval.isNaN { return leftInterval.isNaN }
+                    return lhs.key < rhs.key
+                }
+                if leftInterval != rightInterval { return leftInterval < rightInterval }
+                return lhs.key < rhs.key
+            }
     }
 
     /// A human-readable report naming every expired flag and its owner, or
@@ -312,13 +321,15 @@ public enum FlagGovernance {
         guard !expired.isEmpty else { return nil }
 
         let lines = expired.map { descriptor -> String in
+            let expiryInterval = descriptor.expires.timeIntervalSinceReferenceDate
             let elapsedSeconds = now.timeIntervalSince(descriptor.expires)
-            let days: Int =
-                if elapsedSeconds.isFinite {
-                    Int(clamping: Int64(max(0.0, min(elapsedSeconds / 86_400, Double(Int32.max)))))
-                } else {
-                    Int(Int32.max)
-                }
+            guard expiryInterval.isFinite, elapsedSeconds.isFinite else {
+                return "• \(descriptor.key) — owner: \(descriptor.owner) — "
+                    + "expired (invalid date) — \(descriptor.purpose)"
+            }
+            let days = Int(
+                clamping: Int64(max(0.0, min(elapsedSeconds / 86_400, Double(Int32.max))))
+            )
             return "• \(descriptor.key) — owner: \(descriptor.owner) — "
                 + "expired \(days)d ago — \(descriptor.purpose)"
         }

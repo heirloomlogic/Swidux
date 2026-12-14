@@ -81,16 +81,35 @@ public struct ConsoleAnalyticsService: AnalyticsService {
     }
 
     private func warnIfNonFiniteDoubles(in properties: [String: AnalyticsValue], context: String) {
-        for (key, value) in properties where value.containsNonFiniteDouble {
-            let safeKey = sanitizeConsoleText(key)
+        var scanBudget = maxNonFiniteBagScanNodes
+        var emitted = 0
+        var extra = 0
+        for (key, value) in properties.sorted(by: { $0.key < $1.key }) {
+            guard scanBudget > 0 else { break }
+            if value.containsNonFiniteDouble(nodeBudget: &scanBudget) {
+                if emitted < 5 {
+                    let safeKey = sanitizeConsoleText(key)
+                    logger.warning(
+                        "Analytics \(context, privacy: .public) contains non-finite Double for key '\(safeKey, privacy: .public)'."
+                    )
+                    emitted += 1
+                } else {
+                    extra += 1
+                }
+            }
+        }
+        if extra > 0 {
             logger.warning(
-                "Analytics \(context, privacy: .public) contains non-finite Double for key '\(safeKey, privacy: .public)'."
+                "Analytics \(context, privacy: .public) contains \(extra) additional key(s) with non-finite Double values."
             )
         }
     }
 }
 
 private let maxConsoleStringLength = 512
+private let maxConsoleUTF8Bytes = 16_384
+private let maxNonFiniteScanNodes = 1_024
+private let maxNonFiniteBagScanNodes = 4_096
 
 /// Escapes newlines/control characters and caps rendered length so console log
 /// lines cannot be forged or flooded by arbitrary event values, without splitting
@@ -101,20 +120,41 @@ func sanitizeConsoleText(_ text: String) -> String {
     {
         return text
     }
-    var kept: [(text: String, width: Int)] = []
-    kept.reserveCapacity(min(text.utf8.count, maxConsoleStringLength))
+    var output = ""
+    output.reserveCapacity(min(text.utf8.count, maxConsoleStringLength))
     var totalWidth = 0
+    var totalBytes = 0
+    var rollbackEnd = output.startIndex
 
-    func push(_ tokenText: String, width: Int) -> String? {
-        if totalWidth + width > maxConsoleStringLength {
-            while totalWidth + 1 > maxConsoleStringLength, let popped = kept.popLast() {
-                totalWidth -= popped.width
-            }
-            return kept.map(\.text).joined() + "\u{2026}"
+    func appendToken(_ token: String, width: Int) -> Bool {
+        let tokenBytes = token.utf8.count
+        if totalWidth + width > maxConsoleStringLength || totalBytes + tokenBytes > maxConsoleUTF8Bytes {
+            return false
         }
-        kept.append((tokenText, width))
+        output.append(token)
         totalWidth += width
-        return nil
+        totalBytes += tokenBytes
+        if totalWidth + 1 <= maxConsoleStringLength && totalBytes + 3 <= maxConsoleUTF8Bytes {
+            rollbackEnd = output.endIndex
+        }
+        return true
+    }
+
+    func finishTruncated() -> String {
+        if rollbackEnd < output.endIndex {
+            output.removeSubrange(rollbackEnd..<output.endIndex)
+        }
+        output.append("\u{2026}")
+        return output
+    }
+
+    func appendNonControl(_ scalars: inout String.UnicodeScalarView) -> Bool {
+        guard !scalars.isEmpty else { return true }
+        for ch in String(scalars) where !appendToken(String(ch), width: 1) {
+            return false
+        }
+        scalars.removeAll()
+        return true
     }
 
     for character in text {
@@ -123,31 +163,22 @@ func sanitizeConsoleText(_ text: String) -> String {
             let token =
                 boundedScalars.endIndex != character.unicodeScalars.endIndex
                 ? String(boundedScalars) : String(character)
-            if let truncated = push(token, width: 1) { return truncated }
+            if !appendToken(token, width: 1) { return finishTruncated() }
             continue
         }
         var nonControlScalars = String.UnicodeScalarView()
         for scalar in boundedScalars {
             if let replacement = controlScalarReplacement(scalar) {
-                if !nonControlScalars.isEmpty {
-                    for ch in String(nonControlScalars) {
-                        if let truncated = push(String(ch), width: 1) { return truncated }
-                    }
-                    nonControlScalars.removeAll()
-                }
-                if let truncated = push(replacement, width: replacement.count) { return truncated }
+                if !appendNonControl(&nonControlScalars) { return finishTruncated() }
+                if !appendToken(replacement, width: replacement.count) { return finishTruncated() }
             } else {
                 nonControlScalars.append(scalar)
             }
         }
-        if !nonControlScalars.isEmpty {
-            for ch in String(nonControlScalars) {
-                if let truncated = push(String(ch), width: 1) { return truncated }
-            }
-        }
+        if !appendNonControl(&nonControlScalars) { return finishTruncated() }
     }
 
-    return kept.map(\.text).joined()
+    return output
 }
 
 private func controlScalarReplacement(_ scalar: UnicodeScalar) -> String? {
@@ -168,18 +199,32 @@ private func controlScalarReplacement(_ scalar: UnicodeScalar) -> String? {
 
 private let maxConsoleNestingDepth = 8
 private let maxConsoleCollectionItems = 32
+private let maxConsoleRenderNodes = 256
+private let maxConsoleRenderChars = 4_096
+
+private struct ConsoleRenderBudget {
+    var remainingNodes = maxConsoleRenderNodes
+    var remainingChars = maxConsoleRenderChars
+}
 
 extension AnalyticsValue {
     fileprivate var containsNonFiniteDouble: Bool {
+        var budget = maxNonFiniteScanNodes
+        return containsNonFiniteDouble(nodeBudget: &budget)
+    }
+
+    fileprivate func containsNonFiniteDouble(nodeBudget remainingNodes: inout Int) -> Bool {
         var stack = [self]
         while let current = stack.popLast() {
+            guard remainingNodes > 0 else { return false }
+            remainingNodes -= 1
             switch current {
             case .double(let value):
                 if !value.isFinite { return true }
             case .array(let elements):
-                stack.append(contentsOf: elements)
+                stack.append(contentsOf: elements.prefix(remainingNodes))
             case .dict(let dict):
-                stack.append(contentsOf: dict.values)
+                stack.append(contentsOf: dict.values.prefix(remainingNodes))
             case .string, .int, .bool, .date, .null:
                 break
             }
@@ -189,41 +234,72 @@ extension AnalyticsValue {
 }
 
 /// Renders a single ``AnalyticsValue`` as a human-readable string for console
-/// output. Dictionary keys are sorted so output is deterministic; nesting and
-/// collection length are bounded to avoid log flooding.
+/// output. Dictionary keys are sorted so output is deterministic; nesting,
+/// collection length, node count, and total output length are bounded to avoid log flooding.
 func consoleAnalyticsDescription(_ value: AnalyticsValue, depth: Int = 0) -> String {
-    guard depth < maxConsoleNestingDepth else { return "<max-depth>" }
+    var budget = ConsoleRenderBudget()
+    return renderConsoleValue(value, depth: depth, budget: &budget)
+}
+
+private func renderConsoleValue(
+    _ value: AnalyticsValue,
+    depth: Int,
+    budget: inout ConsoleRenderBudget
+) -> String {
+    guard budget.remainingNodes > 0, budget.remainingChars > 0 else { return "<truncated>" }
+    budget.remainingNodes -= 1
+
+    func consume(_ text: String) -> String {
+        budget.remainingChars = max(0, budget.remainingChars - text.count)
+        return text
+    }
+
+    guard depth < maxConsoleNestingDepth else { return consume("<max-depth>") }
+
     switch value {
     case .string(let string):
-        return sanitizeConsoleText(string)
+        return consume(sanitizeConsoleText(string))
     case .int(let int):
-        return String(int)
+        return consume(String(int))
     case .double(let double):
-        return String(double)
+        return consume(String(double))
     case .bool(let bool):
-        return bool ? "true" : "false"
+        return consume(bool ? "true" : "false")
     case .date(let date):
-        return date.ISO8601Format()
+        return consume(date.ISO8601Format())
     case .null:
-        return "null"
+        return consume("null")
     case .array(let elements):
-        let shown = elements.prefix(maxConsoleCollectionItems).map {
-            consoleAnalyticsDescription($0, depth: depth + 1)
+        var shown: [String] = []
+        for element in elements.prefix(maxConsoleCollectionItems) {
+            if budget.remainingNodes <= 0 || budget.remainingChars <= 0 { break }
+            if !shown.isEmpty {
+                budget.remainingChars = max(0, budget.remainingChars - 2)
+            }
+            shown.append(renderConsoleValue(element, depth: depth + 1, budget: &budget))
         }
         let remaining = elements.count - shown.count
-        let body =
-            shown.joined(separator: ", ")
-            + (remaining > 0 ? ", \u{2026}(+\(remaining) more)" : "")
+        let suffix = remaining > 0 ? "\(shown.isEmpty ? "" : ", ")\u{2026}(+\(remaining) more)" : ""
+        let body = shown.joined(separator: ", ") + suffix
+        budget.remainingChars = max(0, budget.remainingChars - 2 - suffix.count)
         return "[" + body + "]"
     case .dict(let dict):
         let sorted = dict.sorted { $0.key < $1.key }
-        let shown = sorted.prefix(maxConsoleCollectionItems).map {
-            "\(sanitizeConsoleText($0.key)): \(consoleAnalyticsDescription($0.value, depth: depth + 1))"
+        var shown: [String] = []
+        for (key, element) in sorted.prefix(maxConsoleCollectionItems) {
+            if budget.remainingNodes <= 0 || budget.remainingChars <= 0 { break }
+            if !shown.isEmpty {
+                budget.remainingChars = max(0, budget.remainingChars - 2)
+            }
+            let safeKey = sanitizeConsoleText(key)
+            budget.remainingChars = max(0, budget.remainingChars - safeKey.count - 2)
+            let renderedValue = renderConsoleValue(element, depth: depth + 1, budget: &budget)
+            shown.append("\(safeKey): \(renderedValue)")
         }
         let remaining = sorted.count - shown.count
-        let body =
-            shown.joined(separator: ", ")
-            + (remaining > 0 ? ", \u{2026}(+\(remaining) more)" : "")
+        let suffix = remaining > 0 ? "\(shown.isEmpty ? "" : ", ")\u{2026}(+\(remaining) more)" : ""
+        let body = shown.joined(separator: ", ") + suffix
+        budget.remainingChars = max(0, budget.remainingChars - 2 - suffix.count)
         return "{" + body + "}"
     }
 }
@@ -233,10 +309,19 @@ func consoleAnalyticsDescription(_ value: AnalyticsValue, depth: Int = 0) -> Str
 func consoleAnalyticsPropertiesDescription(_ properties: [String: AnalyticsValue]) -> String {
     guard !properties.isEmpty else { return "{}" }
     let sorted = properties.sorted { $0.key < $1.key }
-    let shown = sorted.prefix(maxConsoleCollectionItems).map {
-        "\(sanitizeConsoleText($0.key))=\(consoleAnalyticsDescription($0.value, depth: 0))"
+    var budget = ConsoleRenderBudget()
+    var shown: [String] = []
+    for (key, element) in sorted.prefix(maxConsoleCollectionItems) {
+        if budget.remainingNodes <= 0 || budget.remainingChars <= 0 { break }
+        if !shown.isEmpty {
+            budget.remainingChars = max(0, budget.remainingChars - 2)
+        }
+        let safeKey = sanitizeConsoleText(key)
+        budget.remainingChars = max(0, budget.remainingChars - safeKey.count - 1)
+        let renderedValue = renderConsoleValue(element, depth: 0, budget: &budget)
+        shown.append("\(safeKey)=\(renderedValue)")
     }
     let remaining = sorted.count - shown.count
-    return shown.joined(separator: ", ")
-        + (remaining > 0 ? ", \u{2026}(+\(remaining) more)" : "")
+    let suffix = remaining > 0 ? "\(shown.isEmpty ? "" : ", ")\u{2026}(+\(remaining) more)" : ""
+    return shown.joined(separator: ", ") + suffix
 }

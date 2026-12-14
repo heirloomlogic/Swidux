@@ -132,7 +132,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
     }
 
     private func syncIdentity(into state: inout RootState) {
-        let deviceID = state[keyPath: deviceIDKeyPath]
+        let deviceID = FeatureFlagsState.normalizedIdentity(state[keyPath: deviceIDKeyPath]) ?? ""
         if state[keyPath: stateKeyPath].resolvedDeviceID != deviceID {
             state[keyPath: stateKeyPath].resolvedDeviceID = deviceID
         }
@@ -158,6 +158,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             return startRefresh(state: &state)
 
         case .refreshSucceeded(let config, let fetchedAt):
+            refreshGeneration.active &+= 1
             if !config.isValid, let errorMessage = config.validationErrorMessage() {
                 logger.error("\(errorMessage, privacy: .public)")
                 state.isFetching = false
@@ -181,17 +182,22 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
             }
 
         case .refreshFailed(let message):
+            refreshGeneration.active &+= 1
             state.lastFetchError = message
             state.isFetching = false
             return nil
 
         case .refreshCancelled:
+            refreshGeneration.active &+= 1
             state.isFetching = false
             return nil
 
         case .setLocalOverride(let key, let value):
             guard value.isFinite else {
-                logger.warning("Refusing non-finite Double override for flag '\(key, privacy: .public)'.")
+                let safeKey = FeatureFlagsConfig.sanitizeDiagnostic(key)
+                logger.warning(
+                    "Refusing non-finite Double override for flag '\(safeKey, privacy: .public)'."
+                )
                 return nil
             }
             state.localOverrides[key] = value
@@ -218,6 +224,7 @@ public final class FeatureFlagsPlugin<RootState, RootAction: Sendable>: SwiduxPl
         case .resetExposures:
             rollbackPendingExposures()
             exposedByIdentity.removeAll()
+            state.exposureEpoch &+= 1
             return nil
         }
     }

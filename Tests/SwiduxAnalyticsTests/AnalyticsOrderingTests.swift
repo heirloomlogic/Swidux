@@ -1,4 +1,5 @@
 import Swidux
+import Synchronization
 import Testing
 
 @testable import SwiduxAnalytics
@@ -211,6 +212,82 @@ extension AnalyticsPluginTests {
         #expect(log == ["consent(false)", "consent(true)", "reset", "flush"])
     }
 
+    @Test("cancel() during slow opt-in hook preserves ordering before opt-out and protects in-flight reset")
+    func cancelPreservesConsentOrderAndInFlightReset() async {
+        let service = RecordingAnalyticsService()
+        let optInEntered = AsyncStream<Void>.makeStream()
+        let optInRelease = AsyncStream<Void>.makeStream()
+        let events = Mutex<[String]>([])
+        let plugin = makePlugin(
+            service: service,
+            onConsentChange: { optedOut in
+                events.withLock { $0.append("start(\(optedOut))") }
+                if !optedOut {
+                    optInEntered.continuation.yield()
+                    for await _ in optInRelease.stream { break }
+                }
+                await service.setOptedOut(optedOut)
+                events.withLock { $0.append("end(\(optedOut))") }
+            }
+        )
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(false)))
+        for await _ in optInEntered.stream { break }
+
+        // Cancelling effects mid opt-in hook must not let a subsequent opt-out overtake it.
+        plugin.cancel()
+        _ = plugin.reduce(state: &state, action: .analytics(.setOptedOut(true)))
+        #expect(events.withLock { $0 } == ["start(false)"])
+
+        optInRelease.continuation.yield()
+        await plugin.flush()
+        let consentOrder = events.withLock { $0 }
+        #expect(consentOrder == ["start(false)", "end(false)", "start(true)", "end(true)"])
+
+        // An in-flight reset is never cancelled by plugin.cancel().
+        let resetService = InFlightResetCancelsService()
+        let resetPlugin = makePlugin(service: resetService)
+        var resetState = TestState()
+        _ = resetPlugin.reduce(state: &resetState, action: .analytics(.reset))
+        await resetService.waitUntilStarted()
+        resetPlugin.cancel()
+        await resetService.release()
+        let resetCancelled = await resetService.wasCancelled
+        #expect(resetCancelled == false)
+    }
+
+    @Test("Evicting unconfirmed identify from ServiceCallQueue triggers resync on next auto-identify")
+    func evictingUnconfirmedIdentifyTriggersResync() async {
+        let stalledService = StallingAnalyticsService()
+        let plugin = makePlugin(
+            service: stalledService,
+            identity: AnalyticsIdentity<TestState>(userID: \.userID)
+        )
+        var state = TestState()
+        _ = plugin.reduce(state: &state, action: .analytics(.track(AnalyticsEvent("blocker"))))
+        await stalledService.trackStarted()
+
+        state.userID = "user-evicted"
+        plugin.afterReduce(state: &state, action: .unrelated)
+        #expect(state.analytics.lastIdentifiedUserID == "user-evicted")
+
+        // Overflow identity queue past identityCapacity (1,000) with .alias calls so unconfirmed identify drops.
+        for index in 0..<ServiceCallQueue.identityCapacity {
+            _ = plugin.reduce(
+                state: &state,
+                action: .analytics(.alias(newID: "alias-\(index)", previousID: nil))
+            )
+        }
+
+        // Next auto-identify must notice eviction and re-queue identify("user-evicted").
+        plugin.afterReduce(state: &state, action: .unrelated)
+        await stalledService.release()
+        await plugin.flush()
+
+        let identified = await stalledService.recorder.identifiedUserIDs
+        #expect(identified == ["user-evicted"])
+    }
+
     @Test("Events following opt-in wait for the SDK consent hook")
     func optInWaitsForConsent() async {
         let service = RecordingAnalyticsService()
@@ -232,4 +309,45 @@ extension AnalyticsPluginTests {
         await plugin.flush()
         #expect(await service.trackedEvents.map(\.name) == ["after opt-in"])
     }
+}
+
+private actor InFlightResetCancelsService: AnalyticsService {
+    private var started = false
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+    private(set) var wasCancelled = false
+
+    func waitUntilStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { startedWaiter = $0 }
+    }
+
+    func release() {
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+    }
+
+    func track(_ event: AnalyticsEvent) async {}
+    func identify(userID: String, properties: [String: AnalyticsValue]) async {}
+    func alias(newID: String, previousID: String?) async {}
+
+    func reset() async {
+        started = true
+        startedWaiter?.resume()
+        startedWaiter = nil
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { releaseWaiter = $0 }
+        } onCancel: {
+            Task { await self.markCancelled() }
+        }
+        if Task.isCancelled {
+            wasCancelled = true
+        }
+    }
+
+    private func markCancelled() {
+        wasCancelled = true
+    }
+
+    func flush() async {}
 }

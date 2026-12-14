@@ -171,7 +171,7 @@ struct ParentalGateHardeningTests {
         #expect(expired.cooldownUntil == nil)
     }
 
-    @Test("Duplicate request keeps the active challenge while switching reason generates a new one")
+    @Test("Duplicate request and switching reason preserve the active unattempted challenge")
     func duplicateRequestPreservesChallenge() {
         let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
             state: \.parentalGate,
@@ -187,10 +187,11 @@ struct ParentalGateHardeningTests {
         _ = plugin.reduce(state: &state, action: .parentalGate(.request(reason: "purchase")))
         #expect(state.parentalGate.challenge == initial)
 
-        // With a distinct reason the gate switches `pendingReason` and picks a challenge.
+        // With a distinct reason the gate switches `pendingReason` while retaining
+        // the unattempted challenge so reason switching cannot farm easier problems.
         _ = plugin.reduce(state: &state, action: .parentalGate(.request(reason: "settings")))
         #expect(state.parentalGate.pendingReason == "settings")
-        #expect(state.parentalGate.challenge != nil)
+        #expect(state.parentalGate.challenge == initial)
     }
 
     @Test("Regenerate respects active cooldown and seeks a distinct challenge otherwise")
@@ -384,7 +385,10 @@ struct ParentalGateHardeningTests {
                 now: now
             ) == Int.max
         )
-        #expect(parentalGateCooldownSeconds(until: .distantFuture, now: now) > 60_000_000_000)
+        #expect(
+            parentalGateCooldownSeconds(until: .distantFuture, now: now)
+                >= min(Int.max, Int(clamping: Int64(60_000_000_000)))
+        )
         #expect(parentalGateCooldownSeconds(until: .distantPast, now: now) == 0)
     }
 
@@ -513,20 +517,21 @@ struct ParentalGateHardeningTests {
         // Second regenerate hits cap and keeps challenge unchanged.
         try testStore.send(.parentalGate(.regenerateChallenge))
 
-        // Dismiss + re-request must not reset regenerations!
+        // Dismiss + re-request must retain both `regenerations` and the unattempted challenge.
+        let unattempted = MathChallenge(left: 12, right: 2, op: .plus)
         try testStore.send(.parentalGate(.dismiss)) {
             $0.parentalGate.pendingReason = nil
             $0.parentalGate.challenge = nil
         }
         try testStore.send(.parentalGate(.request(reason: "buy"))) {
             $0.parentalGate.pendingReason = "buy"
-            $0.parentalGate.challenge = MathChallenge(left: 13, right: 3, op: .plus)
+            $0.parentalGate.challenge = unattempted
         }
         #expect(!testStore.store.observer.parentalGate.canRegenerate)
         try testStore.send(.parentalGate(.regenerateChallenge))
 
-        // Answering correctly resets regenerations back to 0.
-        try testStore.send(.parentalGate(.submitAnswer(16))) {
+        // Answering the retained challenge correctly resets regenerations back to 0.
+        try testStore.send(.parentalGate(.submitAnswer(unattempted.expected))) {
             $0.parentalGate.pendingReason = nil
             $0.parentalGate.challenge = nil
             $0.parentalGate.regenerations = 0
@@ -534,5 +539,165 @@ struct ParentalGateHardeningTests {
         try await testStore.receive(.parentalGate(.answerAccepted(reason: "buy")))
         #expect(testStore.store.observer.parentalGate.canRegenerate)
         try await testStore.finish()
+    }
+
+    @Test("regenerations and activeChallenge persist across relaunch and lazy hydration merges unreadable keychain")
+    func persistedRegenerationsActiveChallengeAndLazyRehydration() async throws {
+        let index = Mutex(0)
+        let rotatingSource = ParentalChallengeSource {
+            let n = index.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            return MathChallenge(left: 20 + n, right: n, op: .plus)
+        }
+        let kv = InMemoryKeyValueStore()
+        let fixedNow = Date(timeIntervalSince1970: 2_000_000)
+
+        let plugin1 = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let a) = $0 { a } else { nil } },
+            challengeSource: rotatingSource,
+            attemptLimit: 3,
+            cooldown: .seconds(30),
+            maxRegenerations: 1,
+            now: { fixedNow },
+            keyValueStore: kv
+        )
+        let store1 = makeStore(plugin: plugin1)
+        defer { store1.cancelEffects() }
+        store1.send(.parentalGate(.request(reason: "buy")))
+        store1.send(.parentalGate(.regenerateChallenge))
+        let persistedChallenge = store1.parentalGate.challenge
+        await store1.flush()
+
+        #expect(kv.value(.parentalGateLockout)?.regenerations == 1)
+        #expect(kv.value(.parentalGateLockout)?.activeChallenge == persistedChallenge)
+
+        // Simulate relaunch: regenerated challenge and used regeneration count survive.
+        let hydrated = ParentalGateState.hydrated(from: kv, now: fixedNow)
+        #expect(hydrated.regenerations == 1)
+        let plugin2 = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let a) = $0 { a } else { nil } },
+            challengeSource: rotatingSource,
+            attemptLimit: 3,
+            cooldown: .seconds(30),
+            maxRegenerations: 1,
+            now: { fixedNow },
+            keyValueStore: kv
+        )
+        let store2 = makeStore(
+            initialState: GateHostState(parentalGate: hydrated),
+            plugin: plugin2
+        )
+        defer { store2.cancelEffects() }
+        store2.send(.parentalGate(.request(reason: "settings")))
+        #expect(store2.parentalGate.challenge == persistedChallenge)
+        #expect(!store2.observer.parentalGate.canRegenerate)
+
+        // Solving clears the persisted lockout key completely.
+        store2.send(.parentalGate(.submitAnswer(persistedChallenge?.expected ?? 0)))
+        await store2.flush()
+        #expect(!kv.contains(.parentalGateLockout))
+
+        // Lazy rehydration when keychain starts unreadable must not clobber stored lockout.
+        let lockableKV = LockableSecureKeyValueStore()
+        let storedCooldown = fixedNow.addingTimeInterval(25)
+        let storedChallenge = MathChallenge(left: 33, right: 7, op: .plus)
+        lockableKV.setValue(
+            ParentalGateLockout(
+                ParentalGateState(
+                    challenge: storedChallenge,
+                    attempts: 2,
+                    cooldownUntil: storedCooldown,
+                    regenerations: 1
+                )
+            ),
+            for: .parentalGateLockout
+        )
+        lockableKV.setLocked(true)
+
+        let deferred = ParentalGateState.hydrated(from: lockableKV, now: fixedNow)
+        #expect(deferred.needsHydrationRetry == true)
+
+        let lazyPlugin = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let a) = $0 { a } else { nil } },
+            challengeSource: rotatingSource,
+            attemptLimit: 3,
+            cooldown: .seconds(30),
+            maxRegenerations: 1,
+            now: { fixedNow },
+            keyValueStore: lockableKV
+        )
+        var lazyState = GateHostState(parentalGate: deferred)
+        _ = lazyPlugin.reduce(state: &lazyState, action: .parentalGate(.request(reason: "buy")))
+        #expect(lazyState.parentalGate.needsHydrationRetry == true)
+
+        // Unlock keychain: next dispatch lazily re-hydrates persisted attempts/cooldown/regenerations.
+        lockableKV.setLocked(false)
+        lazyState.parentalGate.challenge = nil
+        lazyState.parentalGate.retainedChallenge = nil
+        _ = lazyPlugin.reduce(state: &lazyState, action: .parentalGate(.request(reason: "buy")))
+        #expect(lazyState.parentalGate.needsHydrationRetry == false)
+        #expect(lazyState.parentalGate.attempts == 2)
+        #expect(lazyState.parentalGate.cooldownUntil == storedCooldown)
+        #expect(lazyState.parentalGate.regenerations == 1)
+        #expect(lazyState.parentalGate.challenge == storedChallenge)
+    }
+
+    @Test("rejectionCount increments monotonically on wrong answer even when cooldown is zero")
+    func rejectionCountIncrementsWithZeroCooldown() {
+        let fixedChallenge = MathChallenge(left: 2, right: 3, op: .plus)
+        let plugin = ParentalGatePlugin<GateHostState, GateHostAction>(
+            state: \.parentalGate,
+            action: GateHostAction.parentalGate,
+            extractAction: { if case .parentalGate(let a) = $0 { a } else { nil } },
+            challengeSource: .fixed(fixedChallenge),
+            attemptLimit: 1,
+            cooldown: .zero
+        )
+        var state = GateHostState()
+        _ = plugin.reduce(state: &state, action: .parentalGate(.request(reason: "buy")))
+        #expect(state.parentalGate.rejectionCount == 0)
+
+        _ = plugin.reduce(state: &state, action: .parentalGate(.submitAnswer(999)))
+        #expect(state.parentalGate.attempts == 0)
+        #expect(state.parentalGate.rejectionCount == 1)
+
+        _ = plugin.reduce(state: &state, action: .parentalGate(.submitAnswer(999)))
+        #expect(state.parentalGate.attempts == 0)
+        #expect(state.parentalGate.rejectionCount == 2)
+    }
+}
+
+private final class LockableSecureKeyValueStore: SecureKeyValueStore, Sendable {
+    private let backing = InMemoryKeyValueStore()
+    private let locked = Mutex(false)
+
+    func setLocked(_ isLocked: Bool) {
+        locked.withLock { $0 = isLocked }
+    }
+
+    func lookup<Value>(_ key: KVKey<Value>) -> KeyValueLookupResult<Value> {
+        locked.withLock { $0 } ? .unreadable : backing.lookup(key)
+    }
+
+    @discardableResult
+    func setValue<Value>(_ value: Value?, for key: KVKey<Value>) -> Bool {
+        locked.withLock { $0 } ? false : backing.setValue(value, for: key)
+    }
+
+    @discardableResult
+    func removeValue<Value>(for key: KVKey<Value>) -> Bool {
+        locked.withLock { $0 } ? false : backing.removeValue(for: key)
+    }
+
+    func contains<Value>(_ key: KVKey<Value>) -> Bool {
+        locked.withLock { $0 } ? false : backing.contains(key)
     }
 }
