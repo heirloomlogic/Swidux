@@ -4,6 +4,11 @@
 
 # Swidux
 
+> [!WARNING]
+> **This repository is archived and read-only.**
+>
+> Swidux is no longer actively maintained. Existing releases remain available on GitHub for reference, and no further updates or releases are planned.
+
 **Redux-style state management for SwiftUI.** State lives in one observable store, mutations go through reducers, and side effects run as async closures. Macros generate the observability boilerplate. Built-in `UndoPlugin` handles undo/redo, and optional plugins ship ready-made paywalls, version killswitches, parental gates, analytics, and feature flags.
 
 [![Swift 6.2](https://img.shields.io/badge/Swift-6.2-orange.svg)](https://swift.org)
