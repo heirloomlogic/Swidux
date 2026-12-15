@@ -101,37 +101,37 @@ struct SemanticVersionTests {
     }
 
     @Test("ordering by patch")
-    func orderingByPatch() {
-        let a = SemanticVersion("1.0.0")!
-        let b = SemanticVersion("1.0.1")!
+    func orderingByPatch() throws {
+        let a = try #require(SemanticVersion("1.0.0"))
+        let b = try #require(SemanticVersion("1.0.1"))
         #expect(a < b)
     }
 
     @Test("ordering by minor")
-    func orderingByMinor() {
-        let a = SemanticVersion("1.0.9")!
-        let b = SemanticVersion("1.1.0")!
+    func orderingByMinor() throws {
+        let a = try #require(SemanticVersion("1.0.9"))
+        let b = try #require(SemanticVersion("1.1.0"))
         #expect(a < b)
     }
 
     @Test("ordering by major")
-    func orderingByMajor() {
-        let a = SemanticVersion("1.9.9")!
-        let b = SemanticVersion("2.0.0")!
+    func orderingByMajor() throws {
+        let a = try #require(SemanticVersion("1.9.9"))
+        let b = try #require(SemanticVersion("2.0.0"))
         #expect(a < b)
     }
 
     @Test("stable outranks prerelease")
-    func stableOutranksPrerelease() {
-        let pre = SemanticVersion("1.0.0-beta.1")!
-        let stable = SemanticVersion("1.0.0")!
+    func stableOutranksPrerelease() throws {
+        let pre = try #require(SemanticVersion("1.0.0-beta.1"))
+        let stable = try #require(SemanticVersion("1.0.0"))
         #expect(pre < stable)
     }
 
     @Test("equality ignores build metadata")
-    func equalityIgnoresBuildMetadata() {
-        let a = SemanticVersion("1.2.3")!
-        let b = SemanticVersion("1.2.3+sha.abc")!
+    func equalityIgnoresBuildMetadata() throws {
+        let a = try #require(SemanticVersion("1.2.3"))
+        let b = try #require(SemanticVersion("1.2.3+sha.abc"))
         #expect(a == b)
     }
 

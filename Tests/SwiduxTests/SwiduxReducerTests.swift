@@ -63,11 +63,11 @@ struct SwiduxReducerTests {
         let effect = reducer.reduce(state: &state, action: .insert(entity), environment: TestEnvironment())
 
         #expect(state.items.first { $0.id == entity.id }?.name == "Hello")
-        #expect(effect != nil)
+        let runEffect = try #require(effect)
 
         // Execute the effect and verify the dispatched action
         var dispatched: TestAction?
-        try await effect! { action in
+        try await runEffect { action in
             dispatched = action
         }
         #expect(dispatched == .effectAction("inserted Hello"))

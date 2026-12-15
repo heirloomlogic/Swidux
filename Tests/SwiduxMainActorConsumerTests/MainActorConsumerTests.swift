@@ -679,7 +679,8 @@ struct MainActorConsumerTests {
             }
         )
 
-        let url = URL(string: "https://example.test/flags.json")!
+        let url = URL(static: "https://example.test/flags.json")
+        #expect(UserDefaultsKeyValueStore(suiteName: UserDefaults.globalDomain) == nil)
         let httpFlags = HTTPFeatureFlagsService(
             url: url,
             fetchTimeout: .seconds(5),

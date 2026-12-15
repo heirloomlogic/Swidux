@@ -248,6 +248,21 @@ struct UserDefaultsKeyValueStoreTests {
         #expect(store.value(.greeting) == nil)
         #expect(store.value(.answer) == nil)
     }
+
+    @Test("init?(suiteName:) constructs a store for a valid suite and round-trips values")
+    func initWithValidSuiteNameRoundTrips() throws {
+        let name = "swidux.tests.suite.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let store = try #require(UserDefaultsKeyValueStore(suiteName: name))
+
+        store.setValue("hello", for: .greeting)
+        #expect(store.value(.greeting) == "hello")
+    }
+
+    @Test("init?(suiteName:) returns nil when UserDefaults rejects the suite name")
+    func initWithInvalidSuiteNameReturnsNil() {
+        #expect(UserDefaultsKeyValueStore(suiteName: UserDefaults.globalDomain) == nil)
+    }
 }
 
 // MARK: - Integration: reducer dispatches → effect writes to KV store

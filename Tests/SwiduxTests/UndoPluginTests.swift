@@ -63,13 +63,14 @@ struct UndoPluginTests {
 
     @MainActor
     @Test("Multiple undos walk back through history")
-    func multipleUndos() {
+    func multipleUndos() throws {
         let undo = UndoPlugin<TestState, TestAction>()
         var states: [TestState] = [TestState()]
 
         for i in 1...3 {
-            undo.record(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
-            var next = states.last!
+            let previous = try #require(states.last)
+            undo.record(state: previous, action: .insert(TestEntity(name: "step \(i)")))
+            var next = previous
             let nextEntity = TestEntity(name: "step \(i)")
             next.items.append(nextEntity)
             states.append(next)
@@ -77,7 +78,7 @@ struct UndoPluginTests {
 
         var current = states[3]
         for i in stride(from: 2, through: 0, by: -1) {
-            let restored = undo.undo(current: current)!
+            let restored = try #require(undo.undo(current: current))
             #expect(restored == states[i])
             current = restored
         }
@@ -87,13 +88,14 @@ struct UndoPluginTests {
 
     @MainActor
     @Test("Multiple redos walk forward through history")
-    func multipleRedos() {
+    func multipleRedos() throws {
         let undo = UndoPlugin<TestState, TestAction>()
         var states: [TestState] = [TestState()]
 
         for i in 1...3 {
-            undo.record(state: states.last!, action: .insert(TestEntity(name: "step \(i)")))
-            var next = states.last!
+            let previous = try #require(states.last)
+            undo.record(state: previous, action: .insert(TestEntity(name: "step \(i)")))
+            var next = previous
             let nextEntity = TestEntity(name: "step \(i)")
             next.items.append(nextEntity)
             states.append(next)
@@ -101,12 +103,12 @@ struct UndoPluginTests {
 
         var current = states[3]
         for _ in 0..<3 {
-            current = undo.undo(current: current)!
+            current = try #require(undo.undo(current: current))
         }
         #expect(current == states[0])
 
         for i in 1...3 {
-            let restored = undo.redo(current: current)!
+            let restored = try #require(undo.redo(current: current))
             #expect(restored == states[i])
             current = restored
         }
@@ -378,7 +380,7 @@ struct UndoPluginTests {
 
     @MainActor
     @Test("undo(current:) and redo(current:) honor restoresOnUndo == false")
-    func directUndoAndRedoHonorRestoresOnUndoFalse() {
+    func directUndoAndRedoHonorRestoresOnUndoFalse() throws {
         let undo = UndoPlugin<PartialRestoreUndoState, PartialRestoreUndoAction>()
         let s0 = PartialRestoreUndoState(count: 0, session: ExcludedSessionSlice(token: "t0"))
         var s1 = s0
@@ -387,11 +389,11 @@ struct UndoPluginTests {
 
         undo.record(state: s0, action: .increment)
 
-        let afterUndo = undo.undo(current: s1)
-        #expect(afterUndo?.count == 0)
-        #expect(afterUndo?.session.token == "t1")
+        let afterUndo = try #require(undo.undo(current: s1))
+        #expect(afterUndo.count == 0)
+        #expect(afterUndo.session.token == "t1")
 
-        var s0MutatedSession = afterUndo!
+        var s0MutatedSession = afterUndo
         s0MutatedSession.session.token = "t2"
 
         let afterRedo = undo.redo(current: s0MutatedSession)
