@@ -835,12 +835,13 @@ struct StoreKitPaywallServiceTests {
             period: .init(unit: .day, value: 7),
             periodCount: 1
         )
+        let price = try #require(Decimal(string: "29.99"))
         let metadata = StoreKitProductMetadata(
             id: "com.example.annual",
             displayName: "Annual Pro",
             description: "Full access for one year",
             displayPrice: "$29.99",
-            price: Decimal(string: "29.99")!,
+            price: price,
             currencyCode: "USD",
             subscriptionPeriod: .init(unit: .year, value: 1),
             introductoryOffer: offer,
@@ -1066,12 +1067,13 @@ struct StoreKitPaywallServiceTests {
 
     @Test("StoreKitPaywallService.mock returns configured snapshot and products")
     func mockFactoryReturnsConfiguredSnapshotAndProducts() async throws {
+        let price = try #require(Decimal(string: "4.99"))
         let product = StoreKitProduct(
             id: "com.example.pro.monthly",
             displayName: "Monthly Pro",
             description: "All features",
             displayPrice: "$4.99",
-            price: Decimal(string: "4.99")!,
+            price: price,
             kind: .subscription,
             currencyCode: "USD",
             subscriptionPeriod: .init(unit: .month, value: 1),
@@ -1230,12 +1232,13 @@ struct StoreKitPaywallServiceTests {
 
     @Test("mock rejects unconfigured product and broadcasts mock purchase updates")
     func mockThrowsUnconfiguredProductAndBroadcastsPurchase() async throws {
+        let price = try #require(Decimal(string: "4.99"))
         let product = StoreKitProduct(
             id: "com.example.pro.monthly",
             displayName: "Monthly Pro",
             description: "All features",
             displayPrice: "$4.99",
-            price: Decimal(string: "4.99")!,
+            price: price,
             kind: .subscription,
             currencyCode: "USD",
             subscriptionPeriod: .init(unit: .month, value: 1)

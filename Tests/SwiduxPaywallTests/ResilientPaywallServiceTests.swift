@@ -311,9 +311,10 @@ struct ResilientPaywallServiceTests {
         let received = await collect(service.customerInfoStream())
 
         #expect(received == live)  // empty store → no seed, just the live values
+        let lastSnapshot = try #require(live.last)
         #expect(
             store.value(.lastKnownEntitlement)?.hasSameEntitlement(
-                as: CachedEntitlement(live.last!)
+                as: CachedEntitlement(lastSnapshot)
             ) == true
         )
     }

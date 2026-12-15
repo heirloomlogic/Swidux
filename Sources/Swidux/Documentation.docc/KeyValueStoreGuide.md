@@ -283,7 +283,7 @@ it down explicitly:
 
 ```swift
 let suiteName = "myapp.tests.\(UUID().uuidString)"
-let defaults = UserDefaults(suiteName: suiteName)!
+let defaults = try #require(UserDefaults(suiteName: suiteName))
 defer { defaults.removePersistentDomain(forName: suiteName) }
 
 let store = UserDefaultsKeyValueStore(suite: defaults)

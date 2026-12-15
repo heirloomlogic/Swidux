@@ -124,6 +124,7 @@ Built-in test/preview doubles across targets:
 - **Security storage rule**: `ResilientPaywallService`, `PaywallState.hydrated`, `StoreKitPaywallService` trial fallback/anchors, and `ParentalGatePlugin` / `ParentalGateState.hydrated` enforce `SecureKeyValueStore` at compile time (`KeychainKeyValueStore` in production, `InMemoryKeyValueStore` in tests — never `UserDefaults`); also use `KeychainKeyValueStore` for `KeyValueStore.deviceIdentity()` in shipping apps so device identity survives reinstall.
 - **Import discipline**: `@_exported` only brings `Swidux` core (and `Observation`); views touching plugin slices must `import SwiduxPaywall`, `import SwiduxFeatureFlags`, etc.
 - **Multiplatform & SemVer 3.x**: targets macOS 15+, iOS 18+, tvOS 18+, watchOS 11+, visionOS 2+, and Mac Catalyst 18+; changes to Swidux itself must stay source-compatible with 3.x.
+- **No force unwraps or force casts**: use `URL(static: "https://...")` for compile-time-known literal URLs instead of `URL(string: ...)!`, `UserDefaultsKeyValueStore(suiteName:)` (handling `nil`) instead of `UserDefaults(suiteName:)!`, and `try #require(...)` in Swift Testing suites.
 
 ## Topic Links & Repository Verification
 

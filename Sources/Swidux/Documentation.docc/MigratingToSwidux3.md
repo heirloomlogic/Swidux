@@ -71,7 +71,7 @@ let store = Store(
 - **`@MainActor` closures on ``UndoPlugin`` and ``LoggingPlugin``:** Predicates and sinks (`isUndoable`, `coalescing`, `actionName`, `filter`, `log`, `logDiff`) now accept `@MainActor` closures rather than requiring `@Sendable`. `LoggingPlugin` moved its logging hook from `afterReduce(state:action:)` to `didReduce(before:after:action:)` (leaving the inherited default `afterReduce` a no-op). `UndoPlugin.willReduce(state:action:)` was removed, and `UndoPlugin.undo(current:)`, `UndoPlugin.redo(current:)`, and `UndoPlugin.clear()` are now package-internal — clear undo history via ``Store/clearUndoHistory()``.
 - **Updated ``SwiduxPlugin`` lifecycle:** Adds ``SwiduxPlugin/prepare(state:)`` (invoked during `Store.init` before initial observer projection), ``SwiduxPlugin/didReduce(before:after:action:)`` (runs after all `afterReduce` hooks commit), and ``SwiduxPlugin/cancel()`` (invoked on ``Store/cancelEffects()`` and `Store.deinit`).
 - **``Store/flush(timeout:)``:** Now returns `@discardableResult Bool` (`true` when all plugins finished flushing before `timeout` without cancellation) and cancels its wait task immediately on timeout.
-- **Core internal helpers:** `BoundedResponse` and `URL.init(static:)` are now package-internal, and the macro-support helper `SwiduxRestore` was renamed to `_SwiduxRestore`.
+- **Core internal helpers:** `BoundedResponse` is now package-internal, and the macro-support helper `SwiduxRestore` was renamed to `_SwiduxRestore`. (`URL.init(static:)` was package-internal in 3.0.0 and restored as `public` in 3.1.0.)
 
 ### Effects, persistence, and `TestStore`
 
